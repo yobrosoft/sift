@@ -38,10 +38,11 @@ go run ./cmd/sift-server
 
 The in-memory store needs no GCP credentials.
 
-The server listens on `PORT` (default `8080`). `GET /healthz` is unauthenticated for Cloud Run probes.
+The server listens on `PORT` (default `8080`). `GET /healthz` and `GET /readyz` are unauthenticated.
 
 ```bash
 curl -s localhost:8080/healthz
+curl -s localhost:8080/readyz
 curl -s -H "Authorization: Bearer $SIFT_API_KEY" localhost:8080/v1/feed
 ```
 
@@ -69,7 +70,14 @@ curl -s -H "Authorization: Bearer $SIFT_API_KEY" localhost:8080/v1/feed
 
 ### `GET /healthz`
 
-Unauthenticated liveness probe. Returns `{"status":"ok"}`.
+Unauthenticated liveness probe. Returns `200` with `{"status":"ok"}` without touching the store.
+
+### `GET /readyz`
+
+Unauthenticated readiness probe. The in-memory store is immediately ready. Firestore performs a lightweight document read with a 2s timeout; a missing sentinel document still counts as reachable. Successful checks are cached for 5s. Failures are not cached.
+
+- Ready: `200` with `{"status":"ready"}`
+- Store unreachable or timed out: `503` with `{"status":"not_ready"}` and no store error details
 
 ### `GET /v1/feed`
 
@@ -200,7 +208,7 @@ users/{user_id}/config/instructions
   instructions, updated_at, last_refresh_requested_at?
 ```
 
-The feed query orders by `curated_at` descending and document id descending. Create this composite index before serving production traffic:
+The feed query orders by `curated_at` descending and document id descending. The same composite index is checked in at [`firestore.indexes.json`](../firestore.indexes.json). Create it before serving production traffic:
 
 ```bash
 gcloud firestore indexes composite create \
@@ -221,6 +229,36 @@ go build ./...
 
 Unit and `httptest` coverage uses the in-memory store, so CI does not need GCP credentials.
 
+## Synthetic probe
+
+`backend/cmd/probe` is a black-box checker for a running server. It reads `SIFT_API_KEY` (or `--api-key`) and defaults `--base-url` to `SIFT_BASE_URL` or `http://127.0.0.1:8080`. `--user-id` defaults to `SIFT_PROBE_USER_ID`, then `SIFT_USER_ID`, then `sift-probe`; pair it with the server's `SIFT_USER_ID`. `--timeout` defaults to `10s`.
+
+Read-only checks always run: `GET /healthz`, `GET /readyz`, missing/wrong bearer token, and an invalid feed cursor. Mutating checks (`POST /v1/posts`, `PUT /v1/instructions`, and optional refresh) run automatically against loopback URLs. Non-loopback targets require `--allow-writes`.
+
+```bash
+cd backend
+export SIFT_API_KEY=dev-secret
+go run ./cmd/probe --base-url http://127.0.0.1:8080
+```
+
+Refresh checks stay off unless `--test-refresh` is set. That mode needs the same HMAC secret as the server and a local mock receiver:
+
+```bash
+export SIFT_REFRESH_WEBHOOK_SECRET=dev-webhook-secret
+go run ./cmd/probe --webhook-server --listen 127.0.0.1:18081
+```
+
+Point the API server at `SIFT_REFRESH_WEBHOOK_URL=http://127.0.0.1:18081/`, then:
+
+```bash
+go run ./cmd/probe \
+  --base-url http://127.0.0.1:8080 \
+  --test-refresh \
+  --webhook-capture-url http://127.0.0.1:18081
+```
+
+`--webhook-secret` defaults to `SIFT_REFRESH_WEBHOOK_SECRET`. `--webhook-capture-url` defaults to `SIFT_PROBE_WEBHOOK_CAPTURE_URL`. `--listen` defaults to `SIFT_PROBE_WEBHOOK_LISTEN` or `127.0.0.1:18081`. Probe output does not print API keys or webhook secrets.
+
 ## Cloud Run
 
 Build and deploy the multi-stage image in `backend/Dockerfile` (distroless, CA certs included):
@@ -234,4 +272,4 @@ gcloud run deploy sift-api \
   --set-secrets SIFT_API_KEY=sift-api-key:latest,SIFT_REFRESH_WEBHOOK_SECRET=sift-refresh-webhook-secret:latest
 ```
 
-`--allow-unauthenticated` is for Cloud Run IAM; application auth still requires the bearer API key. Grant the Cloud Run service account Firestore access. The process shuts down cleanly on `SIGINT`/`SIGTERM` and logs JSON via `log/slog`.
+`--allow-unauthenticated` is for Cloud Run IAM; application auth still requires the bearer API key. Cloud Run injects `PORT` and sets `K_SERVICE`; the process refuses `SIFT_STORE=memory` in that environment. Grant the Cloud Run service account Firestore access. Point liveness at `GET /healthz` and readiness at `GET /readyz`. The process shuts down cleanly on `SIGINT`/`SIGTERM` and logs JSON via `log/slog`.
