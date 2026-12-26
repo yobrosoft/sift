@@ -1,6 +1,6 @@
 import Foundation
 
-enum CanonicalURL {
+public enum CanonicalURL {
     private static let trackingParams: Set<String> = [
         "fbclid", "gclid", "gclsrc", "dclid", "msclkid", "mc_cid", "mc_eid",
         "igshid", "igsh", "si", "feature", "ref", "ref_src", "ref_url",
@@ -10,7 +10,7 @@ enum CanonicalURL {
 
     /// Deterministic key for cross-source candidate deduplication.
     /// Mirrors backend `urlcanon.Canonicalize` host, path, and tracking-param rules.
-    static func key(for url: URL) -> String? {
+    public static func key(for url: URL) -> String? {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
         }

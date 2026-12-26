@@ -3,7 +3,14 @@ import Foundation
 import FoundationNetworking
 #endif
 
-public struct FeedSourceFetcher: Sendable {
+public protocol FeedSourceFetching: Sendable {
+    func fetchCandidates(
+        from sources: [FeedSource],
+        limit: Int
+    ) async throws -> FeedSourceFetchResult
+}
+
+public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
     private let hackerNews: any SourceFetching
     private let youtube: any SourceFetching
 

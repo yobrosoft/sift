@@ -60,6 +60,10 @@
 		F1E7C400000000000000000A /* YouTubeSourceFetcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeSourceFetcherTests.swift; sourceTree = "<group>"; };
 		F1E7C400000000000000000B /* FeedSourceFetcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedSourceFetcherTests.swift; sourceTree = "<group>"; };
 		F1E7C400000000000000000C /* CanonicalURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanonicalURLTests.swift; sourceTree = "<group>"; };
+		F1E7C400000000000000000D /* PostDecisionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostDecisionEngine.swift; sourceTree = "<group>"; };
+		F1E7C400000000000000000E /* AppleIntelligenceDecisionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleIntelligenceDecisionEngine.swift; sourceTree = "<group>"; };
+		F1E7C400000000000000000F /* DecisionEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionEngineTests.swift; sourceTree = "<group>"; };
+		F1E7C4000000000000000020 /* AppleIntelligenceRefreshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleIntelligenceRefreshTests.swift; sourceTree = "<group>"; };
 		C0FFEE000000000000000004 /* Sift.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Sift.entitlements; sourceTree = "<group>"; };
 		C0FFEE000000000000000005 /* AuthSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionTests.swift; sourceTree = "<group>"; };
 		B9C33CFCB22C810D1D92D03B /* libSiftCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libSiftCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -96,6 +100,10 @@
 		F1E7C400000000000000001A /* YouTubeSourceFetcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E7C400000000000000000A /* YouTubeSourceFetcherTests.swift */; };
 		F1E7C400000000000000001B /* FeedSourceFetcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E7C400000000000000000B /* FeedSourceFetcherTests.swift */; };
 		F1E7C400000000000000001C /* CanonicalURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E7C400000000000000000C /* CanonicalURLTests.swift */; };
+		F1E7C400000000000000001D /* PostDecisionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E7C400000000000000000D /* PostDecisionEngine.swift */; };
+		F1E7C400000000000000001E /* AppleIntelligenceDecisionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E7C400000000000000000E /* AppleIntelligenceDecisionEngine.swift */; };
+		F1E7C400000000000000001F /* DecisionEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E7C400000000000000000F /* DecisionEngineTests.swift */; };
+		F1E7C4000000000000000021 /* AppleIntelligenceRefreshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E7C4000000000000000020 /* AppleIntelligenceRefreshTests.swift */; };
 		C0FFEE000000000000000015 /* AuthSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000005 /* AuthSessionTests.swift */; };
 		D484E3BF14FD0B9A9153546B /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 347B8521B5724C0001A83456 /* KeychainSecretStore.swift */; };
 		EA09181FF44AEAE504B46326 /* SecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9962881C58FA8346CE1127 /* SecretStore.swift */; };
@@ -191,10 +199,20 @@
 			path = Support;
 			sourceTree = "<group>";
 		};
+		F1E7C4000000000000000022 /* Decision */ = {
+			isa = PBXGroup;
+			children = (
+				F1E7C400000000000000000D /* PostDecisionEngine.swift */,
+				F1E7C400000000000000000E /* AppleIntelligenceDecisionEngine.swift */,
+			);
+			path = Decision;
+			sourceTree = "<group>";
+		};
 		20903C122836ADD490670383 /* SiftCore */ = {
 			isa = PBXGroup;
 			children = (
 				C0FFEE000000000000000021 /* Auth */,
+				F1E7C4000000000000000022 /* Decision */,
 				0A64A0FD0EF83991B1F50E63 /* Models */,
 				09621A575C0BF379123164C3 /* Networking */,
 				3A3654F4D718589B0448C2AE /* Storage */,
@@ -282,6 +300,8 @@
 				F1E7C400000000000000000A /* YouTubeSourceFetcherTests.swift */,
 				F1E7C400000000000000000B /* FeedSourceFetcherTests.swift */,
 				F1E7C400000000000000000C /* CanonicalURLTests.swift */,
+				F1E7C400000000000000000F /* DecisionEngineTests.swift */,
+				F1E7C4000000000000000020 /* AppleIntelligenceRefreshTests.swift */,
 			);
 			path = SiftTests;
 			sourceTree = "<group>";
@@ -337,6 +357,8 @@
 				F1E7C4000000000000000016 /* HackerNewsSourceFetcher.swift in Sources */,
 				F1E7C4000000000000000017 /* YouTubeSourceFetcher.swift in Sources */,
 				F1E7C4000000000000000018 /* FeedSourceFetcher.swift in Sources */,
+				F1E7C400000000000000001D /* PostDecisionEngine.swift in Sources */,
+				F1E7C400000000000000001E /* AppleIntelligenceDecisionEngine.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -377,6 +399,8 @@
 				F1E7C400000000000000001A /* YouTubeSourceFetcherTests.swift in Sources */,
 				F1E7C400000000000000001B /* FeedSourceFetcherTests.swift in Sources */,
 				F1E7C400000000000000001C /* CanonicalURLTests.swift in Sources */,
+				F1E7C400000000000000001F /* DecisionEngineTests.swift in Sources */,
+				F1E7C4000000000000000021 /* AppleIntelligenceRefreshTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
