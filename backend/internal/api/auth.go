@@ -30,6 +30,7 @@ func (s *Server) appleAuthConfigured() bool {
 }
 
 func (s *Server) handleAppleAuth(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !s.appleAuthConfigured() {
 		writeError(w, http.StatusServiceUnavailable, "apple sign-in is not configured")
 		return
@@ -56,7 +57,7 @@ func (s *Server) handleAppleAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := s.issueSession(r, userID, "")
+	resp, err := s.issueSession(r, userID, sub, "")
 	if err != nil {
 		s.logger.Error("create session", "user_id", userID)
 		writeError(w, http.StatusInternalServerError, "failed to create session")
@@ -66,6 +67,7 @@ func (s *Server) handleAppleAuth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if s.jwtSigningKey == "" {
 		writeError(w, http.StatusServiceUnavailable, "token refresh is not configured")
 		return
@@ -87,7 +89,7 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.clock.Now().UTC()
-	userID, err := s.store.RotateRefreshSession(r.Context(), auth.HashRefreshToken(req.RefreshToken), now, store.Session{
+	session, err := s.store.RotateRefreshSession(r.Context(), auth.HashRefreshToken(req.RefreshToken), now, store.Session{
 		TokenHash: hash,
 		CreatedAt: now,
 		ExpiresAt: now.Add(auth.RefreshTokenTTL),
@@ -101,10 +103,17 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to refresh session")
 		return
 	}
+	if !s.appleSessionAllowed(session) {
+		if err := s.store.RevokeSessionFamily(r.Context(), session.FamilyID, now); err != nil {
+			s.logger.Error("revoke session family")
+		}
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
 
-	access, err := auth.IssueAccessToken(userID, s.jwtSigningKey, now)
+	access, err := auth.IssueAccessToken(session.UserID, s.jwtSigningKey, now)
 	if err != nil {
-		s.logger.Error("issue access token", "user_id", userID)
+		s.logger.Error("issue access token", "user_id", session.UserID)
 		writeError(w, http.StatusInternalServerError, "failed to refresh session")
 		return
 	}
@@ -113,8 +122,16 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		TokenType:    "Bearer",
 		ExpiresIn:    int(auth.AccessTokenTTL.Seconds()),
 		RefreshToken: plain,
-		UserID:       userID,
+		UserID:       session.UserID,
 	})
+}
+
+func (s *Server) appleSessionAllowed(session store.Session) bool {
+	if session.AppleSub == "" || len(s.appleUsers) == 0 {
+		return false
+	}
+	userID, ok := s.appleUsers[session.AppleSub]
+	return ok && userID == session.UserID
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +151,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) issueSession(r *http.Request, userID, familyID string) (tokenResponse, error) {
+func (s *Server) issueSession(r *http.Request, userID, appleSub, familyID string) (tokenResponse, error) {
 	now := s.clock.Now().UTC()
 	if familyID == "" {
 		id, err := auth.NewFamilyID()
@@ -150,6 +167,7 @@ func (s *Server) issueSession(r *http.Request, userID, familyID string) (tokenRe
 	if err := s.store.CreateSession(r.Context(), store.Session{
 		TokenHash: hash,
 		UserID:    userID,
+		AppleSub:  appleSub,
 		FamilyID:  familyID,
 		CreatedAt: now,
 		ExpiresAt: now.Add(auth.RefreshTokenTTL),

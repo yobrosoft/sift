@@ -152,20 +152,20 @@ func (m *Memory) CreateSession(_ context.Context, session Session) error {
 	return nil
 }
 
-func (m *Memory) RotateRefreshSession(_ context.Context, tokenHash string, now time.Time, next Session) (string, error) {
+func (m *Memory) RotateRefreshSession(_ context.Context, tokenHash string, now time.Time, next Session) (Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	current, ok := m.sessions[tokenHash]
 	if !ok {
-		return "", ErrRefreshNotFound
+		return Session{}, ErrRefreshNotFound
 	}
 	if current.revoked() {
 		m.revokeFamilyLocked(current.FamilyID, now)
-		return "", ErrRefreshReplay
+		return Session{}, ErrRefreshReplay
 	}
 	if !current.ExpiresAt.After(now) {
-		return "", ErrRefreshExpired
+		return Session{}, ErrRefreshExpired
 	}
 
 	now = now.UTC()
@@ -174,9 +174,10 @@ func (m *Memory) RotateRefreshSession(_ context.Context, tokenHash string, now t
 	m.sessions[tokenHash] = current
 
 	next.UserID = current.UserID
+	next.AppleSub = current.AppleSub
 	next.FamilyID = current.FamilyID
 	m.sessions[next.TokenHash] = cloneSession(next)
-	return current.UserID, nil
+	return cloneSession(current), nil
 }
 
 func (m *Memory) RevokeRefreshSession(_ context.Context, tokenHash string, now time.Time) error {
@@ -192,6 +193,13 @@ func (m *Memory) RevokeRefreshSession(_ context.Context, tokenHash string, now t
 		current.RevokedAt = &now
 		m.sessions[tokenHash] = current
 	}
+	return nil
+}
+
+func (m *Memory) RevokeSessionFamily(_ context.Context, familyID string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.revokeFamilyLocked(familyID, now)
 	return nil
 }
 

@@ -111,6 +111,7 @@ func TestMemoryRefreshRotationAndReplay(t *testing.T) {
 	first := Session{
 		TokenHash: "hash-1",
 		UserID:    "joel",
+		AppleSub:  "001234.abcd",
 		FamilyID:  "family-1",
 		CreatedAt: now,
 		ExpiresAt: now.Add(24 * time.Hour),
@@ -119,7 +120,7 @@ func TestMemoryRefreshRotationAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	userID, err := mem.RotateRefreshSession(t.Context(), "hash-1", now.Add(time.Minute), Session{
+	rotated, err := mem.RotateRefreshSession(t.Context(), "hash-1", now.Add(time.Minute), Session{
 		TokenHash: "hash-2",
 		CreatedAt: now.Add(time.Minute),
 		ExpiresAt: now.Add(24 * time.Hour),
@@ -127,8 +128,12 @@ func TestMemoryRefreshRotationAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if userID != "joel" {
-		t.Fatalf("user_id = %q", userID)
+	if rotated.UserID != "joel" || rotated.AppleSub != "001234.abcd" {
+		t.Fatalf("rotated session = %+v", rotated)
+	}
+	successor, ok := mem.sessions["hash-2"]
+	if !ok || successor.AppleSub != "001234.abcd" || successor.UserID != "joel" {
+		t.Fatalf("successor = %+v, ok=%v", successor, ok)
 	}
 
 	_, err = mem.RotateRefreshSession(t.Context(), "hash-1", now.Add(2*time.Minute), Session{

@@ -15,6 +15,7 @@ var (
 type Session struct {
 	TokenHash      string     `json:"token_hash" firestore:"token_hash"`
 	UserID         string     `json:"user_id" firestore:"user_id"`
+	AppleSub       string     `json:"apple_sub" firestore:"apple_sub"`
 	FamilyID       string     `json:"family_id" firestore:"family_id"`
 	CreatedAt      time.Time  `json:"created_at" firestore:"created_at"`
 	ExpiresAt      time.Time  `json:"expires_at" firestore:"expires_at"`

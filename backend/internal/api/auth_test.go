@@ -26,12 +26,13 @@ import (
 const testJWTKey = "0123456789abcdef0123456789abcdef"
 
 type appleAuthEnv struct {
-	server   *httptest.Server
-	store    *store.Memory
-	clock    *fakeClock
-	jwks     *httptest.Server
-	appleKey *rsa.PrivateKey
-	kid      string
+	server     *httptest.Server
+	store      *store.Memory
+	clock      *fakeClock
+	jwks       *httptest.Server
+	appleKey   *rsa.PrivateKey
+	kid        string
+	appleUsers map[string]string
 }
 
 func newAppleAuthEnv(t *testing.T, configured bool) *appleAuthEnv {
@@ -77,12 +78,14 @@ func newAppleAuthEnv(t *testing.T, configured bool) *appleAuthEnv {
 		FeedDefaultLimit: 20,
 		FeedMaxLimit:     100,
 	}
+	var appleUsers map[string]string
 	if configured {
 		opts.JWTSigningKey = testJWTKey
-		opts.AppleUsers = map[string]string{
+		appleUsers = map[string]string{
 			"001234.abcd": "joel",
 			"005678.efgh": "nicole",
 		}
+		opts.AppleUsers = appleUsers
 		opts.AppleVerifier = auth.NewAppleVerifier(auth.AppleVerifierOptions{
 			JWKSURL:    jwks.URL,
 			HTTPClient: jwks.Client(),
@@ -92,7 +95,7 @@ func newAppleAuthEnv(t *testing.T, configured bool) *appleAuthEnv {
 
 	srv := httptest.NewServer(NewServer(opts))
 	t.Cleanup(srv.Close)
-	return &appleAuthEnv{server: srv, store: mem, clock: clock, jwks: jwks, appleKey: key, kid: kid}
+	return &appleAuthEnv{server: srv, store: mem, clock: clock, jwks: jwks, appleKey: key, kid: kid, appleUsers: appleUsers}
 }
 
 func (e *appleAuthEnv) appleToken(t *testing.T, sub string) string {
@@ -196,6 +199,9 @@ func signIn(t *testing.T, env *appleAuthEnv, sub string) tokenResponse {
 	resp := env.post(t, "/v1/auth/apple", map[string]string{"identity_token": env.appleToken(t, sub)}, "")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("apple sign-in status = %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("apple Cache-Control = %q, want no-store", got)
 	}
 	var body tokenResponse
 	decodeBody(t, resp, &body)
@@ -374,6 +380,9 @@ func TestRefreshRotationAndReplayRevokesFamily(t *testing.T) {
 	if rotated.StatusCode != http.StatusOK {
 		t.Fatalf("refresh status = %d, want 200", rotated.StatusCode)
 	}
+	if got := rotated.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("refresh Cache-Control = %q, want no-store", got)
+	}
 	var second tokenResponse
 	decodeBody(t, rotated, &second)
 	if second.RefreshToken == "" || second.RefreshToken == first.RefreshToken {
@@ -384,13 +393,57 @@ func TestRefreshRotationAndReplayRevokesFamily(t *testing.T) {
 		t.Fatalf("rotated access jwt status = %d, want 200", feed.StatusCode)
 	}
 
+	again := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": second.RefreshToken}, "")
+	if again.StatusCode != http.StatusOK {
+		t.Fatalf("second refresh status = %d, want 200", again.StatusCode)
+	}
+	var third tokenResponse
+	decodeBody(t, again, &third)
+	if third.RefreshToken == "" || third.UserID != "joel" {
+		t.Fatalf("second rotation = %+v", third)
+	}
+
 	replay := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": first.RefreshToken}, "")
 	if replay.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("replay status = %d, want 401", replay.StatusCode)
 	}
-	successor := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": second.RefreshToken}, "")
+	successor := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": third.RefreshToken}, "")
 	if successor.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("successor after replay status = %d, want 401", successor.StatusCode)
+	}
+}
+
+func TestRefreshRejectsRemovedAppleAllowlistEntry(t *testing.T) {
+	env := newAppleAuthEnv(t, true)
+	session := signIn(t, env, "001234.abcd")
+	delete(env.appleUsers, "001234.abcd")
+
+	refresh := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": session.RefreshToken}, "")
+	if refresh.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("refresh after allowlist removal status = %d, want 401", refresh.StatusCode)
+	}
+
+	env.appleUsers["001234.abcd"] = "joel"
+	retry := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": session.RefreshToken}, "")
+	if retry.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("refresh after family revocation status = %d, want 401", retry.StatusCode)
+	}
+}
+
+func TestRefreshRejectsRemappedAppleAllowlistEntry(t *testing.T) {
+	env := newAppleAuthEnv(t, true)
+	session := signIn(t, env, "001234.abcd")
+	env.appleUsers["001234.abcd"] = "nicole"
+
+	refresh := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": session.RefreshToken}, "")
+	if refresh.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("refresh after allowlist remap status = %d, want 401", refresh.StatusCode)
+	}
+
+	env.appleUsers["001234.abcd"] = "joel"
+	retry := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": session.RefreshToken}, "")
+	if retry.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("refresh after remap family revocation status = %d, want 401", retry.StatusCode)
 	}
 }
 

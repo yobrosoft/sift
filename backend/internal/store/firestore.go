@@ -212,8 +212,8 @@ func (s *Firestore) CreateSession(ctx context.Context, session Session) error {
 	return nil
 }
 
-func (s *Firestore) RotateRefreshSession(ctx context.Context, tokenHash string, now time.Time, next Session) (string, error) {
-	var userID string
+func (s *Firestore) RotateRefreshSession(ctx context.Context, tokenHash string, now time.Time, next Session) (Session, error) {
+	var current Session
 	var replay bool
 	err := s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		replay = false
@@ -227,7 +227,6 @@ func (s *Firestore) RotateRefreshSession(ctx context.Context, tokenHash string, 
 		if !snap.Exists() {
 			return ErrRefreshNotFound
 		}
-		var current Session
 		if err := snap.DataTo(&current); err != nil {
 			return err
 		}
@@ -250,23 +249,23 @@ func (s *Firestore) RotateRefreshSession(ctx context.Context, tokenHash string, 
 		}
 
 		next.UserID = current.UserID
+		next.AppleSub = current.AppleSub
 		next.FamilyID = current.FamilyID
 		if err := tx.Set(s.sessionDoc(next.TokenHash), next); err != nil {
 			return err
 		}
-		userID = current.UserID
 		return nil
 	})
 	if err != nil {
 		if errors.Is(err, ErrRefreshNotFound) || errors.Is(err, ErrRefreshExpired) || errors.Is(err, ErrRefreshReplay) {
-			return "", err
+			return Session{}, err
 		}
-		return "", fmt.Errorf("rotate refresh session: %w", err)
+		return Session{}, fmt.Errorf("rotate refresh session: %w", err)
 	}
 	if replay {
-		return "", ErrRefreshReplay
+		return Session{}, ErrRefreshReplay
 	}
-	return userID, nil
+	return current, nil
 }
 
 func (s *Firestore) RevokeRefreshSession(ctx context.Context, tokenHash string, now time.Time) error {
@@ -294,6 +293,19 @@ func (s *Firestore) RevokeRefreshSession(ctx context.Context, tokenHash string, 
 	})
 	if err != nil {
 		return fmt.Errorf("revoke refresh session: %w", err)
+	}
+	return nil
+}
+
+func (s *Firestore) RevokeSessionFamily(ctx context.Context, familyID string, now time.Time) error {
+	if familyID == "" {
+		return nil
+	}
+	err := s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		return s.revokeFamilyTx(tx, familyID, now)
+	})
+	if err != nil {
+		return fmt.Errorf("revoke session family: %w", err)
 	}
 	return nil
 }

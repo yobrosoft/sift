@@ -38,8 +38,9 @@ type Store interface {
 	BeginRefresh(ctx context.Context, userID string, now time.Time, cooldown time.Duration) error
 	AbortRefresh(ctx context.Context, userID string, claimedAt time.Time) error
 	CreateSession(ctx context.Context, session Session) error
-	RotateRefreshSession(ctx context.Context, tokenHash string, now time.Time, next Session) (string, error)
+	RotateRefreshSession(ctx context.Context, tokenHash string, now time.Time, next Session) (Session, error)
 	RevokeRefreshSession(ctx context.Context, tokenHash string, now time.Time) error
+	RevokeSessionFamily(ctx context.Context, familyID string, now time.Time) error
 	Ping(ctx context.Context) error
 	Close() error
 }
