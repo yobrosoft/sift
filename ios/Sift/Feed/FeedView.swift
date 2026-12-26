@@ -1,0 +1,88 @@
+import SwiftUI
+import SiftCore
+
+struct FeedView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Group {
+            if !model.isConfigured {
+                refreshablePlaceholder {
+                    ContentUnavailableView {
+                        Label("Connect Sift", systemImage: "link")
+                    } description: {
+                        Text("Add the backend URL and API key to load your curated feed.")
+                    } actions: {
+                        Button("Open Settings") {
+                            model.showSettings = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            } else if model.feedState == .loading && model.posts.isEmpty {
+                ProgressView("Loading feed…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if case .failed(let message) = model.feedState, model.posts.isEmpty {
+                refreshablePlaceholder {
+                    ContentUnavailableView {
+                        Label("Could not load feed", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(message)
+                    } actions: {
+                        Button("Try Again") {
+                            Task { await model.loadFeed(reset: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            } else if model.posts.isEmpty {
+                refreshablePlaceholder {
+                    ContentUnavailableView {
+                        Label("No posts yet", systemImage: "tray")
+                    } description: {
+                        Text("Pull to refresh after the curator approves new posts.")
+                    } actions: {
+                        Button("Reload feed") {
+                            Task { await model.loadFeed(reset: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            } else {
+                List {
+                    ForEach(model.posts) { post in
+                        Button {
+                            model.openPost(post)
+                        } label: {
+                            PostRow(post: post)
+                        }
+                        .buttonStyle(.plain)
+                        .task {
+                            await model.loadMoreIfNeeded(current: post)
+                        }
+                    }
+                    if model.isLoadingMore {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
+                        }
+                        .listRowSeparator(.hidden)
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .refreshable {
+            await model.loadFeed(reset: true)
+            await model.loadInstructions()
+        }
+    }
+
+    private func refreshablePlaceholder<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: .infinity, minHeight: 420)
+        }
+    }
+}
