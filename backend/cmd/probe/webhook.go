@@ -1,14 +1,14 @@
 package main
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"sync"
+	"time"
+
+	"github.com/yobrosoft/sift/backend/internal/webhook"
 )
 
 const maxWebhookBody = 1 << 20
@@ -80,15 +80,12 @@ func (c *webhookCapture) handleLast(w http.ResponseWriter, _ *http.Request) {
 }
 
 func signHMAC(secret string, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write(body)
-	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	return webhook.SignAt(secret, body, time.Now())
 }
 
 func verifyHMAC(secret, header string, body []byte) bool {
 	if secret == "" || header == "" {
 		return false
 	}
-	expected := signHMAC(secret, body)
-	return hmac.Equal([]byte(expected), []byte(header))
+	return webhook.Verify(secret, header, body)
 }
