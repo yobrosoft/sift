@@ -1,0 +1,17 @@
+# Binaries
+/backend/sift-server
+*.exe
+*.test
+*.out
+
+# Environment files
+.env
+backend/.env
+
+# Go
+/backend/vendor/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,490 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yobrosoft/sift/backend/internal/auth"
+	"github.com/yobrosoft/sift/backend/internal/model"
+	"github.com/yobrosoft/sift/backend/internal/store"
+	"github.com/yobrosoft/sift/backend/internal/urlcanon"
+	"github.com/yobrosoft/sift/backend/internal/webhook"
+)
+
+const testAPIKey = "test-api-key"
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+type webhookCapture struct {
+	mu     sync.Mutex
+	bodies [][]byte
+	sigs   []string
+	status int
+}
+
+func (c *webhookCapture) handler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		c.mu.Lock()
+		c.bodies = append(c.bodies, body)
+		c.sigs = append(c.sigs, r.Header.Get(webhook.SignatureHeader))
+		status := c.status
+		c.mu.Unlock()
+		if status == 0 {
+			status = http.StatusAccepted
+		}
+		w.WriteHeader(status)
+	}
+}
+
+func (c *webhookCapture) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.bodies)
+}
+
+type testEnv struct {
+	server  *httptest.Server
+	store   *store.Memory
+	clock   *fakeClock
+	hook    *webhookCapture
+	hookSrv *httptest.Server
+	secret  string
+}
+
+func newTestEnv(t *testing.T, webhookConfigured bool) *testEnv {
+	t.Helper()
+
+	clock := &fakeClock{t: time.Date(2026, 12, 26, 2, 20, 0, 0, time.UTC)}
+	mem := store.NewMemory()
+	capture := &webhookCapture{}
+	hookSrv := httptest.NewServer(capture.handler())
+	t.Cleanup(hookSrv.Close)
+
+	secret := "webhook-secret"
+	wh := webhook.Client{}
+	if webhookConfigured {
+		wh = webhook.Client{URL: hookSrv.URL, Secret: secret, HTTPClient: hookSrv.Client()}
+	}
+
+	apiServer := NewServer(Options{
+		Store: mem,
+		Auth: auth.Middleware{
+			APIKey: testAPIKey,
+			UserID: "joel",
+		},
+		Webhook:          wh,
+		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Clock:            clock,
+		RefreshCooldown:  5 * time.Minute,
+		FeedDefaultLimit: 20,
+		FeedMaxLimit:     100,
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	return &testEnv{
+		server:  srv,
+		store:   mem,
+		clock:   clock,
+		hook:    capture,
+		hookSrv: hookSrv,
+		secret:  secret,
+	}
+}
+
+func (e *testEnv) do(t *testing.T, method, path string, body any, authz bool) *http.Response {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, e.server.URL+path, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if authz {
+		req.Header.Set("Authorization", "Bearer "+testAPIKey)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func decodeBody(t *testing.T, resp *http.Response, dst any) {
+	t.Helper()
+	if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func samplePost(url, summary string, curatedAt time.Time) map[string]any {
+	return map[string]any{
+		"platform":      "x",
+		"url":           url,
+		"author_name":   "Ada",
+		"author_handle": "@ada",
+		"summary":       summary,
+		"tags":          []string{"ai"},
+		"published_at":  "2026-12-25T12:00:00Z",
+		"curated_at":    curatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+func TestHealthzUnauthenticated(t *testing.T) {
+	env := newTestEnv(t, true)
+	resp := env.do(t, http.MethodGet, "/healthz", nil, false)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestV1RequiresAuth(t *testing.T) {
+	env := newTestEnv(t, true)
+	resp := env.do(t, http.MethodGet, "/v1/feed", nil, false)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+
+	req, err := http.NewRequest(http.MethodGet, env.server.URL+"/v1/feed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer wrong-key")
+	bad, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bad.Body.Close()
+	if bad.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong key status = %d, want 401", bad.StatusCode)
+	}
+}
+
+func TestUpsertCanonicalizesAndDedupes(t *testing.T) {
+	env := newTestEnv(t, true)
+	curated := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+
+	resp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{
+			samplePost("https://twitter.com/ada/status/1?s=20", "first take", curated),
+			samplePost("https://x.com/ada/status/1/", "updated take", curated.Add(time.Minute)),
+		},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	var out upsertPostsResponse
+	decodeBody(t, resp, &out)
+	if out.Upserted != 1 {
+		t.Fatalf("upserted = %d, want 1", out.Upserted)
+	}
+	if len(out.Posts) != 1 {
+		t.Fatalf("posts = %d, want 1", len(out.Posts))
+	}
+	canonical, err := urlcanon.Canonicalize("https://x.com/ada/status/1/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Posts[0].URL != canonical {
+		t.Fatalf("url = %q, want %q", out.Posts[0].URL, canonical)
+	}
+	if out.Posts[0].ID != urlcanon.ID(canonical) {
+		t.Fatalf("id = %q, want sha256 of canonical url", out.Posts[0].ID)
+	}
+	if out.Posts[0].Summary != "updated take" {
+		t.Fatalf("summary = %q, want last write to win", out.Posts[0].Summary)
+	}
+
+	feed := env.do(t, http.MethodGet, "/v1/feed", nil, true)
+	var listed feedResponse
+	decodeBody(t, feed, &listed)
+	if len(listed.Posts) != 1 {
+		t.Fatalf("feed posts = %d, want 1", len(listed.Posts))
+	}
+}
+
+func TestUpsertRejectsInvalidPlatformAndDefaultsCuratedAt(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	bad := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{{
+			"platform":      "myspace",
+			"url":           "https://example.com/p/1",
+			"author_name":   "Ada",
+			"author_handle": "@ada",
+			"summary":       "nope",
+			"published_at":  "2026-12-25T12:00:00Z",
+		}},
+	}, true)
+	if bad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", bad.StatusCode)
+	}
+
+	ok := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{{
+			"platform":      "web",
+			"url":           "https://example.com/p/1",
+			"author_name":   "Ada",
+			"author_handle": "@ada",
+			"summary":       "A clean takeaway.",
+			"published_at":  "2026-12-25T12:00:00Z",
+		}},
+	}, true)
+	if ok.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", ok.StatusCode)
+	}
+	var out upsertPostsResponse
+	decodeBody(t, ok, &out)
+	if !out.Posts[0].CuratedAt.Equal(env.clock.Now()) {
+		t.Fatalf("curated_at = %s, want clock now %s", out.Posts[0].CuratedAt, env.clock.Now())
+	}
+}
+
+func TestFeedOrderingAndCursorPagination(t *testing.T) {
+	env := newTestEnv(t, true)
+	base := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+
+	resp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{
+			samplePost("https://example.com/a", "oldest", base),
+			samplePost("https://example.com/c", "newest", base.Add(2*time.Minute)),
+			samplePost("https://example.com/b", "middle", base.Add(time.Minute)),
+		},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("upsert status = %d", resp.StatusCode)
+	}
+
+	page1 := env.do(t, http.MethodGet, "/v1/feed?limit=2", nil, true)
+	var first feedResponse
+	decodeBody(t, page1, &first)
+	if len(first.Posts) != 2 {
+		t.Fatalf("page1 len = %d, want 2", len(first.Posts))
+	}
+	if first.Posts[0].Summary != "newest" || first.Posts[1].Summary != "middle" {
+		t.Fatalf("order = [%s, %s], want newest then middle", first.Posts[0].Summary, first.Posts[1].Summary)
+	}
+	if first.NextCursor == nil || *first.NextCursor == "" {
+		t.Fatal("expected next_cursor on first page")
+	}
+
+	page2 := env.do(t, http.MethodGet, "/v1/feed?limit=2&cursor="+*first.NextCursor, nil, true)
+	var second feedResponse
+	decodeBody(t, page2, &second)
+	if len(second.Posts) != 1 || second.Posts[0].Summary != "oldest" {
+		t.Fatalf("page2 = %+v, want oldest only", second.Posts)
+	}
+	if second.NextCursor != nil {
+		t.Fatalf("next_cursor = %v, want null", second.NextCursor)
+	}
+}
+
+func TestInstructionsGetPutAndOptionalRefresh(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	empty := env.do(t, http.MethodGet, "/v1/instructions", nil, true)
+	if empty.StatusCode != http.StatusOK {
+		t.Fatalf("get empty status = %d", empty.StatusCode)
+	}
+	var initial model.Instructions
+	decodeBody(t, empty, &initial)
+	if initial.Instructions != "" || initial.UpdatedAt != nil {
+		t.Fatalf("empty instructions = %+v", initial)
+	}
+
+	saved := env.do(t, http.MethodPut, "/v1/instructions", map[string]any{
+		"instructions": "Prefer primary sources. No outrage bait.",
+	}, true)
+	if saved.StatusCode != http.StatusOK {
+		t.Fatalf("put status = %d", saved.StatusCode)
+	}
+	var afterPut model.Instructions
+	decodeBody(t, saved, &afterPut)
+	if afterPut.Instructions != "Prefer primary sources. No outrage bait." {
+		t.Fatalf("instructions = %q", afterPut.Instructions)
+	}
+	if afterPut.UpdatedAt == nil {
+		t.Fatal("expected updated_at")
+	}
+	if env.hook.count() != 0 {
+		t.Fatal("put without trigger_refresh should not call webhook")
+	}
+
+	triggered := env.do(t, http.MethodPut, "/v1/instructions", map[string]any{
+		"instructions":    "Prefer primary sources. Flag safety issues.",
+		"trigger_refresh": true,
+	}, true)
+	if triggered.StatusCode != http.StatusOK {
+		t.Fatalf("put+refresh status = %d", triggered.StatusCode)
+	}
+	if env.hook.count() != 1 {
+		t.Fatalf("webhook calls = %d, want 1", env.hook.count())
+	}
+	if !webhook.Verify(env.secret, env.hook.sigs[0], env.hook.bodies[0]) {
+		t.Fatal("instructions refresh webhook signature did not verify")
+	}
+	var triggeredBody struct {
+		Instructions string `json:"instructions"`
+		Refresh      *struct {
+			Status string `json:"status"`
+		} `json:"refresh"`
+	}
+	decodeBody(t, triggered, &triggeredBody)
+	if triggeredBody.Refresh == nil || triggeredBody.Refresh.Status != "requested" {
+		t.Fatalf("refresh = %+v, want requested", triggeredBody.Refresh)
+	}
+}
+
+func TestPutInstructionsTriggerRefreshDuringCooldownKeepsSave(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	first := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if first.StatusCode != http.StatusAccepted {
+		t.Fatalf("first refresh status = %d", first.StatusCode)
+	}
+
+	resp := env.do(t, http.MethodPut, "/v1/instructions", map[string]any{
+		"instructions":    "Saved even if refresh is cooling down.",
+		"trigger_refresh": true,
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body struct {
+		Instructions string `json:"instructions"`
+		Refresh      *struct {
+			Status            string `json:"status"`
+			RetryAfterSeconds int    `json:"retry_after_seconds"`
+		} `json:"refresh"`
+	}
+	decodeBody(t, resp, &body)
+	if body.Instructions != "Saved even if refresh is cooling down." {
+		t.Fatalf("instructions = %q", body.Instructions)
+	}
+	if body.Refresh == nil || body.Refresh.Status != "cooldown" || body.Refresh.RetryAfterSeconds <= 0 {
+		t.Fatalf("refresh = %+v, want cooldown", body.Refresh)
+	}
+}
+
+func TestFeedRejectsInvalidLimitAndCursor(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	badLimit := env.do(t, http.MethodGet, "/v1/feed?limit=0", nil, true)
+	if badLimit.StatusCode != http.StatusBadRequest {
+		t.Fatalf("limit status = %d, want 400", badLimit.StatusCode)
+	}
+	badCursor := env.do(t, http.MethodGet, "/v1/feed?cursor=not-a-cursor", nil, true)
+	if badCursor.StatusCode != http.StatusBadRequest {
+		t.Fatalf("cursor status = %d, want 400", badCursor.StatusCode)
+	}
+}
+
+func TestRefreshWebhookFailureRollsBackCooldown(t *testing.T) {
+	env := newTestEnv(t, true)
+	env.hook.status = http.StatusInternalServerError
+
+	failed := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if failed.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", failed.StatusCode)
+	}
+
+	env.hook.status = http.StatusAccepted
+	retry := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if retry.StatusCode != http.StatusAccepted {
+		t.Fatalf("retry status = %d, want 202 after webhook failure rollback", retry.StatusCode)
+	}
+}
+
+func TestRefreshCooldownAndHMACSignature(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	first := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if first.StatusCode != http.StatusAccepted {
+		t.Fatalf("first refresh status = %d, want 202", first.StatusCode)
+	}
+	if env.hook.count() != 1 {
+		t.Fatalf("webhook calls = %d, want 1", env.hook.count())
+	}
+	if !webhook.Verify(env.secret, env.hook.sigs[0], env.hook.bodies[0]) {
+		t.Fatal("refresh webhook signature did not verify")
+	}
+	var payload webhook.Payload
+	if err := json.Unmarshal(env.hook.bodies[0], &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.UserID != "joel" || payload.Trigger != "manual" {
+		t.Fatalf("payload = %+v", payload)
+	}
+
+	second := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if second.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second refresh status = %d, want 429", second.StatusCode)
+	}
+	if second.Header.Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header")
+	}
+	var cooldown map[string]any
+	decodeBody(t, second, &cooldown)
+	if cooldown["retry_after_seconds"] == nil {
+		t.Fatal("expected retry_after_seconds")
+	}
+	if env.hook.count() != 1 {
+		t.Fatal("cooldown should not send another webhook")
+	}
+
+	env.clock.Advance(5 * time.Minute)
+	third := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if third.StatusCode != http.StatusAccepted {
+		t.Fatalf("refresh after cooldown status = %d, want 202", third.StatusCode)
+	}
+	if env.hook.count() != 2 {
+		t.Fatalf("webhook calls = %d, want 2", env.hook.count())
+	}
+}
+
+func TestRefreshUnconfiguredWebhook(t *testing.T) {
+	env := newTestEnv(t, false)
+	resp := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+	var body map[string]string
+	decodeBody(t, resp, &body)
+	if body["error"] == "" {
+		t.Fatal("expected clear error when webhook is unconfigured")
+	}
+}

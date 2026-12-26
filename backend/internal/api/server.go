@@ -1,0 +1,179 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/yobrosoft/sift/backend/internal/auth"
+	"github.com/yobrosoft/sift/backend/internal/store"
+	"github.com/yobrosoft/sift/backend/internal/webhook"
+)
+
+const maxBodyBytes = 1 << 20
+
+// Clock supplies the current time so tests can control cooldowns.
+type Clock interface {
+	Now() time.Time
+}
+
+type realClock struct{}
+
+func (realClock) Now() time.Time { return time.Now().UTC() }
+
+// Options configures the HTTP API.
+type Options struct {
+	Store            store.Store
+	Auth             auth.Middleware
+	Webhook          webhook.Client
+	Logger           *slog.Logger
+	Clock            Clock
+	RefreshCooldown  time.Duration
+	FeedDefaultLimit int
+	FeedMaxLimit     int
+}
+
+// Server is the Sift REST API.
+type Server struct {
+	store            store.Store
+	auth             auth.Middleware
+	webhook          webhook.Client
+	logger           *slog.Logger
+	clock            Clock
+	refreshCooldown  time.Duration
+	feedDefaultLimit int
+	feedMaxLimit     int
+	handler          http.Handler
+}
+
+func NewServer(opts Options) *Server {
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.Clock == nil {
+		opts.Clock = realClock{}
+	}
+	if opts.RefreshCooldown <= 0 {
+		opts.RefreshCooldown = 5 * time.Minute
+	}
+	if opts.FeedDefaultLimit <= 0 {
+		opts.FeedDefaultLimit = 20
+	}
+	if opts.FeedMaxLimit <= 0 {
+		opts.FeedMaxLimit = 100
+	}
+
+	s := &Server{
+		store:            opts.Store,
+		auth:             opts.Auth,
+		webhook:          opts.Webhook,
+		logger:           opts.Logger,
+		clock:            opts.Clock,
+		refreshCooldown:  opts.RefreshCooldown,
+		feedDefaultLimit: opts.FeedDefaultLimit,
+		feedMaxLimit:     opts.FeedMaxLimit,
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+
+	v1 := http.NewServeMux()
+	v1.HandleFunc("GET /v1/feed", s.handleFeed)
+	v1.HandleFunc("POST /v1/posts", s.handleUpsertPosts)
+	v1.HandleFunc("GET /v1/instructions", s.handleGetInstructions)
+	v1.HandleFunc("PUT /v1/instructions", s.handlePutInstructions)
+	v1.HandleFunc("POST /v1/refresh", s.handleRefresh)
+	mux.Handle("/v1/", s.auth.Wrap(v1))
+
+	s.handler = s.logRequests(mux)
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handler.ServeHTTP(w, r)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) userID(r *http.Request) (string, bool) {
+	return auth.UserIDFromContext(r.Context())
+}
+
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rw, r)
+		s.logger.Info("request",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", rw.status,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		var maxBytes *http.MaxBytesError
+		if errors.As(err, &maxBytes) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+func parseLimit(raw string, def, max int) (int, error) {
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0, errInvalidLimit
+	}
+	if n > max {
+		return max, nil
+	}
+	return n, nil
+}
+
+var errInvalidLimit = &limitError{}
+
+type limitError struct{}
+
+func (e *limitError) Error() string { return "limit must be a positive integer" }
