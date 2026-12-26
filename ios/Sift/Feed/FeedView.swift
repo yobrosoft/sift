@@ -7,41 +7,52 @@ struct FeedView: View {
     var body: some View {
         Group {
             if !model.isConfigured {
-                ContentUnavailableView {
-                    Label("Connect Sift", systemImage: "link")
-                } description: {
-                    Text("Add the backend URL and API key to load your curated feed.")
-                } actions: {
-                    Button("Open Settings") {
-                        model.showSettings = true
+                refreshablePlaceholder {
+                    ContentUnavailableView {
+                        Label("Connect Sift", systemImage: "link")
+                    } description: {
+                        Text("Add the backend URL and API key to load your curated feed.")
+                    } actions: {
+                        Button("Open Settings") {
+                            model.showSettings = true
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
             } else if model.feedState == .loading && model.posts.isEmpty {
                 ProgressView("Loading feed…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if case .failed(let message) = model.feedState, model.posts.isEmpty {
-                ContentUnavailableView {
-                    Label("Could not load feed", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(message)
-                } actions: {
-                    Button("Try Again") {
-                        Task { await model.loadFeed(reset: true) }
+                refreshablePlaceholder {
+                    ContentUnavailableView {
+                        Label("Could not load feed", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(message)
+                    } actions: {
+                        Button("Try Again") {
+                            Task { await model.loadFeed(reset: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
             } else if model.posts.isEmpty {
-                ContentUnavailableView(
-                    "No posts yet",
-                    systemImage: "tray",
-                    description: Text("Pull to refresh after the curator approves new posts.")
-                )
+                refreshablePlaceholder {
+                    ContentUnavailableView {
+                        Label("No posts yet", systemImage: "tray")
+                    } description: {
+                        Text("Pull to refresh after the curator approves new posts.")
+                    } actions: {
+                        Button("Reload feed") {
+                            Task { await model.loadFeed(reset: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
             } else {
                 List {
                     ForEach(model.posts) { post in
                         Button {
-                            model.safariURL = post.url
+                            model.openPost(post)
                         } label: {
                             PostRow(post: post)
                         }
@@ -65,6 +76,13 @@ struct FeedView: View {
         .refreshable {
             await model.loadFeed(reset: true)
             await model.loadInstructions()
+        }
+    }
+
+    private func refreshablePlaceholder<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: .infinity, minHeight: 420)
         }
     }
 }

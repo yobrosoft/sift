@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import SiftCore
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 enum LoadState: Equatable {
     case idle
@@ -33,6 +36,8 @@ final class AppModel {
     private let settingsStore: SettingsStore
     private let session: URLSession
     private var clockTask: Task<Void, Never>?
+    private var settingsGeneration = 0
+    private var feedGeneration = 0
 
     init(
         settingsStore: SettingsStore = SettingsStore(
@@ -84,17 +89,32 @@ final class AppModel {
         return SiftAPIClient(configuration: configuration, session: session)
     }
 
+    func openPost(_ post: Post) {
+        guard let url = WebURL.safariURL(from: post.url) else {
+            refreshStatus = "This post does not have a valid web link."
+            safariURL = nil
+            return
+        }
+        safariURL = url
+    }
+
     func saveSettings(baseURLString: String, apiKey: String) throws {
         let next = AppSettings(baseURLString: baseURLString, apiKey: apiKey)
         try settingsStore.save(next)
         settings = try settingsStore.load()
+        settingsGeneration += 1
+        feedGeneration += 1
         posts = []
         nextCursor = nil
         instructions = nil
+        instructionsDraft = ""
         cooldown = .default
         refreshStatus = nil
         instructionsStatus = nil
         feedState = .idle
+        isLoadingMore = false
+        isRefreshing = false
+        safariURL = nil
     }
 
     func bootstrap() async {
@@ -115,10 +135,16 @@ final class AppModel {
             return
         }
 
+        let session = settingsGeneration
+        let feedToken: Int
         if reset {
+            feedGeneration += 1
+            feedToken = feedGeneration
             feedState = .loading
+            isLoadingMore = false
         } else {
-            guard nextCursor != nil, !isLoadingMore else { return }
+            guard nextCursor != nil, !isLoadingMore, feedState != .loading else { return }
+            feedToken = feedGeneration
             isLoadingMore = true
         }
 
@@ -128,6 +154,7 @@ final class AppModel {
                 limit: SiftAPIClient.defaultFeedLimit,
                 cursor: reset ? nil : nextCursor
             )
+            guard session == settingsGeneration, feedToken == feedGeneration else { return }
             if reset {
                 posts = page.posts
             } else {
@@ -137,6 +164,7 @@ final class AppModel {
             nextCursor = page.nextCursor
             feedState = .loaded
         } catch {
+            guard session == settingsGeneration, feedToken == feedGeneration else { return }
             if reset && posts.isEmpty {
                 feedState = .failed(error.localizedDescription)
             } else {
@@ -146,7 +174,9 @@ final class AppModel {
                 }
             }
         }
-        isLoadingMore = false
+        if feedToken == feedGeneration {
+            isLoadingMore = false
+        }
     }
 
     func loadMoreIfNeeded(current post: Post) async {
@@ -156,14 +186,17 @@ final class AppModel {
 
     func loadInstructions() async {
         guard isConfigured else { return }
+        let session = settingsGeneration
         instructionsState = .loading
         do {
             let document = try await makeClient().getInstructions()
+            guard session == settingsGeneration else { return }
             instructions = document
             instructionsDraft = document.instructions
             applyCooldown(document.cooldown)
             instructionsState = .loaded
         } catch {
+            guard session == settingsGeneration else { return }
             instructionsState = .failed(error.localizedDescription)
         }
     }
@@ -173,6 +206,7 @@ final class AppModel {
             instructionsStatus = SiftAPIError.notConfigured.localizedDescription
             return
         }
+        let session = settingsGeneration
         instructionsState = .loading
         instructionsStatus = nil
         do {
@@ -182,6 +216,7 @@ final class AppModel {
                     triggerRefresh: triggerRefreshOnSave
                 )
             )
+            guard session == settingsGeneration else { return }
             instructions = saved
             instructionsDraft = saved.instructions
             applyCooldown(saved.cooldown)
@@ -198,6 +233,7 @@ final class AppModel {
                 instructionsStatus = "Instructions saved."
             }
         } catch {
+            guard session == settingsGeneration else { return }
             instructionsState = .failed(error.localizedDescription)
             instructionsStatus = error.localizedDescription
         }
@@ -214,16 +250,23 @@ final class AppModel {
             return
         }
 
+        let session = settingsGeneration
         isRefreshing = true
         refreshStatus = nil
-        defer { isRefreshing = false }
+        defer {
+            if session == settingsGeneration {
+                isRefreshing = false
+            }
+        }
 
         do {
             let response = try await makeClient().refresh()
+            guard session == settingsGeneration else { return }
             applyCooldown(response.cooldown)
             refreshStatus = "Refresh requested."
             await loadFeed(reset: true)
         } catch let error as SiftAPIError {
+            guard session == settingsGeneration else { return }
             if case .cooldown(let snapshot, let message) = error {
                 applyCooldown(snapshot)
                 refreshStatus = cooldownLabel ?? message
@@ -231,6 +274,7 @@ final class AppModel {
                 refreshStatus = error.localizedDescription
             }
         } catch {
+            guard session == settingsGeneration else { return }
             refreshStatus = error.localizedDescription
         }
     }

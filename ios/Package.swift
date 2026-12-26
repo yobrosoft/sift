@@ -15,9 +15,15 @@ let package = Package(
             name: "SiftCore",
             path: "SiftCore"
         ),
+        .target(
+            name: "SiftAppModel",
+            dependencies: ["SiftCore"],
+            path: "Sift/App",
+            exclude: ["RootView.swift"]
+        ),
         .testTarget(
             name: "SiftCoreTests",
-            dependencies: ["SiftCore"],
+            dependencies: ["SiftCore", "SiftAppModel"],
             path: "SiftTests"
         ),
     ]

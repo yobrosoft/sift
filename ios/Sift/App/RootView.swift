@@ -57,7 +57,7 @@ struct RootView: View {
             InstructionsView()
         }
         .sheet(item: Binding(
-            get: { model.safariURL.map(SafariPage.init) },
+            get: { model.safariURL.flatMap(WebURL.safariURL(from:)).map(SafariPage.init) },
             set: { model.safariURL = $0?.url }
         )) { page in
             SafariView(url: page.url)

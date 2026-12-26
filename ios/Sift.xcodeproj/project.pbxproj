@@ -33,6 +33,9 @@
 		0A91EA67FB4DF17E285AE73C /* SiftAPIClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiftAPIClientTests.swift; sourceTree = "<group>"; };
 		3DF5DC81C3957F5E124A6795 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		4305BBAC24567F6B472BF643 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5C /* WebURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebURL.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5D /* WebURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebURLTests.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5E /* AppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
 		B9C33CFCB22C810D1D92D03B /* libSiftCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libSiftCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		A07A22CDE0A0A5997CBB8DD9 /* Sift.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sift.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		28154400BF04FDD8D6AB2D76 /* SiftTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SiftTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -40,6 +43,9 @@
 		A71C1F671313CD8927169BAC /* SiftAPIConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9287D85156CCA06FF46AD9E2 /* SiftAPIConfiguration.swift */; };
 		952704ACA0563EDBBE9B2C01 /* SiftAPIError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 503A50B470091245DAA04F82 /* SiftAPIError.swift */; };
 		D13C8191932C9083456F9CA3 /* RFC3339.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1560F52AF8699DCF0BB69541 /* RFC3339.swift */; };
+		A1B2C3D4E5F60718293A4B5F /* WebURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* WebURL.swift */; };
+		A1B2C3D4E5F60718293A4B60 /* WebURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* WebURLTests.swift */; };
+		A1B2C3D4E5F60718293A4B61 /* AppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5E /* AppModelTests.swift */; };
 		D484E3BF14FD0B9A9153546B /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 347B8521B5724C0001A83456 /* KeychainSecretStore.swift */; };
 		EA09181FF44AEAE504B46326 /* SecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9962881C58FA8346CE1127 /* SecretStore.swift */; };
 		2A3AD2ADCB3CA8B97379C5E3 /* SettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04B87A967DCAB0E891624C1E /* SettingsStore.swift */; };
@@ -101,6 +107,7 @@
 			isa = PBXGroup;
 			children = (
 				1560F52AF8699DCF0BB69541 /* RFC3339.swift */,
+				A1B2C3D4E5F60718293A4B5C /* WebURL.swift */,
 			);
 			path = Support;
 			sourceTree = "<group>";
@@ -172,6 +179,8 @@
 				CEB9976272AFDC2B610C3BD6 /* KeychainStoreTests.swift */,
 				13956582AA9735D45F285252 /* MockURLProtocol.swift */,
 				0A91EA67FB4DF17E285AE73C /* SiftAPIClientTests.swift */,
+				A1B2C3D4E5F60718293A4B5D /* WebURLTests.swift */,
+				A1B2C3D4E5F60718293A4B5E /* AppModelTests.swift */,
 			);
 			path = SiftTests;
 			sourceTree = "<group>";
@@ -213,6 +222,7 @@
 				B8C644AAA2F639E94471923B /* Platform.swift in Sources */,
 				C175DBD468DF31D16CEDEE4E /* Post.swift in Sources */,
 				658182C54ADC60F7CA84D42F /* RefreshResponse.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5F /* WebURL.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -239,6 +249,8 @@
 				3A60936FCCEC4DA53A59898B /* KeychainStoreTests.swift in Sources */,
 				5AE3CDE3C7F6C152EAADDE75 /* MockURLProtocol.swift in Sources */,
 				FA44698681D28FA25D9E7AC1 /* SiftAPIClientTests.swift in Sources */,
+				A1B2C3D4E5F60718293A4B60 /* WebURLTests.swift in Sources */,
+				A1B2C3D4E5F60718293A4B61 /* AppModelTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -8,18 +8,21 @@ final class MockURLProtocol: URLProtocol {
         var status: Int
         var headers: [String: String]
         var body: Data
+        var hold: DispatchSemaphore? = nil
     }
 
     private static let lock = NSLock()
     private static var handler: ((URLRequest) throws -> Stub)?
     private(set) static var lastRequest: URLRequest?
     private(set) static var lastBody: Data?
+    static var onRequestStarted: ((URLRequest) -> Void)?
 
     static func reset() {
         lock.lock()
         handler = nil
         lastRequest = nil
         lastBody = nil
+        onRequestStarted = nil
         lock.unlock()
     }
 
@@ -44,7 +47,10 @@ final class MockURLProtocol: URLProtocol {
         Self.lastRequest = request
         Self.lastBody = Self.readBody(from: request)
         let handler = Self.handler
+        let started = Self.onRequestStarted
         Self.lock.unlock()
+
+        started?(request)
 
         guard let handler else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
@@ -53,16 +59,27 @@ final class MockURLProtocol: URLProtocol {
 
         do {
             let stub = try handler(request)
-            let url = request.url ?? URL(string: "https://sift.test")!
-            let response = HTTPURLResponse(
-                url: url,
-                statusCode: stub.status,
-                httpVersion: "HTTP/1.1",
-                headerFields: stub.headers
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: stub.body)
-            client?.urlProtocolDidFinishLoading(self)
+            let finish = { [weak self] in
+                guard let self else { return }
+                let url = request.url ?? URL(string: "https://sift.test")!
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: stub.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: stub.headers
+                )!
+                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                self.client?.urlProtocol(self, didLoad: stub.body)
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
+            if let hold = stub.hold {
+                DispatchQueue.global().async {
+                    hold.wait()
+                    finish()
+                }
+            } else {
+                finish()
+            }
         } catch {
             client?.urlProtocol(self, didFailWithError: error)
         }
