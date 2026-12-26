@@ -1,0 +1,183 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"cloud.google.com/go/firestore"
+	"github.com/yobrosoft/sift/backend/internal/model"
+	"google.golang.org/api/iterator"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// Firestore is the production Store backed by Cloud Firestore.
+type Firestore struct {
+	client *firestore.Client
+}
+
+func NewFirestore(ctx context.Context, projectID, databaseID string) (*Firestore, error) {
+	if projectID == "" {
+		return nil, fmt.Errorf("firestore project id is required")
+	}
+	var (
+		client *firestore.Client
+		err    error
+	)
+	if databaseID == "" || databaseID == firestore.DefaultDatabaseID {
+		client, err = firestore.NewClient(ctx, projectID)
+	} else {
+		client, err = firestore.NewClientWithDatabase(ctx, projectID, databaseID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("create firestore client: %w", err)
+	}
+	return &Firestore{client: client}, nil
+}
+
+func (s *Firestore) posts(userID string) *firestore.CollectionRef {
+	return s.client.Collection("users").Doc(userID).Collection("posts")
+}
+
+func (s *Firestore) instructionsDoc(userID string) *firestore.DocumentRef {
+	return s.client.Collection("users").Doc(userID).Collection("config").Doc("instructions")
+}
+
+func (s *Firestore) ListPosts(ctx context.Context, userID string, limit int, cursor *FeedCursor) ([]model.Post, *FeedCursor, error) {
+	q := s.posts(userID).
+		OrderBy("curated_at", firestore.Desc).
+		OrderBy(firestore.DocumentID, firestore.Desc).
+		Limit(limit + 1)
+	if cursor != nil {
+		q = q.StartAfter(cursor.CuratedAt, cursor.ID)
+	}
+
+	iter := q.Documents(ctx)
+	defer iter.Stop()
+
+	posts := make([]model.Post, 0, limit+1)
+	for {
+		snap, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("list posts: %w", err)
+		}
+		var p model.Post
+		if err := snap.DataTo(&p); err != nil {
+			return nil, nil, fmt.Errorf("decode post %s: %w", snap.Ref.ID, err)
+		}
+		if p.ID == "" {
+			p.ID = snap.Ref.ID
+		}
+		if p.Tags == nil {
+			p.Tags = []string{}
+		}
+		posts = append(posts, p)
+	}
+
+	var next *FeedCursor
+	if len(posts) > limit {
+		posts = posts[:limit]
+		last := posts[len(posts)-1]
+		next = &FeedCursor{CuratedAt: last.CuratedAt, ID: last.ID}
+	}
+	return posts, next, nil
+}
+
+func (s *Firestore) UpsertPosts(ctx context.Context, userID string, posts []model.Post) error {
+	if len(posts) == 0 {
+		return nil
+	}
+	batch := s.client.Batch()
+	col := s.posts(userID)
+	for _, p := range posts {
+		if p.Tags == nil {
+			p.Tags = []string{}
+		}
+		batch.Set(col.Doc(p.ID), p)
+	}
+	if _, err := batch.Commit(ctx); err != nil {
+		return fmt.Errorf("upsert posts: %w", err)
+	}
+	return nil
+}
+
+func (s *Firestore) GetInstructions(ctx context.Context, userID string) (model.Instructions, error) {
+	snap, err := s.instructionsDoc(userID).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return model.Instructions{}, nil
+		}
+		return model.Instructions{}, fmt.Errorf("get instructions: %w", err)
+	}
+	if !snap.Exists() {
+		return model.Instructions{}, nil
+	}
+	var inst model.Instructions
+	if err := snap.DataTo(&inst); err != nil {
+		return model.Instructions{}, fmt.Errorf("decode instructions: %w", err)
+	}
+	return inst, nil
+}
+
+func (s *Firestore) PutInstructions(ctx context.Context, userID string, instructions string, updatedAt time.Time) (model.Instructions, error) {
+	var out model.Instructions
+	err := s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		doc := s.instructionsDoc(userID)
+		snap, err := tx.Get(doc)
+		current := model.Instructions{}
+		if err != nil && status.Code(err) != codes.NotFound {
+			return err
+		}
+		if err == nil && snap.Exists() {
+			if err := snap.DataTo(&current); err != nil {
+				return err
+			}
+		}
+		current.Instructions = instructions
+		current.UpdatedAt = model.TimePtr(updatedAt)
+		if err := tx.Set(doc, current); err != nil {
+			return err
+		}
+		out = current
+		return nil
+	})
+	if err != nil {
+		return model.Instructions{}, fmt.Errorf("put instructions: %w", err)
+	}
+	return out, nil
+}
+
+func (s *Firestore) BeginRefresh(ctx context.Context, userID string, now time.Time, cooldown time.Duration) error {
+	return s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		doc := s.instructionsDoc(userID)
+		snap, err := tx.Get(doc)
+		current := model.Instructions{}
+		if err != nil && status.Code(err) != codes.NotFound {
+			return err
+		}
+		if err == nil && snap.Exists() {
+			if err := snap.DataTo(&current); err != nil {
+				return err
+			}
+		}
+		if current.LastRefreshRequestedAt != nil {
+			elapsed := now.Sub(*current.LastRefreshRequestedAt)
+			if elapsed < cooldown {
+				return &CooldownError{RetryAfter: cooldown - elapsed}
+			}
+		}
+		current.LastRefreshRequestedAt = model.TimePtr(now)
+		return tx.Set(doc, current)
+	})
+}
+
+func (s *Firestore) Close() error {
+	if s.client == nil {
+		return nil
+	}
+	return s.client.Close()
+}

@@ -1,0 +1,155 @@
+package store
+
+import (
+	"context"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/yobrosoft/sift/backend/internal/model"
+)
+
+// Memory is an in-process Store for tests and local development without GCP.
+type Memory struct {
+	mu    sync.Mutex
+	users map[string]*memoryUser
+}
+
+type memoryUser struct {
+	posts           map[string]model.Post
+	instructions    model.Instructions
+	hasInstructions bool
+}
+
+func NewMemory() *Memory {
+	return &Memory{users: make(map[string]*memoryUser)}
+}
+
+func (m *Memory) userLocked(userID string) *memoryUser {
+	u, ok := m.users[userID]
+	if !ok {
+		u = &memoryUser{posts: make(map[string]model.Post)}
+		m.users[userID] = u
+	}
+	return u
+}
+
+func (m *Memory) ListPosts(_ context.Context, userID string, limit int, cursor *FeedCursor) ([]model.Post, *FeedCursor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u := m.userLocked(userID)
+	posts := make([]model.Post, 0, len(u.posts))
+	for _, p := range u.posts {
+		posts = append(posts, clonePost(p))
+	}
+	sort.Slice(posts, func(i, j int) bool {
+		if posts[i].CuratedAt.Equal(posts[j].CuratedAt) {
+			return posts[i].ID > posts[j].ID
+		}
+		return posts[i].CuratedAt.After(posts[j].CuratedAt)
+	})
+
+	start := 0
+	if cursor != nil {
+		for start < len(posts) && !afterCursor(posts[start], cursor) {
+			start++
+		}
+	}
+
+	end := start + limit
+	if end > len(posts) {
+		end = len(posts)
+	}
+	page := posts[start:end]
+
+	var next *FeedCursor
+	if end < len(posts) && len(page) > 0 {
+		last := page[len(page)-1]
+		next = &FeedCursor{CuratedAt: last.CuratedAt, ID: last.ID}
+	}
+	return page, next, nil
+}
+
+func afterCursor(p model.Post, cursor *FeedCursor) bool {
+	if p.CuratedAt.Before(cursor.CuratedAt) {
+		return true
+	}
+	if p.CuratedAt.Equal(cursor.CuratedAt) && p.ID < cursor.ID {
+		return true
+	}
+	return false
+}
+
+func (m *Memory) UpsertPosts(_ context.Context, userID string, posts []model.Post) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u := m.userLocked(userID)
+	for _, p := range posts {
+		u.posts[p.ID] = clonePost(p)
+	}
+	return nil
+}
+
+func (m *Memory) GetInstructions(_ context.Context, userID string) (model.Instructions, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u := m.userLocked(userID)
+	if !u.hasInstructions {
+		return model.Instructions{}, nil
+	}
+	return cloneInstructions(u.instructions), nil
+}
+
+func (m *Memory) PutInstructions(_ context.Context, userID string, instructions string, updatedAt time.Time) (model.Instructions, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u := m.userLocked(userID)
+	u.instructions.Instructions = instructions
+	u.instructions.UpdatedAt = model.TimePtr(updatedAt)
+	u.hasInstructions = true
+	return cloneInstructions(u.instructions), nil
+}
+
+func (m *Memory) BeginRefresh(_ context.Context, userID string, now time.Time, cooldown time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u := m.userLocked(userID)
+	if u.instructions.LastRefreshRequestedAt != nil {
+		elapsed := now.Sub(*u.instructions.LastRefreshRequestedAt)
+		if elapsed < cooldown {
+			return &CooldownError{RetryAfter: cooldown - elapsed}
+		}
+	}
+	u.instructions.LastRefreshRequestedAt = model.TimePtr(now)
+	u.hasInstructions = true
+	return nil
+}
+
+func (m *Memory) Close() error { return nil }
+
+func clonePost(p model.Post) model.Post {
+	if p.Tags != nil {
+		tags := make([]string, len(p.Tags))
+		copy(tags, p.Tags)
+		p.Tags = tags
+	} else {
+		p.Tags = []string{}
+	}
+	return p
+}
+
+func cloneInstructions(in model.Instructions) model.Instructions {
+	out := in
+	if in.UpdatedAt != nil {
+		out.UpdatedAt = model.TimePtr(*in.UpdatedAt)
+	}
+	if in.LastRefreshRequestedAt != nil {
+		out.LastRefreshRequestedAt = model.TimePtr(*in.LastRefreshRequestedAt)
+	}
+	return out
+}
