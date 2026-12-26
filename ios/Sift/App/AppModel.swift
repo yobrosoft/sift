@@ -13,12 +13,19 @@ enum LoadState: Equatable {
 }
 
 protocol RefreshClock: Sendable {
-    var now: Date { get }
+    /// Monotonic seconds from a fixed origin. Unaffected by wall-clock jumps.
+    var monotonicElapsed: TimeInterval { get }
     func sleep(for interval: TimeInterval) async throws
 }
 
 struct SystemRefreshClock: RefreshClock {
-    var now: Date { Date() }
+    private let origin = ContinuousClock.now
+
+    var monotonicElapsed: TimeInterval {
+        let duration = origin.duration(to: ContinuousClock.now)
+        return TimeInterval(duration.components.seconds)
+            + TimeInterval(duration.components.attoseconds) / 1_000_000_000_000_000_000
+    }
 
     func sleep(for interval: TimeInterval) async throws {
         if interval <= 0 {
@@ -74,6 +81,8 @@ final class AppModel {
     private var feedGeneration = 0
     private var feedSourcesUserID: String?
     private var refreshPollGeneration = 0
+    private var refreshLockGeneration = 0
+    private var refreshRequestInFlight = false
     /// Held off the main actor so `deinit` can cancel polling on Swift toolchains
     /// that do not support `isolated deinit`.
     nonisolated private let refreshPollTaskBox = RefreshPollTaskBox()
@@ -436,9 +445,10 @@ final class AppModel {
                     instructionsStatus = refresh.userFacingMessage
                     if refresh.status == "requested" {
                         beginRefreshLockIfNeeded()
+                        let lockToken = refreshLockGeneration
                         refreshStatus = "Refreshing…"
                         if unlockRefreshLockIfNewPostsArrived(in: posts) == false {
-                            startRefreshPolling(session: session)
+                            startRefreshPolling(session: session, lockToken: lockToken)
                         }
                     }
                 } else {
@@ -567,21 +577,28 @@ final class AppModel {
     private func performRefresh(session: Int, reloadFeed: Bool) async -> Bool {
         guard !isRefreshLocked else { return false }
         beginRefreshLock()
+        let lockToken = refreshLockGeneration
+        refreshRequestInFlight = true
 
         do {
             _ = try await makeClient().refresh()
-            guard session == settingsGeneration else { return false }
+            guard isCurrentRefreshLock(lockToken, session: session) else { return false }
+            refreshRequestInFlight = false
             refreshStatus = "Refreshing…"
+            if unlockRefreshLockIfNewPostsArrived(in: posts) {
+                return true
+            }
             if reloadFeed {
                 await loadFeed(reset: true, preserveBannerError: true)
-                guard session == settingsGeneration else { return false }
+                guard isCurrentRefreshLock(lockToken, session: session) else { return false }
             }
             if isRefreshLocked {
-                startRefreshPolling(session: session)
+                startRefreshPolling(session: session, lockToken: lockToken)
             }
             return true
         } catch let error as SiftAPIError {
-            guard session == settingsGeneration else { return false }
+            guard isCurrentRefreshLock(lockToken, session: session) else { return false }
+            refreshRequestInFlight = false
             releaseRefreshLock()
             if isSessionExpired(error) {
                 applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
@@ -594,7 +611,8 @@ final class AppModel {
             }
             return false
         } catch {
-            guard session == settingsGeneration else { return false }
+            guard isCurrentRefreshLock(lockToken, session: session) else { return false }
+            refreshRequestInFlight = false
             releaseRefreshLock()
             bannerError = error.localizedDescription
             return false
@@ -607,46 +625,77 @@ final class AppModel {
     }
 
     private func beginRefreshLock() {
+        refreshLockGeneration += 1
         refreshSnapshot = RefreshFeedSnapshot(posts: posts)
         isRefreshing = true
         refreshStatus = "Refreshing…"
         bannerError = nil
     }
 
-    private func startRefreshPolling(session: Int) {
+    private func startRefreshPolling(session: Int, lockToken: Int) {
         refreshPollTaskBox.cancel()
         refreshPollGeneration += 1
         let generation = refreshPollGeneration
         let snapshot = refreshSnapshot ?? RefreshFeedSnapshot(posts: posts)
-        let startedAt = refreshClock.now
+        let startedAt = refreshClock.monotonicElapsed
+        let timeout = refreshSafetyTimeout
 
         refreshPollTaskBox.replace(with: Task { [weak self] in
-            guard let self else { return }
             while !Task.isCancelled {
+                let sleepConfig: (clock: any RefreshClock, interval: TimeInterval)?
+                sleepConfig = self.map { ($0.refreshClock, $0.refreshPollInterval) }
+                guard let sleepConfig else { return }
+
                 do {
-                    try await self.refreshClock.sleep(for: self.refreshPollInterval)
+                    try await sleepConfig.clock.sleep(for: sleepConfig.interval)
                 } catch {
                     return
                 }
                 guard !Task.isCancelled else { return }
-                guard generation == self.refreshPollGeneration, session == self.settingsGeneration else { return }
 
-                if self.refreshClock.now.timeIntervalSince(startedAt) >= self.refreshSafetyTimeout {
-                    self.releaseRefreshLockIfCurrent(generation: generation, session: session)
+                let shouldPoll: Bool
+                if let modelAfterSleep = self {
+                    guard generation == modelAfterSleep.refreshPollGeneration,
+                          lockToken == modelAfterSleep.refreshLockGeneration,
+                          session == modelAfterSleep.settingsGeneration
+                    else { return }
+
+                    if modelAfterSleep.refreshClock.monotonicElapsed - startedAt >= timeout {
+                        modelAfterSleep.releaseRefreshLockIfCurrent(
+                            generation: generation,
+                            lockToken: lockToken,
+                            session: session
+                        )
+                        return
+                    }
+                    shouldPoll = true
+                } else {
                     return
                 }
 
-                await self.pollFeedDuringRefresh(
-                    generation: generation,
-                    session: session,
-                    snapshot: snapshot
-                )
-                guard generation == self.refreshPollGeneration, session == self.settingsGeneration else { return }
-                if !self.isRefreshLocked {
+                if shouldPoll {
+                    await self?.pollFeedDuringRefresh(
+                        generation: generation,
+                        lockToken: lockToken,
+                        session: session,
+                        snapshot: snapshot
+                    )
+                }
+
+                guard let modelAfterPoll = self else { return }
+                guard generation == modelAfterPoll.refreshPollGeneration,
+                      lockToken == modelAfterPoll.refreshLockGeneration,
+                      session == modelAfterPoll.settingsGeneration
+                else { return }
+                if !modelAfterPoll.isRefreshLocked {
                     return
                 }
-                if self.refreshClock.now.timeIntervalSince(startedAt) >= self.refreshSafetyTimeout {
-                    self.releaseRefreshLockIfCurrent(generation: generation, session: session)
+                if modelAfterPoll.refreshClock.monotonicElapsed - startedAt >= timeout {
+                    modelAfterPoll.releaseRefreshLockIfCurrent(
+                        generation: generation,
+                        lockToken: lockToken,
+                        session: session
+                    )
                     return
                 }
             }
@@ -655,6 +704,7 @@ final class AppModel {
 
     private func pollFeedDuringRefresh(
         generation: Int,
+        lockToken: Int,
         session: Int,
         snapshot: RefreshFeedSnapshot
     ) async {
@@ -663,18 +713,30 @@ final class AppModel {
                 limit: SiftAPIClient.defaultFeedLimit,
                 cursor: nil
             )
-            guard generation == refreshPollGeneration, session == settingsGeneration else { return }
+            guard generation == refreshPollGeneration,
+                  lockToken == refreshLockGeneration,
+                  session == settingsGeneration
+            else { return }
             if snapshot.containsNewPosts(in: page.posts) {
+                feedGeneration += 1
+                isLoadingMore = false
                 posts = page.posts
                 nextCursor = page.nextCursor
                 feedState = .loaded
                 if !posts.isEmpty {
                     awaitingFirstCuration = false
                 }
-                releaseRefreshLockIfCurrent(generation: generation, session: session)
+                releaseRefreshLockIfCurrent(
+                    generation: generation,
+                    lockToken: lockToken,
+                    session: session
+                )
             }
         } catch {
-            guard generation == refreshPollGeneration, session == settingsGeneration else { return }
+            guard generation == refreshPollGeneration,
+                  lockToken == refreshLockGeneration,
+                  session == settingsGeneration
+            else { return }
             if isSessionExpired(error) {
                 applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
             }
@@ -685,19 +747,31 @@ final class AppModel {
     private func unlockRefreshLockIfNewPostsArrived(in posts: [Post]) -> Bool {
         guard isRefreshLocked, let snapshot = refreshSnapshot else { return false }
         guard snapshot.containsNewPosts(in: posts) else { return false }
+        // Keep the lock while POST /v1/refresh is still in flight so a concurrent
+        // feed load cannot re-enable Refresh and start a second request.
+        guard !refreshRequestInFlight else { return false }
         releaseRefreshLock()
         return true
     }
 
-    private func releaseRefreshLockIfCurrent(generation: Int, session: Int) {
-        guard generation == refreshPollGeneration, session == settingsGeneration else { return }
+    private func isCurrentRefreshLock(_ lockToken: Int, session: Int) -> Bool {
+        lockToken == refreshLockGeneration && session == settingsGeneration
+    }
+
+    private func releaseRefreshLockIfCurrent(generation: Int, lockToken: Int, session: Int) {
+        guard generation == refreshPollGeneration,
+              lockToken == refreshLockGeneration,
+              session == settingsGeneration
+        else { return }
         releaseRefreshLock()
     }
 
     private func releaseRefreshLock() {
+        refreshLockGeneration += 1
         refreshPollGeneration += 1
         refreshPollTaskBox.cancel()
         refreshSnapshot = nil
+        refreshRequestInFlight = false
         isRefreshing = false
         if refreshStatus == "Refreshing…" {
             refreshStatus = nil
@@ -803,23 +877,12 @@ private final class RefreshPollTaskBox: @unchecked Sendable {
 
 private struct RefreshFeedSnapshot: Equatable {
     var postIDs: Set<String>
-    var topPostID: String?
 
     init(posts: [Post]) {
         postIDs = Set(posts.map(\.id))
-        topPostID = posts.first?.id
     }
 
     func containsNewPosts(in posts: [Post]) -> Bool {
-        if posts.contains(where: { !postIDs.contains($0.id) }) {
-            return true
-        }
-        if let topPostID, let fetchedTop = posts.first?.id, fetchedTop != topPostID {
-            return true
-        }
-        if topPostID == nil, posts.first != nil {
-            return true
-        }
-        return false
+        posts.contains(where: { !postIDs.contains($0.id) })
     }
 }

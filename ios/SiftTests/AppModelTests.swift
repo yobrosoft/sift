@@ -972,6 +972,177 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(model.refreshStatus)
     }
 
+    func testRefreshPollHitDropsInFlightPaginationResponse() async throws {
+        var firstPageIDs = ["existing"]
+        let holdMore = DispatchSemaphore(value: 0)
+        let moreStarted = expectation(description: "pagination request started")
+        MockURLProtocol.onRequestStarted = { request in
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value
+            if cursor == "page-2" {
+                moreStarted.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value
+            if cursor == "page-2" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(id: "stale-more", summary: "stale page").utf8),
+                    hold: holdMore
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(ids: firstPageIDs, nextCursor: firstPageIDs == ["existing"] ? "page-2" : nil).utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+        XCTAssertEqual(model.nextCursor, "page-2")
+
+        await model.requestRefresh()
+        XCTAssertTrue(model.isRefreshLocked)
+
+        let loadMore = Task { await model.loadFeed(reset: false) }
+        await fulfillment(of: [moreStarted], timeout: 2)
+        XCTAssertTrue(model.isLoadingMore)
+
+        firstPageIDs = ["fresh", "existing"]
+        await waitForPendingSleep(clock)
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        holdMore.signal()
+        await loadMore.value
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertFalse(model.posts.contains(where: { $0.id == "stale-more" }))
+        XCTAssertNil(model.nextCursor)
+        XCTAssertFalse(model.isLoadingMore)
+    }
+
+    func testLoadFeedDuringInFlightRefreshDoesNotAllowSecondPost() async throws {
+        let holdRefresh = DispatchSemaphore(value: 0)
+        let refreshStarted = expectation(description: "refresh request started")
+        var feedIDs = ["existing"]
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/refresh" {
+                refreshStarted.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8),
+                    hold: holdRefresh
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(ids: feedIDs).utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+
+        let refresh = Task { await model.requestRefresh() }
+        await fulfillment(of: [refreshStarted], timeout: 2)
+        XCTAssertTrue(model.isRefreshLocked)
+
+        feedIDs = ["fresh", "existing"]
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertTrue(model.isRefreshLocked)
+
+        await model.requestRefresh()
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+
+        holdRefresh.signal()
+        await refresh.value
+
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+    }
+
+    func testSignOutDuringInFlightRefreshDoesNotRestoreRefreshingStatus() async throws {
+        let holdRefresh = DispatchSemaphore(value: 0)
+        let refreshStarted = expectation(description: "refresh request started")
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/refresh" {
+                refreshStarted.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8),
+                    hold: holdRefresh
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift.test")
+
+        let refresh = Task { await model.requestRefresh() }
+        await fulfillment(of: [refreshStarted], timeout: 2)
+        XCTAssertTrue(model.isRefreshLocked)
+        XCTAssertEqual(model.refreshStatus, "Refreshing…")
+
+        await model.signOut()
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertFalse(model.isRefreshing)
+        XCTAssertNil(model.refreshStatus)
+
+        holdRefresh.signal()
+        await refresh.value
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertFalse(model.isRefreshing)
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertNil(model.refreshStatus)
+        XCTAssertTrue(model.posts.isEmpty)
+    }
+
     private func makeModel(
         refreshPollInterval: TimeInterval = 5,
         refreshSafetyTimeout: TimeInterval = 90,
@@ -1068,18 +1239,18 @@ final class ControllableRefreshClock: RefreshClock, @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var current: Date
+    private var elapsed: TimeInterval
     private var waiters: [Waiter] = []
     private var cancelledWaiters: Set<UUID> = []
 
-    init(now: Date = Date(timeIntervalSince1970: 1_798_286_400)) {
-        self.current = now
+    init(elapsed: TimeInterval = 0) {
+        self.elapsed = elapsed
     }
 
-    var now: Date {
+    var monotonicElapsed: TimeInterval {
         lock.lock()
         defer { lock.unlock() }
-        return current
+        return elapsed
     }
 
     var pendingSleepCount: Int {
@@ -1110,7 +1281,7 @@ final class ControllableRefreshClock: RefreshClock, @unchecked Sendable {
 
     func advance(by interval: TimeInterval) {
         lock.lock()
-        current = current.addingTimeInterval(interval)
+        elapsed += interval
         let pending = waiters
         waiters.removeAll()
         lock.unlock()
