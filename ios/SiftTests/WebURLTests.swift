@@ -45,7 +45,21 @@ final class WebURLTests: XCTestCase {
         XCTAssertNil(WebURL.httpURL(from: "https://user:secret@cdn.example/avatar.jpg"))
         XCTAssertNil(WebURL.httpURL(from: "https://user@cdn.example/avatar.jpg"))
         XCTAssertNil(WebURL.httpURL(from: "javascript:alert(1)"))
+        XCTAssertNil(WebURL.httpURL(from: "file:///tmp/post.html"))
         XCTAssertNil(WebURL.httpURL(from: "https://"))
         XCTAssertNil(WebURL.httpURL(from: "  "))
+    }
+
+    func testHTTPURLRejectsOverlongURLs() {
+        let allowed = "https://example.com/" + String(repeating: "a", count: WebURL.maxHTTPURLLength - "https://example.com/".count)
+        XCTAssertEqual(allowed.count, WebURL.maxHTTPURLLength)
+        XCTAssertNotNil(WebURL.httpURL(from: allowed))
+
+        let tooLong = allowed + "x"
+        XCTAssertEqual(tooLong.count, WebURL.maxHTTPURLLength + 1)
+        XCTAssertNil(WebURL.httpURL(from: tooLong))
+        if let constructed = URL(string: tooLong) {
+            XCTAssertNil(WebURL.httpURL(from: constructed))
+        }
     }
 }

@@ -1,0 +1,79 @@
+import Foundation
+
+public enum SourceFetchLimits {
+    public static let defaultLimit = 20
+    public static let minLimit = 1
+    public static let maxLimit = 50
+    public static let requestTimeout: TimeInterval = 15
+    public static let maxJSONBytes = 1_048_576
+    public static let maxXMLBytes = 1_048_576
+    public static let maxHTMLBytes = 2_097_152
+    public static let excerptLength = 280
+
+    public static func clampedLimit(_ limit: Int) -> Int {
+        min(max(limit, minLimit), maxLimit)
+    }
+}
+
+public enum SourceFetchError: Error, Equatable, LocalizedError, Sendable {
+    case invalidIdentifier
+    case unsupportedSource(SourceKind)
+    case invalidURL
+    case httpStatus(Int)
+    case oversizedResponse
+    case decoding
+    case transport(String)
+    case channelIDNotFound
+    case nonHTTPResponse
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidIdentifier:
+            return "That source identifier is invalid."
+        case .unsupportedSource(let kind):
+            return "\(kind.displayName) is not available for on-device fetching."
+        case .invalidURL:
+            return "The source URL is invalid."
+        case .httpStatus(let status):
+            return "The source returned HTTP \(status)."
+        case .oversizedResponse:
+            return "The source response was too large."
+        case .decoding:
+            return "The source response could not be read."
+        case .transport(let message):
+            return message
+        case .channelIDNotFound:
+            return "The YouTube channel ID could not be resolved."
+        case .nonHTTPResponse:
+            return "The source returned a non-HTTP response."
+        }
+    }
+}
+
+public struct SourceFetchFailure: Error, Equatable, Sendable {
+    public var sourceID: UUID
+    public var kind: SourceKind
+    public var identifier: String
+    public var error: SourceFetchError
+
+    public init(sourceID: UUID, kind: SourceKind, identifier: String, error: SourceFetchError) {
+        self.sourceID = sourceID
+        self.kind = kind
+        self.identifier = identifier
+        self.error = error
+    }
+}
+
+public struct FeedSourceFetchResult: Equatable, Sendable {
+    public var candidates: [CandidatePost]
+    public var errors: [SourceFetchFailure]
+
+    public init(candidates: [CandidatePost], errors: [SourceFetchFailure]) {
+        self.candidates = candidates
+        self.errors = errors
+    }
+}
+
+public protocol SourceFetching: Sendable {
+    func fetchCandidates(for source: FeedSource, limit: Int) async throws -> [CandidatePost]
+}
