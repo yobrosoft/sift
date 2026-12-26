@@ -71,13 +71,15 @@ func Canonicalize(raw string) (string, error) {
 		port = ""
 	}
 
+	query, err := parseCanonicalQuery(u.RawQuery)
+	if err != nil {
+		return "", err
+	}
+
 	originalPath := u.Path
 	originalRawPath := u.EscapedPath()
-	host, path, query := rewritePlatform(host, originalPath, u.Query())
-	u.Host = host
-	if port != "" {
-		u.Host = net.JoinHostPort(host, port)
-	}
+	host, path, query := rewritePlatform(host, originalPath, query)
+	u.Host = formatHost(host, port)
 
 	path = cleanPath(path)
 	setCanonicalPath(u, path, originalPath, originalRawPath)
@@ -177,6 +179,30 @@ func stripTracking(query url.Values) url.Values {
 		cleaned[key] = values
 	}
 	return cleaned
+}
+
+// parseCanonicalQuery parses a URL query without dropping malformed input.
+// Semicolons are treated as delimiters so values are preserved, and invalid
+// percent-encoding is rejected instead of collapsing the query to empty.
+func parseCanonicalQuery(rawQuery string) (url.Values, error) {
+	if rawQuery == "" {
+		return url.Values{}, nil
+	}
+	values, err := url.ParseQuery(strings.ReplaceAll(rawQuery, ";", "&"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid url query: %w", err)
+	}
+	return values, nil
+}
+
+func formatHost(host, port string) string {
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return "[" + host + "]"
+	}
+	return host
 }
 
 func encodeQuery(query url.Values) string {

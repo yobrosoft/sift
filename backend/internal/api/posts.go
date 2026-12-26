@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -121,6 +122,11 @@ func normalizePost(in postInput, now time.Time) (model.Post, error) {
 		tags = []string{}
 	}
 
+	thumbnailURL := strings.TrimSpace(in.ThumbnailURL)
+	if err := validateThumbnailURL(thumbnailURL); err != nil {
+		return model.Post{}, err
+	}
+
 	return model.Post{
 		ID:           urlcanon.ID(canonical),
 		Platform:     platform,
@@ -129,9 +135,24 @@ func normalizePost(in postInput, now time.Time) (model.Post, error) {
 		AuthorHandle: authorHandle,
 		Title:        strings.TrimSpace(in.Title),
 		Summary:      summary,
-		ThumbnailURL: strings.TrimSpace(in.ThumbnailURL),
+		ThumbnailURL: thumbnailURL,
 		Tags:         tags,
 		PublishedAt:  in.PublishedAt.UTC(),
 		CuratedAt:    curatedAt,
 	}, nil
+}
+
+func validateThumbnailURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("thumbnail_url must be an absolute http or https URL with a host")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("thumbnail_url must be an absolute http or https URL with a host")
+	}
+	return nil
 }

@@ -105,19 +105,25 @@ Batch upsert approved posts:
 
 Required fields: `platform`, `url`, `author_name`, `author_handle`, `summary`, `published_at`. Allowed platforms: `x`, `youtube`, `rss`, `instagram`, `tiktok`, `web`. `curated_at` defaults to now (UTC) and is truncated to whole seconds. URLs are canonicalized and stored at `users/{user_id}/posts/{sha256(canonical_url)}`. Duplicate canonical URLs in one batch keep the last write.
 
-Canonicalization lowercases the scheme and host, strips default ports, fragments, and common tracking query parameters, rewrites Twitter/X and YouTube share URLs, and preserves percent-encoded path bytes such as `%2F`. `http` vs `https` and a leading `www.` on generic hosts remain distinct.
+When `thumbnail_url` is non-empty it must be an absolute `http` or `https` URL with a host. Relative paths, `javascript:` URLs, and other schemes are rejected with `400`.
+
+Canonicalization lowercases the scheme and host, strips default ports, fragments, and common tracking query parameters, rewrites Twitter/X and YouTube share URLs, and preserves percent-encoded path bytes such as `%2F`. Semicolon-delimited query strings are parsed as separate parameters, invalid percent-encoded queries are rejected, and portless IPv6 hosts keep their brackets (`http://[::1]/`). `http` vs `https` and a leading `www.` on generic hosts remain distinct.
 
 ### `GET /v1/instructions`
 
-Returns the current instructions document. If none exists yet:
+Returns the current instructions document plus cooldown metadata for client countdowns. If none exists yet:
 
 ```json
 {
   "instructions": "",
   "updated_at": null,
-  "last_refresh_requested_at": null
+  "last_refresh_requested_at": null,
+  "retry_at": null,
+  "cooldown_seconds": 300
 }
 ```
+
+`cooldown_seconds` is the configured refresh cooldown. `retry_at` is an RFC3339 timestamp when a cooldown is active, otherwise `null`.
 
 ### `PUT /v1/instructions`
 
@@ -128,15 +134,17 @@ Returns the current instructions document. If none exists yet:
 }
 ```
 
-Sets `updated_at` to now. When `trigger_refresh` is true, the same cooldown-checked refresh flow as `POST /v1/refresh` runs after the save. The PUT still returns `200` with the saved instructions; a `refresh` object reports `requested`, `cooldown`, `unconfigured`, or `failed`. A successful PUT therefore stays `200` even when `POST /v1/refresh` would have returned `202`.
+`instructions` is required and must be a non-null string. `{}`, a misspelled field, or `{"instructions":null}` returns `400` and leaves the saved document unchanged. An explicit empty string is allowed.
+
+Sets `updated_at` to now. The response includes the same `retry_at` and `cooldown_seconds` fields as `GET /v1/instructions`. When `trigger_refresh` is true, the same cooldown-checked refresh flow as `POST /v1/refresh` runs after the save. The PUT still returns `200` with the saved instructions; a `refresh` object reports `requested`, `cooldown`, `unconfigured`, or `failed`, and includes `retry_at` and `cooldown_seconds`. A successful PUT therefore stays `200` even when `POST /v1/refresh` would have returned `202`.
 
 ### `POST /v1/refresh`
 
 Enforces the per-user cooldown using `last_refresh_requested_at`.
 
-- Inside the cooldown: `429 Too Many Requests` with `Retry-After` and `retry_after_seconds`
+- Inside the cooldown: `429 Too Many Requests` with `Retry-After`, `retry_after_seconds`, `retry_at`, and `cooldown_seconds`
 - Webhook URL or secret missing: `503` with a clear error
-- Otherwise: records `last_refresh_requested_at`, POSTs a JSON payload to `SIFT_REFRESH_WEBHOOK_URL`, and returns `202`
+- Otherwise: records `last_refresh_requested_at`, POSTs a JSON payload to `SIFT_REFRESH_WEBHOOK_URL`, and returns `202` with `status`, `last_refresh_requested_at`, `retry_at`, and `cooldown_seconds`
 - If the webhook fails, the recorded timestamp is rolled back so the client can retry without waiting out the cooldown
 
 The webhook body is signed with HMAC-SHA256 using `SIFT_REFRESH_WEBHOOK_SECRET`. The signature is sent as:
