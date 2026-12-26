@@ -74,7 +74,9 @@ final class AppModel {
     private var feedGeneration = 0
     private var feedSourcesUserID: String?
     private var refreshPollGeneration = 0
-    private var refreshPollTask: Task<Void, Never>?
+    /// Held off the main actor so `deinit` can cancel polling on Swift toolchains
+    /// that do not support `isolated deinit`.
+    nonisolated private let refreshPollTaskBox = RefreshPollTaskBox()
     private var refreshSnapshot: RefreshFeedSnapshot?
 
     init(
@@ -101,8 +103,8 @@ final class AppModel {
         Task { await self.configureAuthSession() }
     }
 
-    isolated deinit {
-        refreshPollTask?.cancel()
+    deinit {
+        refreshPollTaskBox.cancel()
     }
 
     var hasBackendURL: Bool { settings.isConfigured }
@@ -612,13 +614,13 @@ final class AppModel {
     }
 
     private func startRefreshPolling(session: Int) {
-        refreshPollTask?.cancel()
+        refreshPollTaskBox.cancel()
         refreshPollGeneration += 1
         let generation = refreshPollGeneration
         let snapshot = refreshSnapshot ?? RefreshFeedSnapshot(posts: posts)
         let startedAt = refreshClock.now
 
-        refreshPollTask = Task { [weak self] in
+        refreshPollTaskBox.replace(with: Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
                 do {
@@ -648,7 +650,7 @@ final class AppModel {
                     return
                 }
             }
-        }
+        })
     }
 
     private func pollFeedDuringRefresh(
@@ -694,8 +696,7 @@ final class AppModel {
 
     private func releaseRefreshLock() {
         refreshPollGeneration += 1
-        refreshPollTask?.cancel()
-        refreshPollTask = nil
+        refreshPollTaskBox.cancel()
         refreshSnapshot = nil
         isRefreshing = false
         if refreshStatus == "Refreshing…" {
@@ -778,6 +779,25 @@ final class AppModel {
             }
         }
         return false
+    }
+}
+
+private final class RefreshPollTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+
+    func replace(with task: Task<Void, Never>) {
+        lock.lock()
+        self.task?.cancel()
+        self.task = task
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        task?.cancel()
+        task = nil
+        lock.unlock()
     }
 }
 
