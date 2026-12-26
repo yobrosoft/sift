@@ -11,7 +11,7 @@ struct FeedView: View {
                     ContentUnavailableView {
                         Label("Connect Sift", systemImage: "link")
                     } description: {
-                        Text("Add the backend URL and API key to load your curated feed.")
+                        Text("Sign in with Apple to load your curated feed.")
                     } actions: {
                         Button("Open Settings") {
                             model.showSettings = true

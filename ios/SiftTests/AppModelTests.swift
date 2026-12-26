@@ -22,10 +22,182 @@ final class AppModelTests: XCTestCase {
         super.tearDown()
     }
 
+    func testAppleSignInTransitionsToSignedInAndLoadsFeed() async throws {
+        MockURLProtocol.setHandler { request in
+            switch request.url?.path {
+            case "/v1/auth/apple":
+                let object = try JSONSerialization.jsonObject(with: MockURLProtocol.lastBody ?? Data()) as? [String: Any]
+                XCTAssertEqual(object?["identity_token"] as? String, "apple-identity-token")
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"access_token":"access-1","token_type":"Bearer","expires_in":900,"refresh_token":"refresh-1","user_id":"joel"}"#.utf8)
+                )
+            case "/v1/feed":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-1")
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(id: "fresh", summary: "fresh post").utf8)
+                )
+            default:
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"instructions":"from server","updated_at":null,"last_refresh_requested_at":null}"#.utf8)
+                )
+            }
+        }
+
+        let secrets = InMemorySecretStore()
+        let model = AppModel(
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            secrets: secrets,
+            session: MockURLProtocol.makeSession()
+        )
+        try model.saveSettings(baseURLString: "https://sift.test")
+        await model.signInWithApple(identityToken: "apple-identity-token")
+
+        XCTAssertTrue(model.isSignedIn)
+        XCTAssertTrue(model.isConfigured)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh"])
+        XCTAssertEqual(try secrets.string(for: AuthSessionManager.refreshTokenAccount), "refresh-1")
+        XCTAssertNil(model.signInError)
+    }
+
+    func testColdStartRefreshLoadsFeedFromStoredRefreshToken() async throws {
+        MockURLProtocol.setHandler { request in
+            switch request.url?.path {
+            case "/v1/auth/refresh":
+                let object = try JSONSerialization.jsonObject(with: MockURLProtocol.lastBody ?? Data()) as? [String: Any]
+                XCTAssertEqual(object?["refresh_token"] as? String, "refresh-1")
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"access_token":"access-2","token_type":"Bearer","expires_in":900,"refresh_token":"refresh-2","user_id":"joel"}"#.utf8)
+                )
+            case "/v1/feed":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-2")
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(id: "fresh", summary: "fresh post").utf8)
+                )
+            default:
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"instructions":"from server","updated_at":null,"last_refresh_requested_at":null}"#.utf8)
+                )
+            }
+        }
+
+        let secrets = InMemorySecretStore()
+        try secrets.set("refresh-1", for: AuthSessionManager.refreshTokenAccount)
+        let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
+        let model = AppModel(
+            settingsStore: SettingsStore(secrets: secrets, persistence: persistence),
+            secrets: secrets,
+            session: MockURLProtocol.makeSession()
+        )
+
+        await model.bootstrap()
+
+        XCTAssertTrue(model.isSignedIn)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh"])
+        XCTAssertEqual(try secrets.string(for: AuthSessionManager.refreshTokenAccount), "refresh-2")
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/auth/refresh"), 1)
+    }
+
+    func testRefreshUnauthorizedSignsOutAndClearsKeychain() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/refresh" {
+                return .init(
+                    status: 401,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"error":"unauthorized"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 401,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"error":"unauthorized"}"#.utf8)
+            )
+        }
+
+        let secrets = InMemorySecretStore()
+        try secrets.set("refresh-1", for: AuthSessionManager.refreshTokenAccount)
+        let model = AppModel(
+            settingsStore: SettingsStore(
+                secrets: secrets,
+                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test")
+            ),
+            secrets: secrets,
+            session: MockURLProtocol.makeSession()
+        )
+
+        await model.bootstrap()
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertEqual(model.sessionMessage, SiftAPIError.sessionExpired.localizedDescription)
+        XCTAssertNil(try secrets.string(for: AuthSessionManager.refreshTokenAccount))
+        XCTAssertTrue(model.posts.isEmpty)
+    }
+
+    func testSignOutClearsSessionEvenWhenLogoutNetworkFails() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                throw URLError(.notConnectedToInternet)
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let secrets = InMemorySecretStore()
+        let model = AppModel(
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            secrets: secrets,
+            session: MockURLProtocol.makeSession()
+        )
+        try await signIn(model, baseURLString: "https://sift.test")
+        XCTAssertTrue(model.isSignedIn)
+
+        await model.signOut()
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertNil(try secrets.string(for: AuthSessionManager.refreshTokenAccount))
+        XCTAssertTrue(model.posts.isEmpty)
+    }
+
+    func testSignOutPostsStoredRefreshToken() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                let object = try JSONSerialization.jsonObject(with: MockURLProtocol.lastBody ?? Data()) as? [String: Any]
+                XCTAssertEqual(object?["refresh_token"] as? String, "test-refresh-token")
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.signOut()
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/auth/logout"), 1)
+    }
+
     func testSaveSettingsClearsInstructionsDraft() async throws {
         let model = makeModel()
         model.instructionsDraft = "old draft from previous server"
-        try model.saveSettings(baseURLString: "https://sift-b.test", apiKey: "key-b")
+        try await signIn(model, baseURLString: "https://sift-b.test")
         XCTAssertEqual(model.instructionsDraft, "")
         XCTAssertNil(model.instructions)
         XCTAssertTrue(model.posts.isEmpty)
@@ -33,7 +205,7 @@ final class AppModelTests: XCTestCase {
 
     func testRefreshDuringCooldownDoesNotCopyCountdownIntoRefreshStatus() async throws {
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         let start = Date()
         model.applyCooldown(CooldownSnapshot(retryAt: start.addingTimeInterval(20)))
         model.now = start
@@ -52,7 +224,7 @@ final class AppModelTests: XCTestCase {
 
     func testExpiredCooldownClearsStaleRefreshInStatus() async throws {
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         let start = Date()
         model.applyCooldown(CooldownSnapshot(retryAt: start.addingTimeInterval(20)))
         model.now = start
@@ -76,7 +248,7 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         await model.requestRefresh()
 
         XCTAssertTrue(model.isCoolingDown)
@@ -96,7 +268,7 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         await model.loadInstructions()
         XCTAssertEqual(model.instructionsDraft, "from server")
         XCTAssertFalse(model.hasUnsavedInstructionsEdits)
@@ -121,7 +293,7 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         await model.loadInstructions()
         XCTAssertEqual(model.instructionsDraft, "first version")
 
@@ -148,7 +320,7 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         model.instructionsDraft = "saved draft"
         await model.saveInstructions()
 
@@ -160,7 +332,7 @@ final class AppModelTests: XCTestCase {
 
     func testInvalidPostLinkErrorRemainsVisibleDuringCooldown() async throws {
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         let start = Date()
         model.applyCooldown(CooldownSnapshot(retryAt: start.addingTimeInterval(45)))
         model.now = start
@@ -198,7 +370,7 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         await model.loadFeed(reset: true)
         XCTAssertEqual(model.posts.map(\.id), ["fresh"])
 
@@ -229,7 +401,7 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         await model.requestRefresh()
 
         XCTAssertTrue(model.isCoolingDown)
@@ -270,7 +442,7 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         await model.requestRefresh()
 
         XCTAssertFalse(model.isCoolingDown)
@@ -313,7 +485,7 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         await model.loadFeed(reset: true)
         await model.loadFeed(reset: false)
         XCTAssertEqual(model.bannerError, "feed page failed")
@@ -325,7 +497,7 @@ final class AppModelTests: XCTestCase {
 
     func testRetryAfterOnlyCooldownCountsDownAfterApply() async throws {
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         model.applyCooldown(CooldownSnapshot(retryAfterSeconds: 20))
 
         XCTAssertNotNil(model.cooldown.retryAt)
@@ -363,12 +535,12 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift-a.test", apiKey: "key-a")
+        try await signIn(model, baseURLString: "https://sift-a.test")
 
         let load = Task { await model.loadFeed(reset: true) }
         await fulfillment(of: [started], timeout: 2)
 
-        try model.saveSettings(baseURLString: "https://sift-b.test", apiKey: "key-b")
+        try await signIn(model, baseURLString: "https://sift-b.test")
         hold.signal()
         await load.value
 
@@ -401,13 +573,13 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift-a.test", apiKey: "key-a")
+        try await signIn(model, baseURLString: "https://sift-a.test")
         model.instructionsDraft = "local draft"
 
         let load = Task { await model.loadInstructions() }
         await fulfillment(of: [started], timeout: 2)
 
-        try model.saveSettings(baseURLString: "https://sift-b.test", apiKey: "key-b")
+        try await signIn(model, baseURLString: "https://sift-b.test")
         XCTAssertEqual(model.instructionsDraft, "")
         hold.signal()
         await load.value
@@ -456,7 +628,7 @@ final class AppModelTests: XCTestCase {
         }
 
         let model = makeModel()
-        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        try await signIn(model, baseURLString: "https://sift.test")
         await model.loadFeed(reset: true)
         XCTAssertEqual(model.posts.map(\.id), ["fresh"])
         XCTAssertEqual(model.nextCursor, "page-2")
@@ -474,12 +646,22 @@ final class AppModelTests: XCTestCase {
     }
 
     private func makeModel() -> AppModel {
-        AppModel(
+        let secrets = InMemorySecretStore()
+        return AppModel(
             settingsStore: SettingsStore(
-                secrets: InMemorySecretStore(),
+                secrets: secrets,
                 persistence: InMemorySettingsPersistence()
             ),
+            secrets: secrets,
             session: MockURLProtocol.makeSession()
+        )
+    }
+
+    private func signIn(_ model: AppModel, baseURLString: String) async throws {
+        try model.saveSettings(baseURLString: baseURLString)
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "test-access-token",
+            refreshToken: "test-refresh-token"
         )
     }
 

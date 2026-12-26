@@ -6,7 +6,6 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var baseURLString = ""
-    @State private var apiKey = ""
     @State private var errorMessage: String?
     @State private var savedMessage: String?
 
@@ -18,13 +17,20 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    SecureField("API key", text: $apiKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
                 } header: {
                     Text("Backend")
                 } footer: {
-                    Text("The API key is stored in the iOS Keychain. The backend URL is stored on this device.")
+                    Text("The backend URL is stored on this device. Refresh tokens stay in the iOS Keychain.")
+                }
+
+                if model.isSignedIn {
+                    Section {
+                        Button("Sign Out", role: .destructive) {
+                            Task { await model.signOut() }
+                        }
+                    } footer: {
+                        Text("Signs out on this device even if the backend cannot be reached.")
+                    }
                 }
 
                 if let errorMessage {
@@ -53,7 +59,6 @@ struct SettingsView: View {
             }
             .onAppear {
                 baseURLString = model.settings.baseURLString
-                apiKey = model.settings.apiKey
             }
         }
     }
@@ -62,11 +67,10 @@ struct SettingsView: View {
         errorMessage = nil
         savedMessage = nil
         do {
-            if !baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                _ = try SiftAPIConfiguration.parse(baseURLString: baseURLString, apiKey: apiKey)
+            if !baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                _ = try SiftAPIConfiguration.parse(baseURLString: baseURLString)
             }
-            try model.saveSettings(baseURLString: baseURLString, apiKey: apiKey)
+            try model.saveSettings(baseURLString: baseURLString)
             savedMessage = "Saved."
             Task { await model.bootstrap() }
         } catch {

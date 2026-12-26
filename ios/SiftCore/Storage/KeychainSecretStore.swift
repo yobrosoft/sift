@@ -3,6 +3,8 @@ import Foundation
 #if canImport(Security)
 import Security
 
+public typealias KeychainStore = KeychainSecretStore
+
 public final class KeychainSecretStore: SecretStore, @unchecked Sendable {
     public static let defaultService = "com.yobrosoft.sift"
 
@@ -80,6 +82,8 @@ public final class KeychainSecretStore: SecretStore, @unchecked Sendable {
     }
 }
 #else
+public typealias KeychainStore = KeychainSecretStore
+
 public final class KeychainSecretStore: SecretStore, @unchecked Sendable {
     public static let defaultService = "com.yobrosoft.sift"
 

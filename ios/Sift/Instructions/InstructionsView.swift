@@ -43,6 +43,14 @@ struct InstructionsView: View {
                             .foregroundStyle(.red)
                     }
                 }
+
+                if model.isSignedIn {
+                    Section {
+                        Button("Sign Out", role: .destructive) {
+                            Task { await model.signOut() }
+                        }
+                    }
+                }
             }
             .navigationTitle("Instructions")
             .navigationBarTitleDisplayMode(.inline)
