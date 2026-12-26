@@ -167,10 +167,14 @@ final class AppModelTests: XCTestCase {
 
         model.openPost(Self.makePost(id: "bad", url: "javascript:alert(1)"))
 
-        XCTAssertEqual(model.refreshStatus, "This post does not have a valid web link.")
+        XCTAssertEqual(model.bannerError, "This post does not have a valid web link.")
         XCTAssertNotNil(model.cooldownLabel)
         XCTAssertEqual(model.bottomBarText, "This post does not have a valid web link.")
         XCTAssertNil(model.safariURL)
+
+        model.openPost(Self.makePost(id: "good", url: "https://example.com/good"))
+        XCTAssertNil(model.bannerError)
+        XCTAssertEqual(model.bottomBarText, model.cooldownLabel)
     }
 
     func testPaginationErrorRemainsVisibleDuringCooldown() async throws {
@@ -203,9 +207,120 @@ final class AppModelTests: XCTestCase {
         model.now = start
         await model.loadFeed(reset: false)
 
-        XCTAssertEqual(model.refreshStatus, "feed page failed")
+        XCTAssertEqual(model.bannerError, "feed page failed")
         XCTAssertNotNil(model.cooldownLabel)
         XCTAssertEqual(model.bottomBarText, "feed page failed")
+    }
+
+    func testSuccessfulRefreshShowsLiveCooldownThenClearsAfterExpiry() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested","retry_after_seconds":20}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        await model.requestRefresh()
+
+        XCTAssertTrue(model.isCoolingDown)
+        XCTAssertNil(model.bannerError)
+        XCTAssertEqual(model.bottomBarText, model.cooldownLabel)
+        XCTAssertEqual(model.cooldownLabel?.hasPrefix("Refresh in "), true)
+        XCTAssertNotEqual(model.bottomBarText, "Refresh requested.")
+
+        model.openPost(Self.makePost(id: "bad", url: "javascript:alert(1)"))
+        XCTAssertEqual(model.bottomBarText, "This post does not have a valid web link.")
+        XCTAssertNotNil(model.cooldownLabel)
+
+        model.openPost(Self.makePost(id: "good", url: "https://example.com/good"))
+        XCTAssertEqual(model.bottomBarText, model.cooldownLabel)
+
+        model.now = model.now.addingTimeInterval(21)
+        model.clearExpiredCooldownStatus()
+        XCTAssertNil(model.cooldownLabel)
+        XCTAssertNil(model.refreshStatus)
+        XCTAssertNil(model.bannerError)
+        XCTAssertNil(model.bottomBarText)
+    }
+
+    func testSuccessfulRefreshWithoutCooldownShowsRefreshRequested() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        await model.requestRefresh()
+
+        XCTAssertFalse(model.isCoolingDown)
+        XCTAssertEqual(model.refreshStatus, "Refresh requested.")
+        XCTAssertEqual(model.bottomBarText, "Refresh requested.")
+
+        model.clearExpiredCooldownStatus()
+        XCTAssertEqual(model.bottomBarText, "Refresh requested.")
+
+        let start = Date()
+        model.applyCooldown(CooldownSnapshot(retryAt: start.addingTimeInterval(10)))
+        model.now = start
+        XCTAssertEqual(model.bottomBarText, model.cooldownLabel)
+
+        model.now = start.addingTimeInterval(11)
+        model.clearExpiredCooldownStatus()
+        XCTAssertNil(model.cooldownLabel)
+        XCTAssertNil(model.refreshStatus)
+        XCTAssertNil(model.bottomBarText)
+    }
+
+    func testSuccessfulFeedReloadClearsTransientBannerError() async throws {
+        MockURLProtocol.setHandler { request in
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value
+            if cursor == "page-2" {
+                return .init(
+                    status: 500,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"error":"feed page failed"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(id: "fresh", summary: "fresh post", nextCursor: "page-2").utf8)
+            )
+        }
+
+        let model = makeModel()
+        try model.saveSettings(baseURLString: "https://sift.test", apiKey: "key")
+        await model.loadFeed(reset: true)
+        await model.loadFeed(reset: false)
+        XCTAssertEqual(model.bannerError, "feed page failed")
+
+        await model.loadFeed(reset: true)
+        XCTAssertNil(model.bannerError)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh"])
     }
 
     func testRetryAfterOnlyCooldownCountsDownAfterApply() async throws {

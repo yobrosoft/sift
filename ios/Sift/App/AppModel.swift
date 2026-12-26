@@ -26,6 +26,7 @@ final class AppModel {
     var instructionsState: LoadState = .idle
     var instructionsStatus: String?
     var refreshStatus: String?
+    var bannerError: String?
     var isRefreshing = false
     var cooldown = CooldownSnapshot.default
     var now = Date()
@@ -38,6 +39,7 @@ final class AppModel {
     private var clockTask: Task<Void, Never>?
     private var settingsGeneration = 0
     private var feedGeneration = 0
+    private var cooldownWasActive = false
 
     init(
         settingsStore: SettingsStore = SettingsStore(
@@ -71,10 +73,10 @@ final class AppModel {
         return "Refresh in \(seconds)s"
     }
 
-    /// Bottom-bar copy: transient errors stay visible during cooldown, and the
-    /// live countdown is used only when there is no separate status message.
+    /// Bottom-bar copy: transient errors stay visible during cooldown, the live
+    /// countdown wins over success text, and leftover status is last.
     var bottomBarText: String? {
-        refreshStatus ?? cooldownLabel
+        bannerError ?? cooldownLabel ?? refreshStatus
     }
 
     var hasUnsavedInstructionsEdits: Bool {
@@ -103,10 +105,11 @@ final class AppModel {
 
     func openPost(_ post: Post) {
         guard let url = WebURL.safariURL(from: post.url) else {
-            refreshStatus = "This post does not have a valid web link."
+            bannerError = "This post does not have a valid web link."
             safariURL = nil
             return
         }
+        bannerError = nil
         safariURL = url
     }
 
@@ -121,7 +124,9 @@ final class AppModel {
         instructions = nil
         instructionsDraft = ""
         cooldown = .default
+        cooldownWasActive = false
         refreshStatus = nil
+        bannerError = nil
         instructionsStatus = nil
         feedState = .idle
         isLoadingMore = false
@@ -175,12 +180,13 @@ final class AppModel {
             }
             nextCursor = page.nextCursor
             feedState = .loaded
+            bannerError = nil
         } catch {
             guard session == settingsGeneration, feedToken == feedGeneration else { return }
             if reset && posts.isEmpty {
                 feedState = .failed(error.localizedDescription)
             } else {
-                refreshStatus = error.localizedDescription
+                bannerError = error.localizedDescription
                 if reset {
                     feedState = posts.isEmpty ? .failed(error.localizedDescription) : .loaded
                 }
@@ -256,7 +262,7 @@ final class AppModel {
 
     func requestRefresh() async {
         guard isConfigured else {
-            refreshStatus = SiftAPIError.notConfigured.localizedDescription
+            bannerError = SiftAPIError.notConfigured.localizedDescription
             showSettings = true
             return
         }
@@ -267,6 +273,7 @@ final class AppModel {
         let session = settingsGeneration
         isRefreshing = true
         refreshStatus = nil
+        bannerError = nil
         defer {
             if session == settingsGeneration {
                 isRefreshing = false
@@ -277,21 +284,23 @@ final class AppModel {
             let response = try await makeClient().refresh()
             guard session == settingsGeneration else { return }
             applyCooldown(response.cooldown)
-            refreshStatus = "Refresh requested."
+            if cooldownLabel == nil {
+                refreshStatus = "Refresh requested."
+            }
             await loadFeed(reset: true)
         } catch let error as SiftAPIError {
             guard session == settingsGeneration else { return }
             if case .cooldown(let snapshot, let message) = error {
                 applyCooldown(snapshot)
                 if cooldownLabel == nil {
-                    refreshStatus = message
+                    bannerError = message
                 }
             } else {
-                refreshStatus = error.localizedDescription
+                bannerError = error.localizedDescription
             }
         } catch {
             guard session == settingsGeneration else { return }
-            refreshStatus = error.localizedDescription
+            bannerError = error.localizedDescription
         }
     }
 
@@ -309,10 +318,16 @@ final class AppModel {
     }
 
     func clearExpiredCooldownStatus() {
-        guard remainingCooldownSeconds == 0 else { return }
+        if remainingCooldownSeconds > 0 {
+            cooldownWasActive = true
+            return
+        }
         if let refreshStatus, refreshStatus.hasPrefix("Refresh in ") {
             self.refreshStatus = nil
+        } else if cooldownWasActive, refreshStatus == "Refresh requested." {
+            self.refreshStatus = nil
         }
+        cooldownWasActive = false
     }
 }
 
