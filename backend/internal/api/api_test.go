@@ -1147,6 +1147,74 @@ func TestUpsertRejectsInvalidRichPostContent(t *testing.T) {
 	}
 }
 
+func sizedHTTPURL(n int) string {
+	prefix := "https://cdn.example.com/"
+	return prefix + strings.Repeat("a", n-len(prefix))
+}
+
+func TestUpsertURLLengthAndCredentialValidation(t *testing.T) {
+	env := newTestEnv(t, true)
+	curated := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+
+	okURL := sizedHTTPURL(2048)
+	if len(okURL) != 2048 {
+		t.Fatalf("accepted URL length = %d, want 2048", len(okURL))
+	}
+	tooLongURL := sizedHTTPURL(2049)
+	if len(tooLongURL) != 2049 {
+		t.Fatalf("rejected URL length = %d, want 2049", len(tooLongURL))
+	}
+
+	okPost := samplePost("https://example.com/url-len-ok", "url length ok", curated)
+	okPost["thumbnail_url"] = okURL
+	okPost["author_avatar_url"] = okURL
+	okPost["media_urls"] = []string{okURL}
+	ok := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{okPost},
+	}, true)
+	if ok.StatusCode != http.StatusOK {
+		t.Fatalf("2048-byte URL status = %d, want 200", ok.StatusCode)
+	}
+
+	reject := func(t *testing.T, field string, mutate func(map[string]any), want string) {
+		t.Helper()
+		post := samplePost("https://example.com/url-reject-"+field, "url reject", curated)
+		mutate(post)
+		resp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+			"posts": []map[string]any{post},
+		}, true)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want 400", field, resp.StatusCode)
+		}
+		var body map[string]string
+		decodeBody(t, resp, &body)
+		if !strings.Contains(body["error"], want) {
+			t.Fatalf("%s error = %q, want %q", field, body["error"], want)
+		}
+	}
+
+	reject(t, "thumbnail_url", func(post map[string]any) {
+		post["thumbnail_url"] = tooLongURL
+	}, "thumbnail_url cannot exceed 2048 bytes")
+	reject(t, "author_avatar_url", func(post map[string]any) {
+		post["author_avatar_url"] = tooLongURL
+	}, "author_avatar_url cannot exceed 2048 bytes")
+	reject(t, "media_urls", func(post map[string]any) {
+		post["media_urls"] = []string{tooLongURL}
+	}, "media_urls cannot exceed 2048 bytes")
+
+	credURL := "https://user:pass@example.com/img.png"
+	reject(t, "thumbnail_url-creds", func(post map[string]any) {
+		post["thumbnail_url"] = credURL
+	}, "thumbnail_url must not include credentials")
+	reject(t, "author_avatar_url-creds", func(post map[string]any) {
+		post["author_avatar_url"] = credURL
+	}, "author_avatar_url must not include credentials")
+	reject(t, "media_urls-creds", func(post map[string]any) {
+		post["media_urls"] = []string{credURL}
+	}, "media_urls must not include credentials")
+}
+
 func TestRoleScopedKeysEndpointMatrix(t *testing.T) {
 	const (
 		userKey    = "matrix-user-key"

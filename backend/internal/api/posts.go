@@ -14,8 +14,12 @@ import (
 
 const (
 	maxBatchSize = 100
+	// maxBodyRunes caps post body at 10,000 characters. Worst-case UTF-8 is about
+	// 40 KB per post, which stays within the 1 MiB request cap (maxBodyBytes) and
+	// Firestore's 1 MiB document limit even when a batch includes other fields.
 	maxBodyRunes = 10000
 	maxMediaURLs = 4
+	maxURLLength = 2048
 )
 
 type upsertPostsRequest struct {
@@ -193,6 +197,9 @@ func validateOptionalHTTPURL(raw, field string) error {
 	if raw == "" {
 		return nil
 	}
+	if len(raw) > maxURLLength {
+		return fmt.Errorf("%s cannot exceed %d bytes", field, maxURLLength)
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Errorf("%s must be an absolute http or https URL with a host", field)
@@ -200,6 +207,9 @@ func validateOptionalHTTPURL(raw, field string) error {
 	scheme := strings.ToLower(u.Scheme)
 	if (scheme != "http" && scheme != "https") || u.Hostname() == "" {
 		return fmt.Errorf("%s must be an absolute http or https URL with a host", field)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%s must not include credentials", field)
 	}
 	return nil
 }
