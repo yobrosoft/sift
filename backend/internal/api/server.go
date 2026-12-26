@@ -95,8 +95,8 @@ func NewServer(opts Options) *Server {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", s.handleHealth)
-	mux.HandleFunc("GET /readyz", s.handleReady)
+	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("GET /ready", s.handleReady)
 
 	v1 := http.NewServeMux()
 	v1.HandleFunc("GET /v1/feed", s.handleFeed)

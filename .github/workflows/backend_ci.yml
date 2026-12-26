@@ -54,7 +54,7 @@ jobs:
           trap cleanup EXIT
 
           for i in $(seq 1 50); do
-            if curl -sf http://127.0.0.1:18081/healthz >/dev/null; then
+            if curl -sf http://127.0.0.1:18081/health >/dev/null; then
               break
             fi
             if [ "$i" -eq 50 ]; then
@@ -71,7 +71,7 @@ jobs:
           server_pid=$!
 
           for i in $(seq 1 50); do
-            if curl -sf http://127.0.0.1:18080/healthz >/dev/null; then
+            if curl -sf http://127.0.0.1:18080/health >/dev/null; then
               break
             fi
             if [ "$i" -eq 50 ]; then
@@ -80,6 +80,11 @@ jobs:
             fi
             sleep 0.1
           done
+
+          /tmp/sift-probe \
+            --base-url http://127.0.0.1:18080 \
+            --user-id sift-probe \
+            --read-only
 
           /tmp/sift-probe \
             --base-url http://127.0.0.1:18080 \

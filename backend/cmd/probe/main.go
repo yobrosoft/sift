@@ -27,6 +27,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	webhookServer := fs.Bool("webhook-server", false, "Run the local mock webhook receiver and exit only on error")
 	listen := fs.String("listen", getenv("SIFT_PROBE_WEBHOOK_LISTEN", "127.0.0.1:18081"), "Listen address for --webhook-server")
 	allowWrites := fs.Bool("allow-writes", false, "Allow mutating checks against non-loopback base URLs")
+	readOnly := fs.Bool("read-only", false, "Run only read-only checks (health, ready, auth, invalid cursor)")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -53,6 +54,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		WebhookSecret:     strings.TrimSpace(*webhookSecret),
 		WebhookCaptureURL: strings.TrimRight(strings.TrimSpace(*webhookCapture), "/"),
 		AllowWrites:       *allowWrites,
+		ReadOnly:          *readOnly,
 	}
 	if cfg.BaseURL == "" {
 		fmt.Fprintln(stderr, "SIFT_BASE_URL or --base-url is required")
@@ -70,7 +72,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--user-id must not contain '/'")
 		return 2
 	}
-	if cfg.TestRefresh {
+	if cfg.TestRefresh && !cfg.ReadOnly {
 		if cfg.WebhookSecret == "" {
 			fmt.Fprintln(stderr, "--test-refresh requires --webhook-secret or SIFT_REFRESH_WEBHOOK_SECRET")
 			return 2
