@@ -276,7 +276,7 @@ final class OnboardingTests: XCTestCase {
             refreshStatus: 429,
             refreshBody: #"{"error":"refresh cooldown active","retry_after_seconds":90}"#
         )
-        XCTAssertTrue(modelCoolingDown)
+        XCTAssertFalse(modelCoolingDown)
     }
 
     func testOnboardingSaveStillOpensFeedWhenRefreshWebhookIsUnconfigured() async throws {
@@ -510,13 +510,14 @@ final class OnboardingTests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
         XCTAssertEqual(model.feedState, .loaded)
         XCTAssertFalse(model.awaitingFirstCuration)
+        XCTAssertFalse(model.isRefreshLocked)
         if refreshStatus == 429 {
-            XCTAssertTrue(model.isCoolingDown)
-            XCTAssertEqual(model.bottomBarText, model.cooldownLabel ?? model.bannerError)
+            XCTAssertEqual(model.bannerError, "refresh cooldown active")
+            XCTAssertEqual(model.bottomBarText, "refresh cooldown active")
         } else {
             XCTAssertEqual(model.bannerError, "refresh webhook is not configured")
         }
-        modelCoolingDown = model.isCoolingDown
+        modelCoolingDown = model.isRefreshLocked
     }
 
     private func stubAuthenticatedAPI(
@@ -576,7 +577,8 @@ final class OnboardingTests: XCTestCase {
                 persistence: InMemorySettingsPersistence()
             ),
             secrets: secrets,
-            session: MockURLProtocol.makeSession()
+            session: MockURLProtocol.makeSession(),
+            refreshClock: ControllableRefreshClock()
         )
     }
 

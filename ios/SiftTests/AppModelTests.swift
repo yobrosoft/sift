@@ -253,41 +253,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.posts.isEmpty)
     }
 
-    func testRefreshDuringCooldownDoesNotCopyCountdownIntoRefreshStatus() async throws {
-        let model = makeModel()
-        try await signIn(model, baseURLString: "https://sift.test")
-        let start = Date()
-        model.applyCooldown(CooldownSnapshot(retryAt: start.addingTimeInterval(20)))
-        model.now = start
-
-        XCTAssertEqual(model.cooldownLabel, "Refresh in 20s")
-        await model.requestRefresh()
-        XCTAssertNil(model.refreshStatus)
-        XCTAssertEqual(model.bottomBarText, "Refresh in 20s")
-
-        model.now = start.addingTimeInterval(21)
-        model.clearExpiredCooldownStatus()
-        XCTAssertNil(model.cooldownLabel)
-        XCTAssertNil(model.refreshStatus)
-        XCTAssertNil(model.bottomBarText)
-    }
-
-    func testExpiredCooldownClearsStaleRefreshInStatus() async throws {
-        let model = makeModel()
-        try await signIn(model, baseURLString: "https://sift.test")
-        let start = Date()
-        model.applyCooldown(CooldownSnapshot(retryAt: start.addingTimeInterval(20)))
-        model.now = start
-        model.refreshStatus = "Refresh in 20s"
-
-        model.now = start.addingTimeInterval(21)
-        model.clearExpiredCooldownStatus()
-        XCTAssertNil(model.cooldownLabel)
-        XCTAssertNil(model.refreshStatus)
-        XCTAssertNil(model.bottomBarText)
-    }
-
-    func testCooldownRefreshErrorDoesNotCopyCountdownLabel() async throws {
+    func testRefreshErrorReleasesLockAndSurfacesMessage() async throws {
         MockURLProtocol.setHandler { request in
             XCTAssertEqual(request.url?.path, "/v1/refresh")
             return .init(
@@ -297,14 +263,19 @@ final class AppModelTests: XCTestCase {
             )
         }
 
-        let model = makeModel()
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
         try await signIn(model, baseURLString: "https://sift.test")
         await model.requestRefresh()
 
-        XCTAssertTrue(model.isCoolingDown)
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertFalse(model.isRefreshing)
+        XCTAssertEqual(model.bannerError, "refresh cooldown active")
+        XCTAssertEqual(model.bottomBarText, "refresh cooldown active")
         XCTAssertNil(model.refreshStatus)
-        XCTAssertEqual(model.bottomBarText, model.cooldownLabel)
-        XCTAssertEqual(model.cooldownLabel?.hasPrefix("Refresh in "), true)
+
+        await model.requestRefresh()
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 2)
     }
 
     func testLoadInstructionsPreservesUnsavedDraft() async throws {
@@ -380,26 +351,22 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.instructionsStatus, "Instructions saved.")
     }
 
-    func testInvalidPostLinkErrorRemainsVisibleDuringCooldown() async throws {
+    func testInvalidPostLinkErrorRemainsVisibleInBottomBar() async throws {
         let model = makeModel()
         try await signIn(model, baseURLString: "https://sift.test")
-        let start = Date()
-        model.applyCooldown(CooldownSnapshot(retryAt: start.addingTimeInterval(45)))
-        model.now = start
 
         model.openPost(Self.makePost(id: "bad", url: "javascript:alert(1)"))
 
         XCTAssertEqual(model.bannerError, "This post does not have a valid web link.")
-        XCTAssertNotNil(model.cooldownLabel)
         XCTAssertEqual(model.bottomBarText, "This post does not have a valid web link.")
         XCTAssertNil(model.safariURL)
 
         model.openPost(Self.makePost(id: "good", url: "https://example.com/good"))
         XCTAssertNil(model.bannerError)
-        XCTAssertEqual(model.bottomBarText, model.cooldownLabel)
+        XCTAssertNil(model.bottomBarText)
     }
 
-    func testPaginationErrorRemainsVisibleDuringCooldown() async throws {
+    func testPaginationErrorRemainsVisibleInBottomBar() async throws {
         MockURLProtocol.setHandler { request in
             let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
                 .queryItems?
@@ -424,23 +391,19 @@ final class AppModelTests: XCTestCase {
         await model.loadFeed(reset: true)
         XCTAssertEqual(model.posts.map(\.id), ["fresh"])
 
-        let start = Date()
-        model.applyCooldown(CooldownSnapshot(retryAt: start.addingTimeInterval(45)))
-        model.now = start
         await model.loadFeed(reset: false)
 
         XCTAssertEqual(model.bannerError, "feed page failed")
-        XCTAssertNotNil(model.cooldownLabel)
         XCTAssertEqual(model.bottomBarText, "feed page failed")
     }
 
-    func testSuccessfulRefreshShowsLiveCooldownThenClearsAfterExpiry() async throws {
+    func testSuccessfulRefreshIgnoresServerCooldownAndShowsRefreshing() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/refresh" {
                 return .init(
                     status: 202,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(#"{"status":"refresh_requested","retry_after_seconds":20}"#.utf8)
+                    body: Data(#"{"status":"refresh_requested","retry_after_seconds":20,"retry_at":"2026-12-26T02:26:00Z"}"#.utf8)
                 )
             }
             return .init(
@@ -450,32 +413,25 @@ final class AppModelTests: XCTestCase {
             )
         }
 
-        let model = makeModel()
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
         try await signIn(model, baseURLString: "https://sift.test")
         await model.requestRefresh()
 
-        XCTAssertTrue(model.isCoolingDown)
+        XCTAssertTrue(model.isRefreshLocked)
+        XCTAssertTrue(model.isRefreshing)
         XCTAssertNil(model.bannerError)
-        XCTAssertEqual(model.bottomBarText, model.cooldownLabel)
-        XCTAssertEqual(model.cooldownLabel?.hasPrefix("Refresh in "), true)
-        XCTAssertNotEqual(model.bottomBarText, "Refresh requested.")
+        XCTAssertEqual(model.refreshStatus, "Refreshing…")
+        XCTAssertEqual(model.bottomBarText, "Refreshing…")
 
         model.openPost(Self.makePost(id: "bad", url: "javascript:alert(1)"))
         XCTAssertEqual(model.bottomBarText, "This post does not have a valid web link.")
-        XCTAssertNotNil(model.cooldownLabel)
 
         model.openPost(Self.makePost(id: "good", url: "https://example.com/good"))
-        XCTAssertEqual(model.bottomBarText, model.cooldownLabel)
-
-        model.now = model.now.addingTimeInterval(21)
-        model.clearExpiredCooldownStatus()
-        XCTAssertNil(model.cooldownLabel)
-        XCTAssertNil(model.refreshStatus)
-        XCTAssertNil(model.bannerError)
-        XCTAssertNil(model.bottomBarText)
+        XCTAssertEqual(model.bottomBarText, "Refreshing…")
     }
 
-    func testSuccessfulRefreshWithoutCooldownShowsRefreshRequested() async throws {
+    func testSuccessfulRefreshWithoutCooldownShowsRefreshingUntilUnlock() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/refresh" {
                 return .init(
@@ -491,27 +447,14 @@ final class AppModelTests: XCTestCase {
             )
         }
 
-        let model = makeModel()
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
         try await signIn(model, baseURLString: "https://sift.test")
         await model.requestRefresh()
 
-        XCTAssertFalse(model.isCoolingDown)
-        XCTAssertEqual(model.refreshStatus, "Refresh requested.")
-        XCTAssertEqual(model.bottomBarText, "Refresh requested.")
-
-        model.clearExpiredCooldownStatus()
-        XCTAssertEqual(model.bottomBarText, "Refresh requested.")
-
-        let start = Date()
-        model.applyCooldown(CooldownSnapshot(retryAt: start.addingTimeInterval(10)))
-        model.now = start
-        XCTAssertEqual(model.bottomBarText, model.cooldownLabel)
-
-        model.now = start.addingTimeInterval(11)
-        model.clearExpiredCooldownStatus()
-        XCTAssertNil(model.cooldownLabel)
-        XCTAssertNil(model.refreshStatus)
-        XCTAssertNil(model.bottomBarText)
+        XCTAssertTrue(model.isRefreshLocked)
+        XCTAssertEqual(model.refreshStatus, "Refreshing…")
+        XCTAssertEqual(model.bottomBarText, "Refreshing…")
     }
 
     func testSuccessfulFeedReloadClearsTransientBannerError() async throws {
@@ -543,21 +486,6 @@ final class AppModelTests: XCTestCase {
         await model.loadFeed(reset: true)
         XCTAssertNil(model.bannerError)
         XCTAssertEqual(model.posts.map(\.id), ["fresh"])
-    }
-
-    func testRetryAfterOnlyCooldownCountsDownAfterApply() async throws {
-        let model = makeModel()
-        try await signIn(model, baseURLString: "https://sift.test")
-        model.applyCooldown(CooldownSnapshot(retryAfterSeconds: 20))
-
-        XCTAssertNotNil(model.cooldown.retryAt)
-        let remaining = model.remainingCooldownSeconds
-        XCTAssertGreaterThan(remaining, 0)
-        XCTAssertLessThanOrEqual(remaining, 20)
-
-        model.now = model.now.addingTimeInterval(5)
-        XCTAssertEqual(model.remainingCooldownSeconds, remaining - 5)
-        XCTAssertNotEqual(model.cooldownLabel, "Refresh in 20s")
     }
 
     func testStaleFeedResponseIsDroppedAfterSettingsChange() async throws {
@@ -701,7 +629,354 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.posts.contains(where: { $0.id == "stale-more" }))
     }
 
-    private func makeModel() -> AppModel {
+    func testDoubleTapDuringInFlightRefreshSendsOnlyOnePost() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let started = expectation(description: "refresh request started")
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/refresh" {
+                started.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8),
+                    hold: hold
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift.test")
+
+        let first = Task { await model.requestRefresh() }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(model.isRefreshLocked)
+
+        await model.requestRefresh()
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+
+        hold.signal()
+        await first.value
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+        XCTAssertTrue(model.isRefreshLocked)
+    }
+
+    func testDoubleTapDuringPostRefreshPollingSendsOnlyOnePost() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(id: "existing", summary: "existing post").utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+
+        await model.requestRefresh()
+        XCTAssertTrue(model.isRefreshLocked)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+
+        await model.requestRefresh()
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+        XCTAssertTrue(model.isRefreshLocked)
+    }
+
+    func testRefreshLockReleasesWhenPollFindsNewPosts() async throws {
+        var feedIDs = ["existing"]
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(ids: feedIDs).utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.loadFeed(reset: true)
+        await model.requestRefresh()
+
+        XCTAssertTrue(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+
+        feedIDs = ["fresh", "existing"]
+        await waitForPendingSleep(clock)
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertNil(model.refreshStatus)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+    }
+
+    func testRefreshLockReleasesWhenManualLoadBringsNewPosts() async throws {
+        var feedIDs = ["existing"]
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            if request.url?.path == "/v1/instructions" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"instructions":"from server","updated_at":null,"last_refresh_requested_at":null}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(ids: feedIDs).utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.loadFeed(reset: true)
+        await model.loadInstructions()
+        await model.requestRefresh()
+        XCTAssertTrue(model.isRefreshLocked)
+
+        feedIDs = ["fresh", "existing"]
+        await model.refreshFeedFromPull()
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+    }
+
+    func testRefreshLockReleasesAfterSafetyTimeoutWhenFeedUnchanged() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(id: "existing", summary: "existing post").utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(
+            refreshPollInterval: 5,
+            refreshSafetyTimeout: 90,
+            refreshClock: clock
+        )
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.loadFeed(reset: true)
+        await model.requestRefresh()
+        XCTAssertTrue(model.isRefreshLocked)
+
+        for _ in 0..<17 {
+            await waitForPendingSleep(clock)
+            clock.advance(by: 5)
+            await waitUntil { clock.pendingSleepCount > 0 || !model.isRefreshLocked }
+            XCTAssertTrue(model.isRefreshLocked)
+        }
+
+        await waitForPendingSleep(clock)
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+        XCTAssertNil(model.refreshStatus)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+    }
+
+    func testSignOutCancelsPollingAndClearsRefreshLock() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(id: "existing", summary: "existing post").utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.loadFeed(reset: true)
+        await model.requestRefresh()
+        XCTAssertTrue(model.isRefreshLocked)
+        await waitForPendingSleep(clock)
+
+        await model.signOut()
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertFalse(model.isRefreshing)
+        XCTAssertNil(model.refreshStatus)
+        XCTAssertTrue(model.posts.isEmpty)
+
+        clock.advance(by: 5)
+        await Task.yield()
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertTrue(model.posts.isEmpty)
+    }
+
+    func testSettingsResetCancelsPollingAndClearsRefreshLock() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(id: "existing", summary: "existing post").utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift-a.test")
+        await model.loadFeed(reset: true)
+        await model.requestRefresh()
+        XCTAssertTrue(model.isRefreshLocked)
+        await waitForPendingSleep(clock)
+
+        try await model.saveSettings(baseURLString: "https://sift-b.test")
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertNil(model.refreshStatus)
+        XCTAssertTrue(model.posts.isEmpty)
+
+        clock.advance(by: 90)
+        await Task.yield()
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertTrue(model.posts.isEmpty)
+    }
+
+    func testNetworkRefreshErrorReleasesLockWithoutWedgingButton() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                throw URLError(.notConnectedToInternet)
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.requestRefresh()
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertNotNil(model.bannerError)
+        XCTAssertEqual(model.bottomBarText, model.bannerError)
+
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+        await model.requestRefresh()
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 2)
+        XCTAssertTrue(model.isRefreshLocked)
+    }
+
+    func testImmediateFeedReloadUnlocksWhenNewPostsAlreadyArrived() async throws {
+        var feedIDs = ["existing"]
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                feedIDs = ["fresh", "existing"]
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(ids: feedIDs).utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.loadFeed(reset: true)
+        await model.requestRefresh()
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertNil(model.refreshStatus)
+    }
+
+    private func makeModel(
+        refreshPollInterval: TimeInterval = 5,
+        refreshSafetyTimeout: TimeInterval = 90,
+        refreshClock: any RefreshClock = ControllableRefreshClock()
+    ) -> AppModel {
         let secrets = InMemorySecretStore()
         return AppModel(
             settingsStore: SettingsStore(
@@ -709,8 +984,28 @@ final class AppModelTests: XCTestCase {
                 persistence: InMemorySettingsPersistence()
             ),
             secrets: secrets,
-            session: MockURLProtocol.makeSession()
+            session: MockURLProtocol.makeSession(),
+            refreshPollInterval: refreshPollInterval,
+            refreshSafetyTimeout: refreshSafetyTimeout,
+            refreshClock: refreshClock
         )
+    }
+
+    private func waitForPendingSleep(_ clock: ControllableRefreshClock) async {
+        await waitUntil { clock.pendingSleepCount > 0 }
+        XCTAssertGreaterThan(clock.pendingSleepCount, 0)
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 2,
+        _ condition: @escaping () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            await Task.yield()
+        }
+        XCTAssertTrue(condition())
     }
 
     private func signIn(_ model: AppModel, baseURLString: String) async throws {
@@ -735,10 +1030,13 @@ final class AppModelTests: XCTestCase {
     }
 
     private static func feedJSON(id: String, summary: String, nextCursor: String? = nil) -> String {
+        feedJSON(ids: [id], summary: summary, nextCursor: nextCursor)
+    }
+
+    private static func feedJSON(ids: [String], summary: String = "Summary", nextCursor: String? = nil) -> String {
         let cursor = nextCursor.map { "\"\($0)\"" } ?? "null"
-        return """
-        {
-          "posts": [
+        let posts = ids.map { id in
+            """
             {
               "id": "\(id)",
               "platform": "web",
@@ -750,9 +1048,86 @@ final class AppModelTests: XCTestCase {
               "published_at": "2026-12-25T12:00:00Z",
               "curated_at": "2026-12-26T02:20:00Z"
             }
+            """
+        }.joined(separator: ",")
+        return """
+        {
+          "posts": [
+            \(posts)
           ],
           "next_cursor": \(cursor)
         }
         """
+    }
+}
+
+final class ControllableRefreshClock: RefreshClock, @unchecked Sendable {
+    private struct Waiter {
+        var id: UUID
+        var continuation: CheckedContinuation<Void, Error>
+    }
+
+    private let lock = NSLock()
+    private var current: Date
+    private var waiters: [Waiter] = []
+    private var cancelledWaiters: Set<UUID> = []
+
+    init(now: Date = Date(timeIntervalSince1970: 1_798_286_400)) {
+        self.current = now
+    }
+
+    var now: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+
+    var pendingSleepCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return waiters.count
+    }
+
+    func sleep(for interval: TimeInterval) async throws {
+        try Task.checkCancellation()
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                if cancelledWaiters.remove(id) != nil || Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                waiters.append(Waiter(id: id, continuation: continuation))
+                lock.unlock()
+            }
+        } onCancel: {
+            self.cancelWaiter(id)
+        }
+        _ = interval
+    }
+
+    func advance(by interval: TimeInterval) {
+        lock.lock()
+        current = current.addingTimeInterval(interval)
+        let pending = waiters
+        waiters.removeAll()
+        lock.unlock()
+        for waiter in pending {
+            waiter.continuation.resume()
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        lock.lock()
+        if let index = waiters.firstIndex(where: { $0.id == id }) {
+            let waiter = waiters.remove(at: index)
+            lock.unlock()
+            waiter.continuation.resume(throwing: CancellationError())
+            return
+        }
+        cancelledWaiters.insert(id)
+        lock.unlock()
     }
 }
