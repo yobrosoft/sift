@@ -6,7 +6,7 @@ import FoundationNetworking
 public struct HackerNewsSourceFetcher: SourceFetching, @unchecked Sendable {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = SourceHTTPSession.make()) {
         self.session = session
     }
 
@@ -55,6 +55,9 @@ public struct HackerNewsSourceFetcher: SourceFetching, @unchecked Sendable {
             items.append(URLQueryItem(name: "query", value: keywords))
         }
         components.queryItems = items
+        if let encoded = components.percentEncodedQuery {
+            components.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+        }
         guard let url = components.url, WebURL.httpURL(from: url) != nil else {
             throw SourceFetchError.invalidURL
         }

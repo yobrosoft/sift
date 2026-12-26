@@ -5,6 +5,8 @@ public enum SourceFetchLimits {
     public static let minLimit = 1
     public static let maxLimit = 50
     public static let requestTimeout: TimeInterval = 15
+    public static let resourceTimeout: TimeInterval = 30
+    public static let maxConcurrentFetches = 6
     public static let maxJSONBytes = 1_048_576
     public static let maxXMLBytes = 1_048_576
     public static let maxHTMLBytes = 2_097_152
@@ -17,6 +19,7 @@ public enum SourceFetchLimits {
 
 public enum SourceFetchError: Error, Equatable, LocalizedError, Sendable {
     case invalidIdentifier
+    case unsupportedIdentifier
     case unsupportedSource(SourceKind)
     case invalidURL
     case httpStatus(Int)
@@ -30,6 +33,8 @@ public enum SourceFetchError: Error, Equatable, LocalizedError, Sendable {
         switch self {
         case .invalidIdentifier:
             return "That source identifier is invalid."
+        case .unsupportedIdentifier:
+            return "That source identifier is not supported for on-device fetching."
         case .unsupportedSource(let kind):
             return "\(kind.displayName) is not available for on-device fetching."
         case .invalidURL:

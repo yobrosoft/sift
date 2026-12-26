@@ -16,7 +16,7 @@ final class FeedSourceFetcherTests: XCTestCase {
         super.tearDown()
     }
 
-    func testFanOutFetchesEnabledSourcesAndSkipsDisabledAndX() async {
+    func testFanOutFetchesEnabledSourcesAndSkipsDisabledAndX() async throws {
         let hn = FeedSource(kind: .hackernews, identifier: "Top", isEnabled: true)
         let yt = FeedSource(kind: .youtube, identifier: "UCBJycsmduvYEL83R_U4JriQ", isEnabled: true)
         let disabled = FeedSource(kind: .hackernews, identifier: "disabled-topic", isEnabled: false)
@@ -46,7 +46,7 @@ final class FeedSourceFetcherTests: XCTestCase {
         }
 
         let fetcher = FeedSourceFetcher(session: MockURLProtocol.makeSession())
-        let result = await fetcher.fetchCandidates(from: [hn, disabled, x, yt], limit: 10)
+        let result = try await fetcher.fetchCandidates(from: [hn, disabled, x, yt], limit: 10)
 
         XCTAssertEqual(result.candidates.map(\.title), ["HN Story", "YT Video"])
         XCTAssertEqual(result.errors.count, 1)
@@ -57,7 +57,7 @@ final class FeedSourceFetcherTests: XCTestCase {
         XCTAssertFalse(MockURLProtocol.recordedRequests.contains { ($0.request.url?.host ?? "").contains("x.com") })
     }
 
-    func testPartialFailureKeepsHealthyCandidates() async {
+    func testPartialFailureKeepsHealthyCandidates() async throws {
         let hn = FeedSource(kind: .hackernews, identifier: "Top")
         let yt = FeedSource(kind: .youtube, identifier: "UCBJycsmduvYEL83R_U4JriQ")
 
@@ -73,14 +73,14 @@ final class FeedSourceFetcherTests: XCTestCase {
         }
 
         let fetcher = FeedSourceFetcher(session: MockURLProtocol.makeSession())
-        let result = await fetcher.fetchCandidates(from: [hn, yt], limit: 5)
+        let result = try await fetcher.fetchCandidates(from: [hn, yt], limit: 5)
         XCTAssertEqual(result.candidates.map(\.title), ["Still here"])
         XCTAssertEqual(result.errors.count, 1)
         XCTAssertEqual(result.errors[0].sourceID, hn.id)
         XCTAssertEqual(result.errors[0].error, .httpStatus(500))
     }
 
-    func testDeduplicatesCanonicalURLsPreferringRicherCandidate() async {
+    func testDeduplicatesCanonicalURLsPreferringRicherCandidate() async throws {
         let first = FeedSource(kind: .hackernews, identifier: "Top")
         let second = FeedSource(kind: .hackernews, identifier: "swift")
 
@@ -101,14 +101,14 @@ final class FeedSourceFetcherTests: XCTestCase {
         }
 
         let fetcher = FeedSourceFetcher(session: MockURLProtocol.makeSession())
-        let result = await fetcher.fetchCandidates(from: [first, second], limit: 5)
+        let result = try await fetcher.fetchCandidates(from: [first, second], limit: 5)
         XCTAssertEqual(result.candidates.count, 1)
         XCTAssertEqual(result.candidates[0].title, "Same richer")
         XCTAssertEqual(result.candidates[0].body, "More detail")
         XCTAssertTrue(result.errors.isEmpty)
     }
 
-    func testInjectedFetchersAreUsedWithoutNetwork() async {
+    func testInjectedFetchersAreUsedWithoutNetwork() async throws {
         let hnSource = FeedSource(kind: .hackernews, identifier: "Top")
         let ytSource = FeedSource(kind: .youtube, identifier: "@mkbhd")
         let hnPost = CandidatePost(
@@ -128,10 +128,33 @@ final class FeedSourceFetcherTests: XCTestCase {
             hackerNews: StubFetcher(posts: [hnPost]),
             youtube: StubFetcher(posts: [ytPost])
         )
-        let result = await fetcher.fetchCandidates(from: [hnSource, ytSource], limit: 5)
+        let result = try await fetcher.fetchCandidates(from: [hnSource, ytSource], limit: 5)
         XCTAssertEqual(result.candidates.map(\.title), ["Injected HN", "Injected YT"])
         XCTAssertTrue(result.errors.isEmpty)
         XCTAssertTrue(MockURLProtocol.recordedRequests.isEmpty)
+    }
+
+    func testCancellationPropagatesInsteadOfRecordingSourceFailures() async {
+        let source = FeedSource(kind: .hackernews, identifier: "Top")
+        let fetcher = FeedSourceFetcher(
+            hackerNews: HangingFetcher(),
+            youtube: StubFetcher(posts: [])
+        )
+
+        let task = Task {
+            try await fetcher.fetchCandidates(from: [source], limit: 5)
+        }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            XCTFail("expected cancellation")
+        } catch is CancellationError {
+            // Expected: cancellation must not become a per-source transport failure.
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
     }
 
     private static func youtubeFeed(title: String, href: String) -> String {
@@ -154,5 +177,12 @@ private struct StubFetcher: SourceFetching {
 
     func fetchCandidates(for source: FeedSource, limit: Int) async throws -> [CandidatePost] {
         Array(posts.prefix(limit))
+    }
+}
+
+private struct HangingFetcher: SourceFetching {
+    func fetchCandidates(for source: FeedSource, limit: Int) async throws -> [CandidatePost] {
+        try await Task.sleep(nanoseconds: 5_000_000_000)
+        return []
     }
 }

@@ -5,8 +5,17 @@ enum HTMLText {
 
     static func excerpt(from raw: String?, limit: Int = defaultExcerptLimit) -> String? {
         guard let raw else { return nil }
-        let stripped = decodeEntities(stripTags(raw))
-        let collapsed = stripped
+        return clip(decodeEntities(stripTags(raw)), limit: limit)
+    }
+
+    /// Collapses whitespace and clips length without HTML tag or entity processing.
+    static func plainExcerpt(from raw: String?, limit: Int = defaultExcerptLimit) -> String? {
+        guard let raw else { return nil }
+        return clip(raw, limit: limit)
+    }
+
+    private static func clip(_ raw: String, limit: Int) -> String? {
+        let collapsed = raw
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)

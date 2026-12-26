@@ -95,6 +95,21 @@ final class HackerNewsSourceFetcherTests: XCTestCase {
         XCTAssertEqual(posts.count, 2)
     }
 
+    func testPlusSignsInKeywordQueriesArePercentEncoded() async throws {
+        MockURLProtocol.setHandler { request in
+            let absolute = request.url?.absoluteString ?? ""
+            XCTAssertTrue(absolute.contains("query=C%2B%2B"), "expected %%2B encoding, got \(absolute)")
+            XCTAssertFalse(absolute.contains("query=C++"))
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(items.first(where: { $0.name == "query" })?.value, "C++")
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.sampleHitsJSON)
+        }
+
+        let source = FeedSource(id: sourceID, kind: .hackernews, identifier: "C++")
+        let posts = try await fetcher.fetchCandidates(for: source, limit: 5)
+        XCTAssertEqual(posts.count, 2)
+    }
+
     func testAskHNFallsBackToItemURLAndStripsStoryHTML() async throws {
         MockURLProtocol.setHandler { _ in
             .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.sampleHitsJSON)
@@ -166,6 +181,27 @@ final class HackerNewsSourceFetcherTests: XCTestCase {
                 body: body
             )
         }
+        do {
+            _ = try await fetcher.fetchCandidates(for: source, limit: 5)
+            XCTFail("expected oversized response")
+        } catch let error as SourceFetchError {
+            XCTAssertEqual(error, .oversizedResponse)
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+    }
+
+    func testOversizedResponseWithoutContentLengthIsRejected() async {
+        MockURLProtocol.setHandler { _ in
+            let body = Data(repeating: 0x61, count: SourceFetchLimits.maxJSONBytes + 1)
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: body
+            )
+        }
+
+        let source = FeedSource(kind: .hackernews, identifier: "Top")
         do {
             _ = try await fetcher.fetchCandidates(for: source, limit: 5)
             XCTFail("expected oversized response")

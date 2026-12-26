@@ -9,7 +9,7 @@ import FoundationXML
 public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = SourceHTTPSession.make()) {
         self.session = session
     }
 
@@ -34,6 +34,9 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
         let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         if let channelID = Self.validatedChannelID(trimmed) {
             return channelID
+        }
+        guard trimmed.hasPrefix("@") else {
+            throw SourceFetchError.unsupportedIdentifier
         }
         guard let handle = Self.sanitizedHandle(trimmed) else {
             throw SourceFetchError.invalidIdentifier
@@ -63,10 +66,9 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
     }
 
     static func sanitizedHandle(_ raw: String) -> String? {
-        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.hasPrefix("@") {
-            value = String(value.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("@") else { return nil }
+        let value = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...30).contains(value.count) else { return nil }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
         guard value.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
@@ -101,10 +103,12 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
 
     static func extractChannelID(from html: String) -> String? {
         let patterns = [
+            #"<link[^>]*rel=["']canonical["'][^>]*href=["'][^"']*youtube\.com/channel/(UC[A-Za-z0-9_-]{22})"#,
+            #"<link[^>]*href=["'][^"']*youtube\.com/channel/(UC[A-Za-z0-9_-]{22})["'][^>]*rel=["']canonical["']"#,
+            #"youtube\.com/channel/(UC[A-Za-z0-9_-]{22})"#,
+            #""externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})""#,
             #"channel_id=(UC[A-Za-z0-9_-]{22})"#,
             #""channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})""#,
-            #""externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})""#,
-            #"youtube\.com/channel/(UC[A-Za-z0-9_-]{22})"#,
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
@@ -261,7 +265,7 @@ private final class YouTubeAtomParser: NSObject, XMLParserDelegate {
                 title: trimmedTitle,
                 url: url,
                 author: (author?.isEmpty == false) ? author : nil,
-                body: HTMLText.excerpt(from: descriptionRaw, limit: SourceFetchLimits.excerptLength),
+                body: HTMLText.plainExcerpt(from: descriptionRaw, limit: SourceFetchLimits.excerptLength),
                 thumbnailURL: thumbnailURL,
                 publishedAt: publishedAt,
                 sourceID: sourceID

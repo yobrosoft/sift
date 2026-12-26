@@ -3,6 +3,16 @@ import Foundation
 import FoundationNetworking
 #endif
 
+public enum SourceHTTPSession {
+    public static func make() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = SourceFetchLimits.requestTimeout
+        configuration.timeoutIntervalForResource = SourceFetchLimits.resourceTimeout
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }
+}
+
 enum SourceHTTPClient {
     static func get(
         session: URLSession,
@@ -28,6 +38,17 @@ enum SourceHTTPClient {
         #endif
     }
 
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == URLError.cancelled.rawValue
+    }
+
     private static func validate(response: URLResponse, maxBytes: Int) throws -> HTTPURLResponse {
         guard let http = response as? HTTPURLResponse else {
             throw SourceFetchError.nonHTTPResponse
@@ -43,6 +64,13 @@ enum SourceHTTPClient {
         return http
     }
 
+    private static func mapTransport(_ error: Error) throws -> Never {
+        if isCancellation(error) {
+            throw CancellationError()
+        }
+        throw SourceFetchError.transport(error.localizedDescription)
+    }
+
     #if canImport(FoundationNetworking)
     private static func getBuffered(
         session: URLSession,
@@ -54,7 +82,7 @@ enum SourceHTTPClient {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
-            throw SourceFetchError.transport(error.localizedDescription)
+            try mapTransport(error)
         }
         _ = try validate(response: response, maxBytes: maxBytes)
         if data.count > maxBytes {
@@ -73,7 +101,7 @@ enum SourceHTTPClient {
         do {
             (bytes, response) = try await session.bytes(for: request)
         } catch {
-            throw SourceFetchError.transport(error.localizedDescription)
+            try mapTransport(error)
         }
 
         _ = try validate(response: response, maxBytes: maxBytes)
@@ -85,6 +113,7 @@ enum SourceHTTPClient {
 
         do {
             for try await byte in bytes {
+                try Task.checkCancellation()
                 buffer.append(byte)
                 if buffer.count == 16_384 {
                     data.append(contentsOf: buffer)
@@ -97,7 +126,7 @@ enum SourceHTTPClient {
         } catch let error as SourceFetchError {
             throw error
         } catch {
-            throw SourceFetchError.transport(error.localizedDescription)
+            try mapTransport(error)
         }
 
         if !buffer.isEmpty {

@@ -15,7 +15,7 @@ public struct FeedSourceFetcher: Sendable {
         self.youtube = youtube
     }
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = SourceHTTPSession.make()) {
         self.hackerNews = HackerNewsSourceFetcher(session: session)
         self.youtube = YouTubeSourceFetcher(session: session)
     }
@@ -23,21 +23,33 @@ public struct FeedSourceFetcher: Sendable {
     public func fetchCandidates(
         from sources: [FeedSource],
         limit: Int = SourceFetchLimits.defaultLimit
-    ) async -> FeedSourceFetchResult {
+    ) async throws -> FeedSourceFetchResult {
         let clamped = SourceFetchLimits.clampedLimit(limit)
-        let enabled = sources.enumerated().filter { $0.element.isEnabled }
+        let enabled = Array(sources.enumerated().filter { $0.element.isEnabled })
 
         var ordered: [(Int, Result<[CandidatePost], SourceFetchFailure>)] = []
         ordered.reserveCapacity(enabled.count)
 
-        await withTaskGroup(of: (Int, Result<[CandidatePost], SourceFetchFailure>).self) { group in
-            for (index, source) in enabled {
+        try await withThrowingTaskGroup(of: (Int, Result<[CandidatePost], SourceFetchFailure>).self) { group in
+            var nextIndex = 0
+            let maxInFlight = min(SourceFetchLimits.maxConcurrentFetches, enabled.count)
+
+            func enqueueNext() {
+                guard nextIndex < enabled.count else { return }
+                let (index, source) = enabled[nextIndex]
+                nextIndex += 1
                 group.addTask {
-                    await self.fetchIsolated(source: source, index: index, limit: clamped)
+                    try await self.fetchIsolated(source: source, index: index, limit: clamped)
                 }
             }
-            for await item in group {
+
+            for _ in 0..<maxInFlight {
+                enqueueNext()
+            }
+
+            while let item = try await group.next() {
                 ordered.append(item)
+                enqueueNext()
             }
         }
 
@@ -64,23 +76,28 @@ public struct FeedSourceFetcher: Sendable {
         source: FeedSource,
         index: Int,
         limit: Int
-    ) async -> (Int, Result<[CandidatePost], SourceFetchFailure>) {
+    ) async throws -> (Int, Result<[CandidatePost], SourceFetchFailure>) {
+        try Task.checkCancellation()
         do {
             let posts = try await fetchOne(source: source, limit: limit)
             return (index, .success(posts))
-        } catch let error as SourceFetchError {
-            return (
-                index,
-                .failure(
-                    SourceFetchFailure(
-                        sourceID: source.id,
-                        kind: source.kind,
-                        identifier: source.identifier,
-                        error: error
+        } catch {
+            if SourceHTTPClient.isCancellation(error) || Task.isCancelled {
+                throw CancellationError()
+            }
+            if let fetchError = error as? SourceFetchError {
+                return (
+                    index,
+                    .failure(
+                        SourceFetchFailure(
+                            sourceID: source.id,
+                            kind: source.kind,
+                            identifier: source.identifier,
+                            error: fetchError
+                        )
                     )
                 )
-            )
-        } catch {
+            }
             return (
                 index,
                 .failure(

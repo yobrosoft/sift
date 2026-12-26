@@ -9,6 +9,7 @@ enum CanonicalURL {
     ]
 
     /// Deterministic key for cross-source candidate deduplication.
+    /// Mirrors backend `urlcanon.Canonicalize` host, path, and tracking-param rules.
     static func key(for url: URL) -> String? {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
@@ -16,12 +17,17 @@ enum CanonicalURL {
         guard let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return nil
         }
-        guard let host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
+        guard var host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty
+        else {
             return nil
         }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        guard !host.isEmpty else { return nil }
 
         components.scheme = scheme
-        components.host = host.lowercased()
         components.user = nil
         components.password = nil
         components.fragment = nil
@@ -31,6 +37,10 @@ enum CanonicalURL {
         }
 
         var path = components.path
+        var items = components.queryItems ?? []
+        (host, path, items) = rewritePlatform(host: host, path: path, queryItems: items)
+        components.host = host
+
         if path.count > 1, path.hasSuffix("/") {
             path.removeLast()
         }
@@ -39,20 +49,18 @@ enum CanonicalURL {
         }
         components.path = path
 
-        if let items = components.queryItems {
-            let filtered = items.filter { item in
-                let name = item.name.lowercased()
-                if name.hasPrefix("utm_") { return false }
-                return !trackingParams.contains(name)
-            }
-            .sorted { lhs, rhs in
-                if lhs.name == rhs.name {
-                    return (lhs.value ?? "") < (rhs.value ?? "")
-                }
-                return lhs.name < rhs.name
-            }
-            components.queryItems = filtered.isEmpty ? nil : filtered
+        let filtered = items.filter { item in
+            let name = item.name.lowercased()
+            if name.hasPrefix("utm_") { return false }
+            return !trackingParams.contains(name)
         }
+        .sorted { lhs, rhs in
+            if lhs.name == rhs.name {
+                return (lhs.value ?? "") < (rhs.value ?? "")
+            }
+            return lhs.name < rhs.name
+        }
+        components.queryItems = filtered.isEmpty ? nil : filtered
 
         return components.string
     }
@@ -64,5 +72,47 @@ enum CanonicalURL {
         if candidate.thumbnailURL != nil { score += 1 }
         if candidate.publishedAt != nil { score += 1 }
         return score
+    }
+
+    private static func rewritePlatform(
+        host: String,
+        path: String,
+        queryItems: [URLQueryItem]
+    ) -> (String, String, [URLQueryItem]) {
+        var host = host
+        var path = path
+        var items = queryItems
+
+        switch host {
+        case "x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "www.x.com", "mobile.x.com":
+            host = "x.com"
+            items.removeAll { item in
+                let name = item.name.lowercased()
+                return name == "s" || name == "t"
+            }
+        case "youtu.be":
+            let id = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !id.isEmpty, !id.contains("/") {
+                host = "youtube.com"
+                path = "/watch"
+                items.removeAll { $0.name == "v" }
+                items.append(URLQueryItem(name: "v", value: id))
+            }
+        case "www.youtube.com", "m.youtube.com", "youtube.com":
+            host = "youtube.com"
+            if path.hasPrefix("/shorts/") {
+                let id = String(path.dropFirst("/shorts/".count))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !id.isEmpty, !id.contains("/") {
+                    path = "/watch"
+                    items.removeAll { $0.name == "v" }
+                    items.append(URLQueryItem(name: "v", value: id))
+                }
+            }
+        default:
+            break
+        }
+
+        return (host, path, items)
     }
 }

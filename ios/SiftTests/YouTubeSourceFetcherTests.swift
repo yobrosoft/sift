@@ -73,30 +73,95 @@ final class YouTubeSourceFetcherTests: XCTestCase {
             return .init(status: 404, headers: [:], body: Data())
         }
 
-        for identifier in ["@mkbhd", "mkbhd"] {
-            MockURLProtocol.reset()
-            MockURLProtocol.setHandler { request in
-                let path = request.url?.path ?? ""
-                if path.hasPrefix("/@") {
-                    XCTAssertEqual(path, "/@mkbhd")
-                    return .init(
-                        status: 200,
-                        headers: ["Content-Type": "text/html"],
-                        body: Data(#"<link rel="canonical" href="https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ">"#.utf8)
-                    )
-                }
+        MockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if path.hasPrefix("/@") {
+                XCTAssertEqual(path, "/@mkbhd")
                 return .init(
                     status: 200,
-                    headers: ["Content-Type": "application/atom+xml"],
-                    body: Data(Self.sampleFeed.utf8)
+                    headers: ["Content-Type": "text/html"],
+                    body: Data(#"<link rel="canonical" href="https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ">"#.utf8)
                 )
             }
-
-            let source = FeedSource(id: sourceID, kind: .youtube, identifier: identifier)
-            let posts = try await fetcher.fetchCandidates(for: source, limit: 10)
-            XCTAssertEqual(posts.map(\.title), ["First video", "Second video"])
-            XCTAssertEqual(MockURLProtocol.recordedRequests.count, 2)
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/atom+xml"],
+                body: Data(Self.sampleFeed.utf8)
+            )
         }
+
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: "@mkbhd")
+        let posts = try await fetcher.fetchCandidates(for: source, limit: 10)
+        XCTAssertEqual(posts.map(\.title), ["First video", "Second video"])
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 2)
+    }
+
+    func testPlainTopicIdentifiersAreRejectedWithoutNetworking() async {
+        MockURLProtocol.setHandler { _ in
+            XCTFail("plain YouTube topics must not make a network request")
+            return .init(status: 500, headers: [:], body: Data())
+        }
+
+        for identifier in ["mkbhd", "veritasium", "swift concurrency"] {
+            let source = FeedSource(kind: .youtube, identifier: identifier)
+            do {
+                _ = try await fetcher.fetchCandidates(for: source, limit: 5)
+                XCTFail("expected unsupported identifier for \(identifier)")
+            } catch let error as SourceFetchError {
+                XCTAssertEqual(error, .unsupportedIdentifier)
+            } catch {
+                XCTFail("unexpected error \(error)")
+            }
+        }
+        XCTAssertTrue(MockURLProtocol.recordedRequests.isEmpty)
+    }
+
+    func testInvalidChannelIDLengthIsRejectedWithoutNetworking() async {
+        MockURLProtocol.setHandler { _ in
+            XCTFail("invalid channel IDs must not make a network request")
+            return .init(status: 500, headers: [:], body: Data())
+        }
+
+        let source = FeedSource(kind: .youtube, identifier: "UCBJycsmduvYEL83R_U4Jri")
+        do {
+            _ = try await fetcher.fetchCandidates(for: source, limit: 5)
+            XCTFail("expected unsupported identifier")
+        } catch let error as SourceFetchError {
+            XCTAssertEqual(error, .unsupportedIdentifier)
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+        XCTAssertTrue(MockURLProtocol.recordedRequests.isEmpty)
+    }
+
+    func testCanonicalAndExternalIDWinOverEarlierGenericChannelID() async throws {
+        let featured = "UCaaaaaaaaaaaaaaaaaaaaaa"
+        let canonical = channelID
+        XCTAssertEqual(featured.count, 24)
+        MockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if path == "/@mkbhd" {
+                let html = """
+                <html>
+                  <script>{"channelId":"\(featured)"}</script>
+                  <script>{"externalId":"\(canonical)"}</script>
+                  <link rel="canonical" href="https://www.youtube.com/channel/\(canonical)">
+                </html>
+                """
+                return .init(status: 200, headers: ["Content-Type": "text/html"], body: Data(html.utf8))
+            }
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(items.first(where: { $0.name == "channel_id" })?.value, canonical)
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/atom+xml"],
+                body: Data(Self.sampleFeed.utf8)
+            )
+        }
+
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: "@mkbhd")
+        let posts = try await fetcher.fetchCandidates(for: source, limit: 1)
+        XCTAssertEqual(posts.map(\.title), ["First video"])
     }
 
     func testHandleResolutionFailsWhenChannelIDMissing() async {
@@ -168,6 +233,32 @@ final class YouTubeSourceFetcherTests: XCTestCase {
         XCTAssertEqual(posts.map(\.title), ["Safe video"])
         XCTAssertNil(posts[0].thumbnailURL)
         XCTAssertEqual(posts[0].body, "Keep the video even if the thumbnail is unsafe.")
+    }
+
+    func testDescriptionKeepsLiteralAngleBracketsAndAmpersands() async throws {
+        let feed = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <title>Generics</title>
+            <link rel="alternate" href="https://www.youtube.com/watch?v=generic1"/>
+            <author><name>Chan</name></author>
+            <published>2026-12-25T12:00:00+00:00</published>
+            <media:group>
+              <media:description>Use Vec&lt;T&gt; and keep literal &amp;amp; intact.</media:description>
+            </media:group>
+          </entry>
+        </feed>
+        """
+
+        MockURLProtocol.setHandler { _ in
+            .init(status: 200, headers: ["Content-Type": "application/atom+xml"], body: Data(feed.utf8))
+        }
+
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: channelID)
+        let posts = try await fetcher.fetchCandidates(for: source, limit: 5)
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(posts[0].body, "Use Vec<T> and keep literal &amp; intact.")
     }
 
     func testNon2xxAndOversizedFeedFailCleanly() async {
