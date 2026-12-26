@@ -55,8 +55,8 @@ func TestProbeSuiteAgainstMemoryServer(t *testing.T) {
 	}
 	out := stdout.String()
 	for _, want := range []string{
-		"PASS  healthz",
-		"PASS  readyz",
+		"PASS  health",
+		"PASS  ready",
 		"PASS  auth missing token",
 		"PASS  auth wrong token",
 		"PASS  canonical dedupe",
@@ -106,20 +106,186 @@ func TestProbeRefreshSkippedByDefault(t *testing.T) {
 }
 
 func TestProbeRefusesWritesToNonLocalURL(t *testing.T) {
-	var mutating int
-	var requests int
-	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		requests++
+	stub := newNonLocalReadOnlyStub()
+
+	var stdout bytes.Buffer
+	code := runProbe(probeConfig{
+		BaseURL:    "https://sift.example",
+		APIKey:     "probe-api-key",
+		UserID:     "sift-probe",
+		Timeout:    5 * time.Second,
+		HTTPClient: stub.client,
+	}, &stdout)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for non-local writes\n%s", stdout.String())
+	}
+	if stub.mutating != 0 {
+		t.Fatalf("mutating requests = %d, want 0", stub.mutating)
+	}
+	if stub.requests == 0 {
+		t.Fatal("expected read-only checks to run before refusing writes")
+	}
+	if !strings.Contains(stdout.String(), "non-loopback target requires --allow-writes") {
+		t.Fatalf("missing write-guard failure\n%s", stdout.String())
+	}
+}
+
+func TestProbeReadOnlyAgainstMemoryServer(t *testing.T) {
+	apiServer := api.NewServer(api.Options{
+		Store: store.NewMemory(),
+		Auth: auth.Middleware{
+			APIKey: "probe-api-key",
+			UserID: "sift-probe",
+		},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	var stdout bytes.Buffer
+	code := runProbe(probeConfig{
+		BaseURL:  srv.URL,
+		APIKey:   "probe-api-key",
+		UserID:   "sift-probe",
+		Timeout:  5 * time.Second,
+		ReadOnly: true,
+	}, &stdout)
+	if code != 0 {
+		t.Fatalf("probe exit %d\n%s", code, stdout.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"PASS  health",
+		"PASS  ready",
+		"PASS  auth missing token",
+		"PASS  auth wrong token",
+		"PASS  invalid cursor",
+		"5 passed, 0 failed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q\n%s", want, out)
+		}
+	}
+	for _, skip := range []string{
+		"canonical dedupe",
+		"feed pagination",
+		"instructions round-trip",
+		"instructions missing field",
+		"write guard",
+		"SKIP  refresh",
+	} {
+		if strings.Contains(out, skip) {
+			t.Fatalf("read-only probe ran or reported %q\n%s", skip, out)
+		}
+	}
+}
+
+func TestProbeReadOnlyAgainstNonLocalURLWithoutAllowWrites(t *testing.T) {
+	stub := newNonLocalReadOnlyStub()
+
+	var stdout bytes.Buffer
+	code := runProbe(probeConfig{
+		BaseURL:    "https://sift.example",
+		APIKey:     "probe-api-key",
+		UserID:     "sift-probe",
+		Timeout:    5 * time.Second,
+		ReadOnly:   true,
+		HTTPClient: stub.client,
+	}, &stdout)
+	if code != 0 {
+		t.Fatalf("expected read-only probe to succeed without --allow-writes, exit %d\n%s", code, stdout.String())
+	}
+	if stub.mutating != 0 {
+		t.Fatalf("mutating requests = %d, want 0", stub.mutating)
+	}
+	if stub.requests == 0 {
+		t.Fatal("expected read-only checks to run")
+	}
+	out := stdout.String()
+	if strings.Contains(out, "non-loopback target requires --allow-writes") {
+		t.Fatalf("read-only probe tripped the write guard\n%s", out)
+	}
+	for _, want := range []string{
+		"PASS  health",
+		"PASS  ready",
+		"PASS  auth missing token",
+		"PASS  auth wrong token",
+		"PASS  invalid cursor",
+		"5 passed, 0 failed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q\n%s", want, out)
+		}
+	}
+}
+
+func TestRunReadOnlyFlagAgainstNonLocalURL(t *testing.T) {
+	stub := newNonLocalReadOnlyStub()
+	origTransport := http.DefaultTransport
+	http.DefaultTransport = stub.client.Transport
+	t.Cleanup(func() { http.DefaultTransport = origTransport })
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--base-url", "https://sift.example",
+		"--api-key", "probe-api-key",
+		"--user-id", "sift-probe",
+		"--read-only",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run --read-only exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	if stub.mutating != 0 {
+		t.Fatalf("mutating requests = %d, want 0", stub.mutating)
+	}
+	if strings.Contains(stdout.String(), "non-loopback target requires --allow-writes") {
+		t.Fatalf("--read-only tripped the write guard\n%s", stdout.String())
+	}
+}
+
+func TestRunNonLocalURLRequiresAllowWritesWhenReadOnlyFalse(t *testing.T) {
+	stub := newNonLocalReadOnlyStub()
+	origTransport := http.DefaultTransport
+	http.DefaultTransport = stub.client.Transport
+	t.Cleanup(func() { http.DefaultTransport = origTransport })
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--base-url", "https://sift.example",
+		"--api-key", "probe-api-key",
+		"--user-id", "sift-probe",
+	}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when --read-only is false\n%s", stdout.String())
+	}
+	if stub.mutating != 0 {
+		t.Fatalf("mutating requests = %d, want 0", stub.mutating)
+	}
+	if !strings.Contains(stdout.String(), "non-loopback target requires --allow-writes") {
+		t.Fatalf("missing write-guard failure\n%s", stdout.String())
+	}
+}
+
+type nonLocalReadOnlyStub struct {
+	client   *http.Client
+	mutating int
+	requests int
+}
+
+func newNonLocalReadOnlyStub() *nonLocalReadOnlyStub {
+	stub := &nonLocalReadOnlyStub{}
+	stub.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		stub.requests++
 		if req.Method == http.MethodPost || req.Method == http.MethodPut {
-			mutating++
+			stub.mutating++
 		}
 		rec := httptest.NewRecorder()
 		switch {
-		case req.URL.Path == "/healthz":
+		case req.URL.Path == "/health":
 			rec.Header().Set("Content-Type", "application/json")
 			rec.WriteHeader(http.StatusOK)
 			_, _ = rec.Write([]byte(`{"status":"ok"}`))
-		case req.URL.Path == "/readyz":
+		case req.URL.Path == "/ready":
 			rec.Header().Set("Content-Type", "application/json")
 			rec.WriteHeader(http.StatusOK)
 			_, _ = rec.Write([]byte(`{"status":"ready"}`))
@@ -139,27 +305,7 @@ func TestProbeRefusesWritesToNonLocalURL(t *testing.T) {
 		}
 		return rec.Result(), nil
 	})}
-
-	var stdout bytes.Buffer
-	code := runProbe(probeConfig{
-		BaseURL:    "https://sift.example",
-		APIKey:     "probe-api-key",
-		UserID:     "sift-probe",
-		Timeout:    5 * time.Second,
-		HTTPClient: client,
-	}, &stdout)
-	if code == 0 {
-		t.Fatalf("expected non-zero exit for non-local writes\n%s", stdout.String())
-	}
-	if mutating != 0 {
-		t.Fatalf("mutating requests = %d, want 0", mutating)
-	}
-	if requests == 0 {
-		t.Fatal("expected read-only checks to run before refusing writes")
-	}
-	if !strings.Contains(stdout.String(), "non-loopback target requires --allow-writes") {
-		t.Fatalf("missing write-guard failure\n%s", stdout.String())
-	}
+	return stub
 }
 
 func TestLoopbackBaseURL(t *testing.T) {

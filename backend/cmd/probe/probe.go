@@ -21,6 +21,7 @@ type probeConfig struct {
 	WebhookSecret     string
 	WebhookCaptureURL string
 	AllowWrites       bool
+	ReadOnly          bool
 	HTTPClient        *http.Client
 }
 
@@ -59,29 +60,31 @@ func runProbe(cfg probeConfig, stdout io.Writer) int {
 	fmt.Fprintf(stdout, "sift-probe  base=%s  user_id=%s\n", cfg.BaseURL, cfg.UserID)
 
 	results := []checkResult{
-		p.checkHealthz(),
-		p.checkReadyz(),
+		p.checkHealth(),
+		p.checkReady(),
 		p.checkAuthMissing(),
 		p.checkAuthWrong(),
 		p.checkInvalidCursor(),
 	}
-	if !p.writesPermitted() {
-		results = append(results, checkResult{
-			Name:     "write guard",
-			Endpoint: "mutating checks",
-			Err:      "non-loopback target requires --allow-writes",
-		})
-	} else {
-		results = append(results,
-			p.checkCanonicalDedupe(),
-			p.checkFeedPagination(),
-			p.checkInstructionsRoundTrip(),
-			p.checkInstructionsMissingField(),
-		)
-		if cfg.TestRefresh {
-			results = append(results, p.checkRefresh()...)
+	if !cfg.ReadOnly {
+		if !p.writesPermitted() {
+			results = append(results, checkResult{
+				Name:     "write guard",
+				Endpoint: "mutating checks",
+				Err:      "non-loopback target requires --allow-writes",
+			})
 		} else {
-			fmt.Fprintln(stdout, "SKIP  refresh                 POST /v1/refresh                      --   --     (--test-refresh not set)")
+			results = append(results,
+				p.checkCanonicalDedupe(),
+				p.checkFeedPagination(),
+				p.checkInstructionsRoundTrip(),
+				p.checkInstructionsMissingField(),
+			)
+			if cfg.TestRefresh {
+				results = append(results, p.checkRefresh()...)
+			} else {
+				fmt.Fprintln(stdout, "SKIP  refresh                 POST /v1/refresh                      --   --     (--test-refresh not set)")
+			}
 		}
 	}
 
@@ -138,9 +141,9 @@ func printResult(stdout io.Writer, result checkResult) {
 	fmt.Fprintln(stdout)
 }
 
-func (p *probeClient) checkHealthz() checkResult {
-	res, err := p.do(http.MethodGet, "/healthz", nil, "")
-	out := checkResult{Name: "healthz", Endpoint: "GET /healthz", Status: res.Status, Latency: res.Latency}
+func (p *probeClient) checkHealth() checkResult {
+	res, err := p.do(http.MethodGet, "/health", nil, "")
+	out := checkResult{Name: "health", Endpoint: "GET /health", Status: res.Status, Latency: res.Latency}
 	if err != nil {
 		out.Err = err.Error()
 		return out
@@ -160,9 +163,9 @@ func (p *probeClient) checkHealthz() checkResult {
 	return out
 }
 
-func (p *probeClient) checkReadyz() checkResult {
-	res, err := p.do(http.MethodGet, "/readyz", nil, "")
-	out := checkResult{Name: "readyz", Endpoint: "GET /readyz", Status: res.Status, Latency: res.Latency}
+func (p *probeClient) checkReady() checkResult {
+	res, err := p.do(http.MethodGet, "/ready", nil, "")
+	out := checkResult{Name: "ready", Endpoint: "GET /ready", Status: res.Status, Latency: res.Latency}
 	if err != nil {
 		out.Err = err.Error()
 		return out

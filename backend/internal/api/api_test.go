@@ -166,9 +166,9 @@ func samplePost(url, summary string, curatedAt time.Time) map[string]any {
 	}
 }
 
-func TestHealthzUnauthenticated(t *testing.T) {
+func TestHealthUnauthenticated(t *testing.T) {
 	env := newTestEnv(t, true)
-	resp := env.do(t, http.MethodGet, "/healthz", nil, false)
+	resp := env.do(t, http.MethodGet, "/health", nil, false)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
@@ -179,9 +179,9 @@ func TestHealthzUnauthenticated(t *testing.T) {
 	}
 }
 
-func TestReadyzMemoryStore(t *testing.T) {
+func TestReadyMemoryStore(t *testing.T) {
 	env := newTestEnv(t, true)
-	resp := env.do(t, http.MethodGet, "/readyz", nil, false)
+	resp := env.do(t, http.MethodGet, "/ready", nil, false)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
@@ -192,7 +192,7 @@ func TestReadyzMemoryStore(t *testing.T) {
 	}
 }
 
-func TestReadyzUnavailableStore(t *testing.T) {
+func TestReadyUnavailableStore(t *testing.T) {
 	mem := store.NewMemory()
 	apiServer := NewServer(Options{
 		Store: failingPingStore{Store: mem, err: errors.New("firestore ping: rpc error: code = Unavailable desc = connection refused")},
@@ -206,29 +206,29 @@ func TestReadyzUnavailableStore(t *testing.T) {
 	srv := httptest.NewServer(apiServer)
 	t.Cleanup(srv.Close)
 
-	health, err := http.Get(srv.URL + "/healthz")
+	health, err := http.Get(srv.URL + "/health")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer health.Body.Close()
 	if health.StatusCode != http.StatusOK {
-		t.Fatalf("healthz status = %d, want 200 even when store is down", health.StatusCode)
+		t.Fatalf("health status = %d, want 200 even when store is down", health.StatusCode)
 	}
 
-	resp, err := http.Get(srv.URL + "/readyz")
+	resp, err := http.Get(srv.URL + "/ready")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("readyz status = %d, want 503", resp.StatusCode)
+		t.Fatalf("ready status = %d, want 503", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), "connection refused") || strings.Contains(string(raw), "firestore") {
-		t.Fatalf("readyz leaked store error: %s", raw)
+		t.Fatalf("ready leaked store error: %s", raw)
 	}
 	var body map[string]string
 	if err := json.Unmarshal(raw, &body); err != nil {
@@ -239,7 +239,7 @@ func TestReadyzUnavailableStore(t *testing.T) {
 	}
 }
 
-func TestReadyzTimesOutSlowStore(t *testing.T) {
+func TestReadyTimesOutSlowStore(t *testing.T) {
 	mem := store.NewMemory()
 	apiServer := NewServer(Options{
 		Store: failingPingStore{
@@ -259,13 +259,13 @@ func TestReadyzTimesOutSlowStore(t *testing.T) {
 	srv := httptest.NewServer(apiServer)
 	t.Cleanup(srv.Close)
 
-	resp, err := http.Get(srv.URL + "/readyz")
+	resp, err := http.Get(srv.URL + "/ready")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("readyz status = %d, want 503", resp.StatusCode)
+		t.Fatalf("ready status = %d, want 503", resp.StatusCode)
 	}
 }
 
@@ -306,7 +306,7 @@ func (s *countingPingStore) count() int {
 	return s.pings
 }
 
-func TestReadyzCachesSuccessfulPing(t *testing.T) {
+func TestReadyCachesSuccessfulPing(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 12, 26, 3, 0, 0, 0, time.UTC)}
 	counted := &countingPingStore{Store: store.NewMemory()}
 	apiServer := NewServer(Options{
@@ -323,13 +323,13 @@ func TestReadyzCachesSuccessfulPing(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	for i := 0; i < 3; i++ {
-		resp, err := http.Get(srv.URL + "/readyz")
+		resp, err := http.Get(srv.URL + "/ready")
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("readyz status = %d, want 200", resp.StatusCode)
+			t.Fatalf("ready status = %d, want 200", resp.StatusCode)
 		}
 	}
 	if counted.count() != 1 {
@@ -337,20 +337,20 @@ func TestReadyzCachesSuccessfulPing(t *testing.T) {
 	}
 
 	clock.Advance(5 * time.Second)
-	resp, err := http.Get(srv.URL + "/readyz")
+	resp, err := http.Get(srv.URL + "/ready")
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("readyz after TTL status = %d, want 200", resp.StatusCode)
+		t.Fatalf("ready after TTL status = %d, want 200", resp.StatusCode)
 	}
 	if counted.count() != 2 {
 		t.Fatalf("pings = %d, want 2 after TTL expiry", counted.count())
 	}
 }
 
-func TestReadyzDoesNotCacheFailures(t *testing.T) {
+func TestReadyDoesNotCacheFailures(t *testing.T) {
 	counted := &countingPingStore{
 		Store: store.NewMemory(),
 		err:   errors.New("store unavailable"),
@@ -368,13 +368,13 @@ func TestReadyzDoesNotCacheFailures(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	for i := 0; i < 2; i++ {
-		resp, err := http.Get(srv.URL + "/readyz")
+		resp, err := http.Get(srv.URL + "/ready")
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("readyz status = %d, want 503", resp.StatusCode)
+			t.Fatalf("ready status = %d, want 503", resp.StatusCode)
 		}
 	}
 	if counted.count() != 2 {
@@ -385,13 +385,13 @@ func TestReadyzDoesNotCacheFailures(t *testing.T) {
 	counted.err = nil
 	counted.mu.Unlock()
 
-	resp, err := http.Get(srv.URL + "/readyz")
+	resp, err := http.Get(srv.URL + "/ready")
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("readyz after recovery status = %d, want 200", resp.StatusCode)
+		t.Fatalf("ready after recovery status = %d, want 200", resp.StatusCode)
 	}
 	if counted.count() != 3 {
 		t.Fatalf("pings = %d, want 3 after recovery ping", counted.count())
