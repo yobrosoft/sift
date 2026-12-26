@@ -8,7 +8,10 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var authorHandle: String
     public var title: String?
     public var summary: String
+    public var body: String?
     public var thumbnailURL: URL?
+    public var authorAvatarURL: URL?
+    public var mediaURLs: [URL]
     public var tags: [String]
     public var publishedAt: Date
     public var curatedAt: Date
@@ -21,7 +24,10 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         authorHandle: String,
         title: String? = nil,
         summary: String,
+        body: String? = nil,
         thumbnailURL: URL? = nil,
+        authorAvatarURL: URL? = nil,
+        mediaURLs: [URL] = [],
         tags: [String] = [],
         publishedAt: Date,
         curatedAt: Date
@@ -33,7 +39,10 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.authorHandle = authorHandle
         self.title = title
         self.summary = summary
-        self.thumbnailURL = thumbnailURL
+        self.body = Self.normalizedBody(body)
+        self.thumbnailURL = thumbnailURL.flatMap(WebURL.httpURL(from:))
+        self.authorAvatarURL = authorAvatarURL.flatMap(WebURL.httpURL(from:))
+        self.mediaURLs = mediaURLs.compactMap(WebURL.httpURL(from:))
         self.tags = tags
         self.publishedAt = publishedAt
         self.curatedAt = curatedAt
@@ -47,7 +56,10 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         case authorHandle = "author_handle"
         case title
         case summary
+        case body
         case thumbnailURL = "thumbnail_url"
+        case authorAvatarURL = "author_avatar_url"
+        case mediaURLs = "media_urls"
         case tags
         case publishedAt = "published_at"
         case curatedAt = "curated_at"
@@ -62,11 +74,19 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         authorHandle = try container.decode(String.self, forKey: .authorHandle)
         title = try container.decodeIfPresent(String.self, forKey: .title).flatMap { $0.isEmpty ? nil : $0 }
         summary = try container.decode(String.self, forKey: .summary)
-        if let rawThumb = try container.decodeIfPresent(String.self, forKey: .thumbnailURL), !rawThumb.isEmpty {
-            thumbnailURL = URL(string: rawThumb)
+        body = Self.normalizedBody(try container.decodeIfPresent(String.self, forKey: .body))
+        if let rawThumb = try container.decodeIfPresent(String.self, forKey: .thumbnailURL) {
+            thumbnailURL = WebURL.httpURL(from: rawThumb)
         } else {
             thumbnailURL = nil
         }
+        if let rawAvatar = try container.decodeIfPresent(String.self, forKey: .authorAvatarURL) {
+            authorAvatarURL = WebURL.httpURL(from: rawAvatar)
+        } else {
+            authorAvatarURL = nil
+        }
+        let rawMedia = try container.decodeIfPresent([String].self, forKey: .mediaURLs) ?? []
+        mediaURLs = rawMedia.compactMap(WebURL.httpURL(from:))
         tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
         publishedAt = try container.decode(Date.self, forKey: .publishedAt)
         curatedAt = try container.decode(Date.self, forKey: .curatedAt)
@@ -80,10 +100,121 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     public var sourceLine: String {
-        let handle = authorHandle.hasPrefix("@") ? authorHandle : "@\(authorHandle)"
+        let handle = formattedAuthorHandle
         if authorName.isEmpty {
             return handle
         }
+        if handle.isEmpty {
+            return authorName
+        }
         return "\(authorName) · \(handle)"
+    }
+
+    public var formattedAuthorHandle: String {
+        Self.formattedHandle(authorHandle)
+    }
+
+    public var authorInitials: String {
+        Self.authorInitials(name: authorName, handle: authorHandle, platform: platform)
+    }
+
+    public var headlineText: String? {
+        guard let title else { return nil }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public var primaryBodyText: String {
+        if let body, !body.isEmpty {
+            return body
+        }
+        return summary.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var distinctSummaryCaption: String? {
+        guard let body, !body.isEmpty else { return nil }
+        let caption = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !caption.isEmpty else { return nil }
+        if Self.displayTextsMatch(caption, body) {
+            return nil
+        }
+        return caption
+    }
+
+    public var previewMediaURLs: [URL] {
+        let safeMedia = mediaURLs.compactMap(WebURL.httpURL(from:))
+        if !safeMedia.isEmpty {
+            return Array(safeMedia.prefix(4))
+        }
+        if let thumbnailURL, let safeThumbnail = WebURL.httpURL(from: thumbnailURL) {
+            return [safeThumbnail]
+        }
+        return []
+    }
+
+    public var sourceDomain: String? {
+        guard var host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !host.isEmpty else {
+            return nil
+        }
+        if host.hasPrefix("www.") {
+            host.removeFirst(4)
+        }
+        return host
+    }
+
+    public static func formattedHandle(_ handle: String) -> String {
+        let trimmed = handle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return trimmed.hasPrefix("@") ? trimmed : "@\(trimmed)"
+    }
+
+    public static func authorInitials(name: String, handle: String, platform: Platform) -> String {
+        if let monogram = monogram(from: name) {
+            return monogram
+        }
+        let strippedHandle = formattedHandle(handle).drop(while: { $0 == "@" })
+        if let monogram = monogram(from: String(strippedHandle)) {
+            return monogram
+        }
+        return String(platform.badgeLabel.prefix(2)).uppercased()
+    }
+
+    public static func displayTextsMatch(_ lhs: String, _ rhs: String) -> Bool {
+        let left = lhs.split(whereSeparator: \.isWhitespace)
+        let right = rhs.split(whereSeparator: \.isWhitespace)
+        guard left.count == right.count else { return false }
+        return zip(left, right).allSatisfy { leftToken, rightToken in
+            leftToken.caseInsensitiveCompare(rightToken) == .orderedSame
+        }
+    }
+
+    private static func normalizedBody(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func monogram(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split { $0.isWhitespace || $0 == "." || $0 == "_" || $0 == "-" }
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        guard let firstPart = parts.first else { return nil }
+        if parts.count >= 2, let first = firstLetter(in: firstPart), let last = firstLetter(in: parts[parts.count - 1]) {
+            return String([first, last]).uppercased()
+        }
+        let letters = firstPart.filter { $0.isLetter || $0.isNumber }
+        if letters.count >= 2 {
+            return String(letters.prefix(2)).uppercased()
+        }
+        if let first = letters.first {
+            return String(first).uppercased()
+        }
+        return nil
+    }
+
+    private static func firstLetter(in raw: String) -> Character? {
+        raw.first { $0.isLetter || $0.isNumber }
     }
 }

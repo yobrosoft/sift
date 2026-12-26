@@ -41,6 +41,7 @@
 		C0FFEE000000000000000003 /* SignInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInView.swift; sourceTree = "<group>"; };
 		D0A1B2C3D4E5F60718293A01 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		D0A1B2C3D4E5F60718293A03 /* OnboardingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingTests.swift; sourceTree = "<group>"; };
+		E1A2B3C4D5E60718293A4B70 /* RichPostTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichPostTests.swift; sourceTree = "<group>"; };
 		C0FFEE000000000000000004 /* Sift.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Sift.entitlements; sourceTree = "<group>"; };
 		C0FFEE000000000000000005 /* AuthSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionTests.swift; sourceTree = "<group>"; };
 		B9C33CFCB22C810D1D92D03B /* libSiftCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libSiftCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -58,6 +59,7 @@
 		C0FFEE000000000000000013 /* SignInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000003 /* SignInView.swift */; };
 		D0A1B2C3D4E5F60718293A02 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A1B2C3D4E5F60718293A01 /* OnboardingView.swift */; };
 		D0A1B2C3D4E5F60718293A04 /* OnboardingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A1B2C3D4E5F60718293A03 /* OnboardingTests.swift */; };
+		E1A2B3C4D5E60718293A4B71 /* RichPostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A2B3C4D5E60718293A4B70 /* RichPostTests.swift */; };
 		C0FFEE000000000000000015 /* AuthSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000005 /* AuthSessionTests.swift */; };
 		D484E3BF14FD0B9A9153546B /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 347B8521B5724C0001A83456 /* KeychainSecretStore.swift */; };
 		EA09181FF44AEAE504B46326 /* SecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9962881C58FA8346CE1127 /* SecretStore.swift */; };
@@ -225,6 +227,7 @@
 				A1B2C3D4E5F60718293A4B5E /* AppModelTests.swift */,
 				C0FFEE000000000000000005 /* AuthSessionTests.swift */,
 				D0A1B2C3D4E5F60718293A03 /* OnboardingTests.swift */,
+				E1A2B3C4D5E60718293A4B70 /* RichPostTests.swift */,
 			);
 			path = SiftTests;
 			sourceTree = "<group>";
@@ -301,6 +304,7 @@
 				A1B2C3D4E5F60718293A4B61 /* AppModelTests.swift in Sources */,
 				C0FFEE000000000000000015 /* AuthSessionTests.swift in Sources */,
 				D0A1B2C3D4E5F60718293A04 /* OnboardingTests.swift in Sources */,
+				E1A2B3C4D5E60718293A4B71 /* RichPostTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
