@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -42,6 +43,10 @@ func (s *Firestore) posts(userID string) *firestore.CollectionRef {
 
 func (s *Firestore) instructionsDoc(userID string) *firestore.DocumentRef {
 	return s.client.Collection("users").Doc(userID).Collection("config").Doc("instructions")
+}
+
+func (s *Firestore) sessionDoc(tokenHash string) *firestore.DocumentRef {
+	return s.client.Collection("sessions").Doc(tokenHash)
 }
 
 func (s *Firestore) ListPosts(ctx context.Context, userID string, limit int, cursor *FeedCursor) ([]model.Post, *FeedCursor, error) {
@@ -198,6 +203,132 @@ func (s *Firestore) AbortRefresh(ctx context.Context, userID string, claimedAt t
 		current.LastRefreshRequestedAt = nil
 		return tx.Set(doc, current)
 	})
+}
+
+func (s *Firestore) CreateSession(ctx context.Context, session Session) error {
+	if _, err := s.sessionDoc(session.TokenHash).Set(ctx, session); err != nil {
+		return fmt.Errorf("create session: %w", err)
+	}
+	return nil
+}
+
+func (s *Firestore) RotateRefreshSession(ctx context.Context, tokenHash string, now time.Time, next Session) (string, error) {
+	var userID string
+	var replay bool
+	err := s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		replay = false
+		snap, err := tx.Get(s.sessionDoc(tokenHash))
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return ErrRefreshNotFound
+			}
+			return err
+		}
+		if !snap.Exists() {
+			return ErrRefreshNotFound
+		}
+		var current Session
+		if err := snap.DataTo(&current); err != nil {
+			return err
+		}
+		if current.revoked() {
+			if err := s.revokeFamilyTx(tx, current.FamilyID, now); err != nil {
+				return err
+			}
+			replay = true
+			return nil
+		}
+		if !current.ExpiresAt.After(now) {
+			return ErrRefreshExpired
+		}
+
+		revokedAt := now.UTC()
+		current.RevokedAt = &revokedAt
+		current.ReplacedByHash = next.TokenHash
+		if err := tx.Set(snap.Ref, current); err != nil {
+			return err
+		}
+
+		next.UserID = current.UserID
+		next.FamilyID = current.FamilyID
+		if err := tx.Set(s.sessionDoc(next.TokenHash), next); err != nil {
+			return err
+		}
+		userID = current.UserID
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrRefreshNotFound) || errors.Is(err, ErrRefreshExpired) || errors.Is(err, ErrRefreshReplay) {
+			return "", err
+		}
+		return "", fmt.Errorf("rotate refresh session: %w", err)
+	}
+	if replay {
+		return "", ErrRefreshReplay
+	}
+	return userID, nil
+}
+
+func (s *Firestore) RevokeRefreshSession(ctx context.Context, tokenHash string, now time.Time) error {
+	err := s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		snap, err := tx.Get(s.sessionDoc(tokenHash))
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return nil
+			}
+			return err
+		}
+		if !snap.Exists() {
+			return nil
+		}
+		var current Session
+		if err := snap.DataTo(&current); err != nil {
+			return err
+		}
+		if current.RevokedAt != nil {
+			return nil
+		}
+		revokedAt := now.UTC()
+		current.RevokedAt = &revokedAt
+		return tx.Set(snap.Ref, current)
+	})
+	if err != nil {
+		return fmt.Errorf("revoke refresh session: %w", err)
+	}
+	return nil
+}
+
+func (s *Firestore) revokeFamilyTx(tx *firestore.Transaction, familyID string, now time.Time) error {
+	iter := tx.Documents(s.client.Collection("sessions").Where("family_id", "==", familyID))
+	defer iter.Stop()
+
+	var snaps []*firestore.DocumentSnapshot
+	for {
+		snap, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		snaps = append(snaps, snap)
+	}
+
+	revokedAt := now.UTC()
+	for _, snap := range snaps {
+		var session Session
+		if err := snap.DataTo(&session); err != nil {
+			return err
+		}
+		if session.RevokedAt != nil {
+			continue
+		}
+		session.RevokedAt = &revokedAt
+		if err := tx.Set(snap.Ref, session); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Ping performs a lightweight Firestore read. A missing sentinel document still

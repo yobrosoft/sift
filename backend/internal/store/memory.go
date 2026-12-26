@@ -11,8 +11,9 @@ import (
 
 // Memory is an in-process Store for tests and local development without GCP.
 type Memory struct {
-	mu    sync.Mutex
-	users map[string]*memoryUser
+	mu       sync.Mutex
+	users    map[string]*memoryUser
+	sessions map[string]Session
 }
 
 type memoryUser struct {
@@ -22,7 +23,10 @@ type memoryUser struct {
 }
 
 func NewMemory() *Memory {
-	return &Memory{users: make(map[string]*memoryUser)}
+	return &Memory{
+		users:    make(map[string]*memoryUser),
+		sessions: make(map[string]Session),
+	}
 }
 
 func (m *Memory) userLocked(userID string) *memoryUser {
@@ -139,6 +143,67 @@ func (m *Memory) AbortRefresh(_ context.Context, userID string, claimedAt time.T
 		u.instructions.LastRefreshRequestedAt = nil
 	}
 	return nil
+}
+
+func (m *Memory) CreateSession(_ context.Context, session Session) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sessions[session.TokenHash] = cloneSession(session)
+	return nil
+}
+
+func (m *Memory) RotateRefreshSession(_ context.Context, tokenHash string, now time.Time, next Session) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	current, ok := m.sessions[tokenHash]
+	if !ok {
+		return "", ErrRefreshNotFound
+	}
+	if current.revoked() {
+		m.revokeFamilyLocked(current.FamilyID, now)
+		return "", ErrRefreshReplay
+	}
+	if !current.ExpiresAt.After(now) {
+		return "", ErrRefreshExpired
+	}
+
+	now = now.UTC()
+	current.RevokedAt = &now
+	current.ReplacedByHash = next.TokenHash
+	m.sessions[tokenHash] = current
+
+	next.UserID = current.UserID
+	next.FamilyID = current.FamilyID
+	m.sessions[next.TokenHash] = cloneSession(next)
+	return current.UserID, nil
+}
+
+func (m *Memory) RevokeRefreshSession(_ context.Context, tokenHash string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	current, ok := m.sessions[tokenHash]
+	if !ok {
+		return nil
+	}
+	if current.RevokedAt == nil {
+		now = now.UTC()
+		current.RevokedAt = &now
+		m.sessions[tokenHash] = current
+	}
+	return nil
+}
+
+func (m *Memory) revokeFamilyLocked(familyID string, now time.Time) {
+	now = now.UTC()
+	for hash, session := range m.sessions {
+		if session.FamilyID != familyID || session.RevokedAt != nil {
+			continue
+		}
+		session.RevokedAt = &now
+		m.sessions[hash] = session
+	}
 }
 
 func (m *Memory) Ping(context.Context) error { return nil }

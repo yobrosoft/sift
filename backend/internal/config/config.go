@@ -30,6 +30,9 @@ type Config struct {
 	RefreshCooldown   time.Duration
 	FeedDefaultLimit  int
 	FeedMaxLimit      int
+	JWTSigningKey     string
+	AppleAudience     string
+	AppleUserMap      map[string]string
 }
 
 func Load() (Config, error) {
@@ -46,11 +49,25 @@ func Load() (Config, error) {
 		RefreshCooldown:   5 * time.Minute,
 		FeedDefaultLimit:  20,
 		FeedMaxLimit:      100,
+		JWTSigningKey:     strings.TrimSpace(os.Getenv("SIFT_JWT_SIGNING_KEY")),
+		AppleAudience:     getenv("SIFT_APPLE_AUDIENCE", auth.DefaultAppleAudience),
 	}
 
-	if err := auth.ValidateKeys(cfg.APIKey, cfg.CuratorAPIKey, cfg.ProbeAPIKey); err != nil {
+	if err := auth.ValidateJWTSigningKey(cfg.JWTSigningKey); err != nil {
 		return Config{}, err
 	}
+	if cfg.APIKey == "" && cfg.CuratorAPIKey == "" && cfg.ProbeAPIKey == "" && cfg.JWTSigningKey == "" {
+		return Config{}, fmt.Errorf("at least one of SIFT_API_KEY, SIFT_CURATOR_API_KEY, SIFT_PROBE_API_KEY, or SIFT_JWT_SIGNING_KEY is required")
+	}
+	if err := auth.ValidateDistinctKeys(cfg.APIKey, cfg.CuratorAPIKey, cfg.ProbeAPIKey); err != nil {
+		return Config{}, err
+	}
+
+	userMap, err := auth.ParseAppleUserMap(os.Getenv("SIFT_APPLE_USER_MAP"))
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AppleUserMap = userMap
 	if cfg.UserID == "" {
 		return Config{}, fmt.Errorf("SIFT_USER_ID is required")
 	}

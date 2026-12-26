@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMiddlewareInjectsUserIDAndRole(t *testing.T) {
@@ -66,6 +67,42 @@ func TestMiddlewareMapsRoleScopedKeys(t *testing.T) {
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("key mapped to %s: status = %d, want 204", tc.want, rec.Code)
 		}
+	}
+}
+
+func TestMiddlewareAcceptsAccessJWTScopedToSubject(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 26, 2, 20, 0, 0, time.UTC)
+	token, err := IssueAccessToken("nicole", testSigningKey, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mw := Middleware{
+		APIKey:        "secret-key",
+		UserID:        "joel",
+		JWTSigningKey: testSigningKey,
+		Now:           func() time.Time { return now },
+	}
+	handler := mw.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := UserIDFromContext(r.Context())
+		if !ok || userID != "nicole" {
+			t.Fatalf("user_id = %q, ok=%v", userID, ok)
+		}
+		role, ok := RoleFromContext(r.Context())
+		if !ok || role != RoleUser {
+			t.Fatalf("role = %q, ok=%v", role, ok)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/feed", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", rec.Code)
 	}
 }
 
