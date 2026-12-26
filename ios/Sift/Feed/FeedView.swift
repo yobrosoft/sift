@@ -37,15 +37,28 @@ struct FeedView: View {
                 }
             } else if model.posts.isEmpty {
                 refreshablePlaceholder {
-                    ContentUnavailableView {
-                        Label("No posts yet", systemImage: "tray")
-                    } description: {
-                        Text("Pull to refresh after the curator approves new posts.")
-                    } actions: {
-                        Button("Reload feed") {
-                            Task { await model.loadFeed(reset: true) }
+                    if model.awaitingFirstCuration {
+                        ContentUnavailableView {
+                            Label("Gathering your first posts", systemImage: "sparkles")
+                        } description: {
+                            Text("Sift is curating your feed. Pull to refresh in a moment.")
+                        } actions: {
+                            Button("Reload feed") {
+                                Task { await model.loadFeed(reset: true) }
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
-                        .buttonStyle(.borderedProminent)
+                    } else {
+                        ContentUnavailableView {
+                            Label("No posts yet", systemImage: "tray")
+                        } description: {
+                            Text("Pull to refresh after the curator approves new posts.")
+                        } actions: {
+                            Button("Reload feed") {
+                                Task { await model.loadFeed(reset: true) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
                     }
                 }
             } else {

@@ -36,6 +36,12 @@ final class AppModel {
     var isSignedIn = false
     var isSigningIn = false
     var isRestoringSession = false
+    var isCheckingOnboarding = false
+    var needsOnboarding = false
+    var onboardingDraft = ""
+    var onboardingError: String?
+    var isSavingOnboarding = false
+    var awaitingFirstCuration = false
     var signInError: String?
     var sessionMessage: String?
 
@@ -124,22 +130,21 @@ final class AppModel {
     }
 
     func saveSettings(baseURLString: String) async throws {
-        let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            _ = try SiftAPIConfiguration.parse(baseURLString: trimmed)
-        }
-        let previous = settings.baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let urlChanged = previous != trimmed
+        let resolved = SiftAPIConfiguration.resolvedBaseURLString(baseURLString)
+        _ = try SiftAPIConfiguration.parse(baseURLString: resolved)
+        let previous = SiftAPIConfiguration.normalizedBaseURLString(settings.baseURLString)
+        let next = SiftAPIConfiguration.normalizedBaseURLString(resolved)
+        let urlChanged = previous != next
         if urlChanged {
             await configureAuthSession()
             await authSession.logout()
             applySignedOutState(message: nil)
+            settingsGeneration += 1
+            feedGeneration += 1
+            resetLoadedContent()
         }
-        try settingsStore.save(AppSettings(baseURLString: trimmed))
+        try settingsStore.save(AppSettings(baseURLString: resolved))
         settings = try settingsStore.load()
-        settingsGeneration += 1
-        feedGeneration += 1
-        resetLoadedContent()
         await configureAuthSession()
     }
 
@@ -156,6 +161,7 @@ final class AppModel {
             _ = try await authSession.signInWithApple(identityToken: identityToken)
             isSignedIn = true
             sessionMessage = nil
+            isCheckingOnboarding = true
             await loadAuthenticatedContent()
         } catch {
             isSignedIn = false
@@ -190,6 +196,7 @@ final class AppModel {
             feedState = .idle
             return
         }
+        isCheckingOnboarding = true
         await loadAuthenticatedContent()
     }
 
@@ -230,6 +237,9 @@ final class AppModel {
             nextCursor = page.nextCursor
             feedState = .loaded
             bannerError = nil
+            if !posts.isEmpty {
+                awaitingFirstCuration = false
+            }
         } catch {
             guard session == settingsGeneration, feedToken == feedGeneration else { return }
             if isSessionExpired(error) {
@@ -277,6 +287,54 @@ final class AppModel {
             }
             instructionsState = .failed(error.localizedDescription)
         }
+    }
+
+    func saveOnboardingPreferences() async {
+        guard isConfigured else {
+            onboardingError = SiftAPIError.notConfigured.localizedDescription
+            return
+        }
+        let trimmed = onboardingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            onboardingError = "Tell Sift what you want curated."
+            return
+        }
+
+        let session = settingsGeneration
+        isSavingOnboarding = true
+        onboardingError = nil
+        defer {
+            if session == settingsGeneration {
+                isSavingOnboarding = false
+            }
+        }
+
+        do {
+            let saved = try await makeClient().putInstructions(
+                PutInstructionsRequest(instructions: trimmed, triggerRefresh: false)
+            )
+            guard session == settingsGeneration else { return }
+            instructions = saved
+            instructionsDraft = saved.instructions
+            applyCooldown(saved.cooldown)
+            instructionsState = .loaded
+        } catch {
+            guard session == settingsGeneration else { return }
+            if isSessionExpired(error) {
+                applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
+                return
+            }
+            onboardingError = error.localizedDescription
+            return
+        }
+
+        awaitingFirstCuration = true
+        await requestOnboardingRefresh()
+        guard session == settingsGeneration, isSignedIn else { return }
+        needsOnboarding = false
+        onboardingDraft = ""
+        onboardingError = nil
+        await loadFeed(reset: true)
     }
 
     func saveInstructions() async {
@@ -440,9 +498,78 @@ final class AppModel {
     }
 
     private func loadAuthenticatedContent() async {
-        async let feed: Void = loadFeed(reset: true)
-        async let instructions: Void = loadInstructions()
-        _ = await (feed, instructions)
+        isCheckingOnboarding = true
+        defer { isCheckingOnboarding = false }
+
+        let session = settingsGeneration
+        do {
+            let document = try await makeClient().getInstructions()
+            guard session == settingsGeneration else { return }
+            instructions = document
+            instructionsDraft = document.instructions
+            applyCooldown(document.cooldown)
+            instructionsState = .loaded
+            if Self.instructionsAreEmpty(document.instructions) {
+                needsOnboarding = true
+                onboardingDraft = ""
+                onboardingError = nil
+                return
+            }
+            needsOnboarding = false
+        } catch {
+            guard session == settingsGeneration else { return }
+            if isSessionExpired(error) {
+                applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
+                return
+            }
+            // A failed fetch is not the same as empty instructions. Returning
+            // users should land on the feed instead of being trapped in onboarding.
+            needsOnboarding = false
+            instructionsState = .failed(error.localizedDescription)
+            bannerError = error.localizedDescription
+        }
+
+        await loadFeed(reset: true)
+    }
+
+    private func requestOnboardingRefresh() async {
+        let session = settingsGeneration
+        isRefreshing = true
+        defer {
+            if session == settingsGeneration {
+                isRefreshing = false
+            }
+        }
+
+        do {
+            let response = try await makeClient().refresh()
+            guard session == settingsGeneration else { return }
+            applyCooldown(response.cooldown)
+            if cooldownLabel == nil {
+                refreshStatus = "Refresh requested."
+            }
+        } catch let error as SiftAPIError {
+            guard session == settingsGeneration else { return }
+            if isSessionExpired(error) {
+                applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
+                return
+            }
+            if case .cooldown(let snapshot, let message) = error {
+                applyCooldown(snapshot)
+                if cooldownLabel == nil {
+                    bannerError = message
+                }
+            } else {
+                bannerError = error.localizedDescription
+            }
+        } catch {
+            guard session == settingsGeneration else { return }
+            bannerError = error.localizedDescription
+        }
+    }
+
+    private static func instructionsAreEmpty(_ instructions: String) -> Bool {
+        instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func configureAuthSession() async {
@@ -476,6 +603,12 @@ final class AppModel {
         isLoadingMore = false
         isRefreshing = false
         safariURL = nil
+        needsOnboarding = false
+        isCheckingOnboarding = false
+        onboardingDraft = ""
+        onboardingError = nil
+        isSavingOnboarding = false
+        awaitingFirstCuration = false
     }
 
     private func isSessionExpired(_ error: Error) -> Bool {
