@@ -23,11 +23,7 @@ struct InstructionsView: View {
                     Toggle("Refresh after save", isOn: $model.triggerRefreshOnSave)
                         .disabled(!model.isConfigured)
                 } footer: {
-                    if model.isCoolingDown, let label = model.cooldownLabel {
-                        Text("\(label). Saving still keeps your instructions if a refresh cannot start.")
-                    } else {
-                        Text("Asks the curator to fetch and approve new posts after the save.")
-                    }
+                    Text("Asks the curator to fetch and approve new posts after the save.")
                 }
 
                 if let status = model.instructionsStatus {

@@ -51,14 +51,14 @@ struct RootView: View {
                         Button {
                             Task { await model.requestRefresh() }
                         } label: {
-                            if model.isRefreshing {
+                            if model.isRefreshLocked {
                                 ProgressView()
                             } else {
                                 Image(systemName: "arrow.clockwise")
                             }
                         }
-                        .disabled(model.isRefreshing || model.isCoolingDown || !model.isConfigured)
-                        .accessibilityLabel(model.cooldownLabel ?? "Refresh")
+                        .disabled(model.isRefreshLocked || !model.isConfigured)
+                        .accessibilityLabel(model.isRefreshLocked ? "Refreshing…" : "Refresh")
                     }
                 }
                 .safeAreaInset(edge: .bottom) {
