@@ -16,6 +16,8 @@ enum LoadState: Equatable {
 @Observable
 final class AppModel {
     var settings: AppSettings
+    var decisionModelMode: DecisionModelMode
+    var feedSources: [FeedSource]
     var posts: [Post] = []
     var nextCursor: String?
     var feedState: LoadState = .idle
@@ -53,6 +55,7 @@ final class AppModel {
     private var settingsGeneration = 0
     private var feedGeneration = 0
     private var cooldownWasActive = false
+    private var feedSourcesUserID: String?
 
     init(
         settingsStore: SettingsStore? = nil,
@@ -66,12 +69,63 @@ final class AppModel {
         )
         self.session = session
         self.settings = (try? self.settingsStore.load()) ?? AppSettings()
+        self.decisionModelMode = self.settingsStore.loadDecisionModelMode()
+        self.feedSources = []
         self.authSession = AuthSessionManager(secrets: secrets, session: session)
         startClock()
         Task { await self.configureAuthSession() }
     }
 
     var hasBackendURL: Bool { settings.isConfigured }
+
+    var enabledSourceCount: Int {
+        feedSources.filter(\.isEnabled).count
+    }
+
+    var sourceCountLabel: String {
+        "\(enabledSourceCount)/\(feedSources.count)"
+    }
+
+    func setDecisionModelMode(_ mode: DecisionModelMode) {
+        settingsStore.saveDecisionModelMode(mode)
+        decisionModelMode = mode
+    }
+
+    @discardableResult
+    func addSource(kind: SourceKind, identifier: String) throws -> FeedSource {
+        guard let userID = feedSourcesUserID else {
+            throw FeedSourceError.notSignedIn
+        }
+        let source = try settingsStore.addSource(kind: kind, identifier: identifier, forUserID: userID)
+        feedSources = settingsStore.feedSources(forUserID: userID)
+        return source
+    }
+
+    func toggleSource(id: UUID) {
+        guard let userID = feedSourcesUserID else {
+            bannerError = FeedSourceError.notSignedIn.localizedDescription
+            return
+        }
+        do {
+            try settingsStore.toggleSource(id: id, forUserID: userID)
+            feedSources = settingsStore.feedSources(forUserID: userID)
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    func deleteSource(id: UUID) {
+        guard let userID = feedSourcesUserID else {
+            bannerError = FeedSourceError.notSignedIn.localizedDescription
+            return
+        }
+        do {
+            try settingsStore.deleteSource(id: id, forUserID: userID)
+            feedSources = settingsStore.feedSources(forUserID: userID)
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
 
     var isConfigured: Bool { hasBackendURL && isSignedIn }
 
@@ -175,6 +229,7 @@ final class AppModel {
             _ = try await authSession.signInWithApple(identityToken: identityToken)
             isSignedIn = true
             sessionMessage = nil
+            await reloadFeedSourcesForAuthenticatedUser()
             isCheckingOnboarding = true
             await loadAuthenticatedContent()
         } catch {
@@ -210,6 +265,7 @@ final class AppModel {
             feedState = .idle
             return
         }
+        await reloadFeedSourcesForAuthenticatedUser()
         isCheckingOnboarding = true
         await loadAuthenticatedContent()
     }
@@ -464,6 +520,7 @@ final class AppModel {
         isSignedIn = true
         sessionMessage = nil
         signInError = nil
+        await reloadFeedSourcesForAuthenticatedUser()
     }
 
     private func restoreSessionIfNeeded() async {
@@ -477,6 +534,7 @@ final class AppModel {
             _ = try await authSession.restoreSession()
             isSignedIn = true
             sessionMessage = nil
+            await reloadFeedSourcesForAuthenticatedUser()
         } catch is CancellationError {
             return
         } catch {
@@ -587,7 +645,25 @@ final class AppModel {
         feedState = .idle
     }
 
+    private func reloadFeedSourcesForAuthenticatedUser() async {
+        guard let userID = await authSession.currentUserID()?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !userID.isEmpty
+        else {
+            clearFeedSources()
+            return
+        }
+        feedSourcesUserID = userID
+        feedSources = settingsStore.feedSources(forUserID: userID)
+    }
+
+    private func clearFeedSources() {
+        feedSources = []
+        feedSourcesUserID = nil
+    }
+
     private func resetLoadedContent() {
+        clearFeedSources()
         posts = []
         nextCursor = nil
         instructions = nil

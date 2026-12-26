@@ -23,6 +23,33 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Decision Model", selection: decisionModelBinding) {
+                        ForEach(DecisionModelMode.allCases, id: \.rawValue) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                } header: {
+                    Text("Decision Model")
+                } footer: {
+                    decisionModelFooter
+                }
+
+                Section {
+                    NavigationLink {
+                        SourcesView()
+                    } label: {
+                        HStack {
+                            Text("Sources")
+                            Spacer()
+                            Text(model.sourceCountLabel)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } footer: {
+                    Text("Enabled sources over the total saved. Add X, Hacker News, and YouTube handles or topics.")
+                }
+
+                Section {
                     TextField(SiftAPIConfiguration.defaultBaseURLString, text: $baseURLString)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -63,6 +90,23 @@ struct SettingsView: View {
             }
             .onAppear {
                 baseURLString = model.settings.baseURLString
+            }
+        }
+    }
+
+    private var decisionModelBinding: Binding<DecisionModelMode> {
+        Binding(
+            get: { model.decisionModelMode },
+            set: { model.setDecisionModelMode($0) }
+        )
+    }
+
+    @ViewBuilder
+    private var decisionModelFooter: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(model.decisionModelMode.subtitle)
+            if let reason = DecisionModelAvailability.current().unavailableReason {
+                Text(reason)
             }
         }
     }
