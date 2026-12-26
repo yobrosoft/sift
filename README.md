@@ -8,10 +8,10 @@ This is a private monorepo.
 
 | Path | Status | Purpose |
 | --- | --- | --- |
-| [`backend/`](backend/) | PR #1 | Go REST API for Cloud Run + Firestore |
-| `ios/` | PR #2 | Native iOS client (coming next) |
+| [`backend/`](backend/) | On `main` | Go REST API for Cloud Run + Firestore |
+| `ios/` | Not yet on `main` | Native iOS client |
 
-MCP tools are intentionally out of scope for the first backend PR. The curator talks to Sift over the authenticated REST API.
+The curator talks to Sift over the authenticated REST API.
 
 ## Backend (v1)
 
@@ -21,4 +21,4 @@ See [`backend/README.md`](backend/README.md) for local development, environment 
 
 ## CI
 
-GitHub Actions runs `go vet ./...`, `go test -race ./...`, and `go build ./...` for the backend on pull requests and pushes to `main`.
+GitHub Actions runs `go vet ./...`, `go test -race ./...`, `go build ./...`, and builds the backend Docker image on pull requests and pushes to `main`.

@@ -2,8 +2,6 @@
 
 Go REST API for Sift, Joel's personal agent-curated social post aggregator. The service is meant to run on **GCP Cloud Run** with **Firestore** on the free tier.
 
-PR #1 ships the REST API only. MCP tools are intentionally deferred.
-
 ## What it does
 
 - Stores curator-approved posts and plain-text filter instructions per user
@@ -20,14 +18,25 @@ All documents are scoped under `users/{user_id}` from day one. v1 maps a single 
 
 ## Local development
 
+`.env.example` is a reference for the variables the server reads. The process does not load `.env` files; export values into the environment before starting.
+
 ```bash
 cd backend
-cp .env.example .env
-# set SIFT_API_KEY in the environment; the in-memory store needs no GCP credentials
 export SIFT_API_KEY=dev-secret
 export SIFT_STORE=memory
 go run ./cmd/sift-server
 ```
+
+To reuse a copied `.env` file:
+
+```bash
+cp .env.example .env
+# set SIFT_API_KEY, then load the file into this shell
+set -a && source .env && set +a
+go run ./cmd/sift-server
+```
+
+The in-memory store needs no GCP credentials.
 
 The server listens on `PORT` (default `8080`). `GET /healthz` is unauthenticated for Cloud Run probes.
 
@@ -54,7 +63,7 @@ curl -s -H "Authorization: Bearer $SIFT_API_KEY" localhost:8080/v1/feed
 
 ## Auth
 
-`/v1/*` requires `Authorization: Bearer <SIFT_API_KEY>`. The middleware compares the key in constant time and injects `user_id` into `context.Context`, so handlers stay auth-agnostic. Sign in with Apple / Firebase Auth JWTs can replace this middleware later without changing handlers.
+`/v1/*` requires `Authorization: Bearer <SIFT_API_KEY>`. The middleware compares the key in constant time and injects `user_id` into `context.Context`, so handlers stay auth-agnostic.
 
 ## REST API
 
@@ -105,6 +114,19 @@ Batch upsert approved posts:
 
 Required fields: `platform`, `url`, `author_name`, `author_handle`, `summary`, `published_at`. Allowed platforms: `x`, `youtube`, `rss`, `instagram`, `tiktok`, `web`. `curated_at` defaults to now (UTC) and is truncated to whole seconds. URLs are canonicalized and stored at `users/{user_id}/posts/{sha256(canonical_url)}`. Duplicate canonical URLs in one batch keep the last write.
 
+The batch must contain 1–100 posts. An empty `posts` array or more than 100 items returns `400`.
+
+A successful upsert returns `200`:
+
+```json
+{
+  "upserted": 1,
+  "posts": [{ "id": "...", "platform": "x", "url": "https://x.com/...", "summary": "..." }]
+}
+```
+
+`upserted` is the number of posts written after canonical-URL deduplication. `posts` is the stored batch in first-seen canonical-URL order.
+
 When `thumbnail_url` is non-empty it must be an absolute `http` or `https` URL with a host. Relative paths, `javascript:` URLs, and other schemes are rejected with `400`.
 
 Canonicalization lowercases the scheme and host, strips default ports, fragments, and common tracking query parameters, rewrites Twitter/X and YouTube share URLs, and preserves percent-encoded path bytes such as `%2F`. Semicolon-delimited query strings are parsed as separate parameters, invalid percent-encoded queries are rejected, and portless IPv6 hosts keep their brackets (`http://[::1]/`). `http` vs `https` and a leading `www.` on generic hosts remain distinct.
@@ -144,13 +166,25 @@ Enforces the per-user cooldown using `last_refresh_requested_at`.
 
 - Inside the cooldown: `429 Too Many Requests` with `Retry-After`, `retry_after_seconds`, `retry_at`, and `cooldown_seconds`
 - Webhook URL or secret missing: `503` with a clear error
+- Webhook call fails: `502` with an error; the recorded cooldown timestamp is rolled back so the client can retry without waiting out the cooldown
 - Otherwise: records `last_refresh_requested_at`, POSTs a JSON payload to `SIFT_REFRESH_WEBHOOK_URL`, and returns `202` with `status`, `last_refresh_requested_at`, `retry_at`, and `cooldown_seconds`
-- If the webhook fails, the recorded timestamp is rolled back so the client can retry without waiting out the cooldown
 
-The webhook body is signed with HMAC-SHA256 using `SIFT_REFRESH_WEBHOOK_SECRET`. The signature is sent as:
+The webhook POST body is:
+
+```json
+{
+  "user_id": "joel",
+  "requested_at": "2026-12-26T02:20:00Z",
+  "trigger": "manual"
+}
+```
+
+`trigger` is `"manual"` for `POST /v1/refresh` and `"instructions"` when `PUT /v1/instructions` sets `trigger_refresh` to true. `requested_at` is an RFC3339 UTC timestamp.
+
+The body is signed with HMAC-SHA256 using `SIFT_REFRESH_WEBHOOK_SECRET`. The signature is sent as:
 
 ```
-X-Sift-Signature: sha256=<hex>
+X-Sift-Signature: sha256=<hex HMAC>
 ```
 
 Verify it with a constant-time compare of `HMAC-SHA256(secret, raw_body)`.
