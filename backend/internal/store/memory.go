@@ -157,6 +157,17 @@ func (m *Memory) CreateSession(_ context.Context, session Session) error {
 	return nil
 }
 
+func (m *Memory) GetRefreshSession(_ context.Context, tokenHash string) (Session, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	current, ok := m.sessions[tokenHash]
+	if !ok {
+		return Session{}, ErrRefreshNotFound
+	}
+	return cloneSession(current), nil
+}
+
 func (m *Memory) RotateRefreshSession(_ context.Context, tokenHash string, now time.Time, next Session) (Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

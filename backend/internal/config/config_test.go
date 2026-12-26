@@ -97,8 +97,8 @@ func TestLoadAllowsJWTOnlyStartupWithoutAppleUserMap(t *testing.T) {
 	if len(cfg.AppleUserMap) != 0 {
 		t.Fatalf("apple user map = %#v, want empty", cfg.AppleUserMap)
 	}
-	if cfg.AppleAutoProvision {
-		t.Fatal("auto-provision flag should default to false")
+	if !cfg.AppleAutoProvision {
+		t.Fatal("empty apple user map should default auto-provisioning on")
 	}
 	if cfg.AppleAutoClaimUserID != "joel" {
 		t.Fatalf("claim user id = %q, want joel", cfg.AppleAutoClaimUserID)
@@ -110,6 +110,7 @@ func TestLoadParsesAppleAutoProvisionExplicitly(t *testing.T) {
 	t.Setenv("SIFT_STORE", "memory")
 	t.Setenv("K_SERVICE", "")
 	t.Setenv("SIFT_JWT_SIGNING_KEY", "")
+	t.Setenv("SIFT_APPLE_USER_MAP", "")
 	t.Setenv("SIFT_APPLE_AUTO_PROVISION", " true ")
 	cfg, err := Load()
 	if err != nil {
@@ -125,12 +126,55 @@ func TestLoadParsesAppleAutoProvisionExplicitly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.AppleAutoProvision {
-		t.Fatal("expected SIFT_APPLE_AUTO_PROVISION=false to disable the flag")
+		t.Fatal("expected SIFT_APPLE_AUTO_PROVISION=false to disable auto-provisioning")
+	}
+
+	t.Setenv("SIFT_APPLE_USER_MAP", "001234.abcd=joel")
+	t.Setenv("SIFT_APPLE_AUTO_PROVISION", "")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AppleAutoProvision {
+		t.Fatal("non-empty apple user map should default auto-provisioning off")
 	}
 
 	t.Setenv("SIFT_APPLE_AUTO_PROVISION", "TRUE")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected rejection of non-canonical auto-provision value")
+	}
+}
+
+func TestLoadHonorsExplicitAppleAutoProvisionFalseWithEmptyUserMap(t *testing.T) {
+	t.Setenv("SIFT_API_KEY", "test-key")
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("SIFT_JWT_SIGNING_KEY", "")
+	t.Setenv("SIFT_APPLE_USER_MAP", "")
+	t.Setenv("SIFT_APPLE_AUTO_PROVISION", "false")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AppleAutoProvision {
+		t.Fatal("explicit SIFT_APPLE_AUTO_PROVISION=false should disable auto-provisioning even with an empty user map")
+	}
+}
+
+func TestLoadRejectsAppleAutoClaimUserIDCollision(t *testing.T) {
+	t.Setenv("SIFT_API_KEY", "test-key")
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("SIFT_JWT_SIGNING_KEY", "")
+	t.Setenv("SIFT_APPLE_USER_MAP", "001234.abcd=joel,005678.efgh=nicole")
+	t.Setenv("SIFT_APPLE_AUTO_PROVISION", "true")
+	t.Setenv("SIFT_APPLE_AUTO_CLAIM_USER_ID", "joel")
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected claim user id collision with apple user map to fail startup")
+	}
+	if strings.Contains(err.Error(), "001234.abcd") {
+		t.Fatal("collision error leaked a mapping value")
 	}
 }
 

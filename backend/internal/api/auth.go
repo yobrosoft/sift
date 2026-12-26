@@ -33,7 +33,7 @@ func (s *Server) appleAuthConfigured() bool {
 }
 
 func (s *Server) appleAutoProvisionActive() bool {
-	return len(s.appleUsers) == 0 || s.appleAutoProvision
+	return s.appleAutoProvision
 }
 
 func (s *Server) handleAppleAuth(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +111,43 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.clock.Now().UTC()
-	session, err := s.store.RotateRefreshSession(r.Context(), auth.HashRefreshToken(req.RefreshToken), now, store.Session{
+	incomingHash := auth.HashRefreshToken(req.RefreshToken)
+	current, err := s.store.GetRefreshSession(r.Context(), incomingHash)
+	if err != nil {
+		if errors.Is(err, store.ErrRefreshNotFound) {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		s.logger.Error("lookup refresh session")
+		writeError(w, http.StatusInternalServerError, "failed to refresh session")
+		return
+	}
+	if current.RevokedAt != nil || current.ReplacedByHash != "" {
+		if err := s.store.RevokeSessionFamily(r.Context(), current.FamilyID, now); err != nil {
+			s.logger.Error("revoke session family")
+		}
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !current.ExpiresAt.After(now) {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	allowed, err := s.appleSessionAllowed(r.Context(), current)
+	if err != nil {
+		s.logger.Error("revalidate apple session")
+		writeError(w, http.StatusInternalServerError, "failed to refresh session")
+		return
+	}
+	if !allowed {
+		if err := s.store.RevokeSessionFamily(r.Context(), current.FamilyID, now); err != nil {
+			s.logger.Error("revoke session family")
+		}
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	session, err := s.store.RotateRefreshSession(r.Context(), incomingHash, now, store.Session{
 		TokenHash: hash,
 		CreatedAt: now,
 		ExpiresAt: now.Add(auth.RefreshTokenTTL),
@@ -123,19 +159,6 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		}
 		s.logger.Error("rotate refresh session")
 		writeError(w, http.StatusInternalServerError, "failed to refresh session")
-		return
-	}
-	allowed, err := s.appleSessionAllowed(r.Context(), session)
-	if err != nil {
-		s.logger.Error("revalidate apple session")
-		writeError(w, http.StatusInternalServerError, "failed to refresh session")
-		return
-	}
-	if !allowed {
-		if err := s.store.RevokeSessionFamily(r.Context(), session.FamilyID, now); err != nil {
-			s.logger.Error("revoke session family")
-		}
-		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 

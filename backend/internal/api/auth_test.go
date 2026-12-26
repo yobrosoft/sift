@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -9,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -38,11 +40,13 @@ type appleAuthEnv struct {
 }
 
 type appleAuthOptions struct {
-	configured         bool
-	appleUsers         map[string]string
-	autoProvision      bool
-	autoClaimUserID    string
-	omitDefaultUserMap bool
+	configured           bool
+	appleUsers           map[string]string
+	autoProvision        bool
+	autoClaimUserID      string
+	omitDefaultUserMap   bool
+	disableAutoProvision bool
+	wrapStore            func(store.Store) store.Store
 }
 
 func newAppleAuthEnv(t *testing.T, configured bool) *appleAuthEnv {
@@ -80,8 +84,12 @@ func newAppleAuthEnvWith(t *testing.T, cfg appleAuthOptions) *appleAuthEnv {
 	}))
 	t.Cleanup(hook.Close)
 
+	var st store.Store = mem
+	if cfg.wrapStore != nil {
+		st = cfg.wrapStore(mem)
+	}
 	opts := Options{
-		Store: mem,
+		Store: st,
 		Auth: auth.Middleware{
 			APIKey: testAPIKey,
 			UserID: "joel",
@@ -104,6 +112,12 @@ func newAppleAuthEnvWith(t *testing.T, cfg appleAuthOptions) *appleAuthEnv {
 		}
 		opts.AppleUsers = appleUsers
 		opts.AppleAutoProvision = cfg.autoProvision
+		if len(appleUsers) == 0 && !cfg.disableAutoProvision {
+			opts.AppleAutoProvision = true
+		}
+		if cfg.disableAutoProvision {
+			opts.AppleAutoProvision = false
+		}
 		opts.AppleAutoClaimUserID = cfg.autoClaimUserID
 		opts.AppleVerifier = auth.NewAppleVerifier(auth.AppleVerifierOptions{
 			JWKSURL:    jwks.URL,
@@ -681,6 +695,69 @@ func TestAppleUserMapOverridesAutoProvision(t *testing.T) {
 	provisioned := signIn(t, env, "009999.zzzz")
 	if provisioned.UserID != "joel" {
 		t.Fatalf("auto-provisioned user_id = %q, want joel", provisioned.UserID)
+	}
+}
+
+func TestAppleExplicitAutoProvisionFalseRejectsWithoutUserMap(t *testing.T) {
+	env := newAppleAuthEnvWith(t, appleAuthOptions{
+		configured:           true,
+		omitDefaultUserMap:   true,
+		disableAutoProvision: true,
+	})
+	resp := env.post(t, "/v1/auth/apple", map[string]string{"identity_token": env.appleToken(t, "001111.aaaa")}, "")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("explicit auto-provision false status = %d, want 403", resp.StatusCode)
+	}
+}
+
+type flakyAppleLookupStore struct {
+	store.Store
+	mu   sync.Mutex
+	fail bool
+}
+
+func (s *flakyAppleLookupStore) LookupAppleUser(ctx context.Context, appleSub string) (string, bool, error) {
+	s.mu.Lock()
+	fail := s.fail
+	s.mu.Unlock()
+	if fail {
+		return "", false, errors.New("transient apple lookup failure")
+	}
+	return s.Store.LookupAppleUser(ctx, appleSub)
+}
+
+func (s *flakyAppleLookupStore) setFail(fail bool) {
+	s.mu.Lock()
+	s.fail = fail
+	s.mu.Unlock()
+}
+
+func TestRefreshLookupAppleUserErrorDoesNotRevokeFamily(t *testing.T) {
+	flaky := &flakyAppleLookupStore{}
+	env := newAppleAuthEnvWith(t, appleAuthOptions{
+		configured:         true,
+		omitDefaultUserMap: true,
+		autoClaimUserID:    "joel",
+		wrapStore: func(st store.Store) store.Store {
+			flaky.Store = st
+			return flaky
+		},
+	})
+	session := signIn(t, env, "001111.aaaa")
+
+	flaky.setFail(true)
+	failed := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": session.RefreshToken}, "")
+	if failed.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("transient lookup status = %d, want 500", failed.StatusCode)
+	}
+	if got := failed.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("transient lookup Cache-Control = %q, want no-store", got)
+	}
+
+	flaky.setFail(false)
+	retry := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": session.RefreshToken}, "")
+	if retry.StatusCode != http.StatusOK {
+		t.Fatalf("refresh after store recovery status = %d, want 200", retry.StatusCode)
 	}
 }
 

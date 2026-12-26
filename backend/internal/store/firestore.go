@@ -221,6 +221,24 @@ func (s *Firestore) CreateSession(ctx context.Context, session Session) error {
 	return nil
 }
 
+func (s *Firestore) GetRefreshSession(ctx context.Context, tokenHash string) (Session, error) {
+	snap, err := s.sessionDoc(tokenHash).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return Session{}, ErrRefreshNotFound
+		}
+		return Session{}, fmt.Errorf("get refresh session: %w", err)
+	}
+	if !snap.Exists() {
+		return Session{}, ErrRefreshNotFound
+	}
+	var current Session
+	if err := snap.DataTo(&current); err != nil {
+		return Session{}, fmt.Errorf("decode refresh session: %w", err)
+	}
+	return current, nil
+}
+
 func (s *Firestore) RotateRefreshSession(ctx context.Context, tokenHash string, now time.Time, next Session) (Session, error) {
 	var current Session
 	var replay bool

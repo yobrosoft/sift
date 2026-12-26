@@ -71,15 +71,24 @@ func Load() (Config, error) {
 	}
 	cfg.AppleUserMap = userMap
 
-	autoProvision, err := parseExplicitBool("SIFT_APPLE_AUTO_PROVISION", os.Getenv("SIFT_APPLE_AUTO_PROVISION"))
+	autoProvision, err := parseOptionalBool("SIFT_APPLE_AUTO_PROVISION", os.Getenv("SIFT_APPLE_AUTO_PROVISION"))
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.AppleAutoProvision = autoProvision
+	if autoProvision != nil {
+		cfg.AppleAutoProvision = *autoProvision
+	} else {
+		cfg.AppleAutoProvision = len(cfg.AppleUserMap) == 0
+	}
 	cfg.AppleAutoClaimUserID = strings.TrimSpace(os.Getenv("SIFT_APPLE_AUTO_CLAIM_USER_ID"))
 	if cfg.AppleAutoClaimUserID != "" {
 		if err := auth.ValidateUserID(cfg.AppleAutoClaimUserID); err != nil {
 			return Config{}, fmt.Errorf("SIFT_APPLE_AUTO_CLAIM_USER_ID is not a valid user id")
+		}
+		for _, userID := range cfg.AppleUserMap {
+			if userID == cfg.AppleAutoClaimUserID {
+				return Config{}, fmt.Errorf("SIFT_APPLE_AUTO_CLAIM_USER_ID conflicts with SIFT_APPLE_USER_MAP")
+			}
 		}
 	}
 	if cfg.UserID == "" {
@@ -162,16 +171,18 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func parseExplicitBool(name, raw string) (bool, error) {
+func parseOptionalBool(name, raw string) (*bool, error) {
 	switch strings.TrimSpace(raw) {
 	case "":
-		return false, nil
+		return nil, nil
 	case "true":
-		return true, nil
+		v := true
+		return &v, nil
 	case "false":
-		return false, nil
+		v := false
+		return &v, nil
 	default:
-		return false, fmt.Errorf("%s must be true or false", name)
+		return nil, fmt.Errorf("%s must be true or false", name)
 	}
 }
 
