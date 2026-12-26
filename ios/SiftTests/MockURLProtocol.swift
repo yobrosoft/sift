@@ -15,6 +15,7 @@ final class MockURLProtocol: URLProtocol {
     private static var handler: ((URLRequest) throws -> Stub)?
     private(set) static var lastRequest: URLRequest?
     private(set) static var lastBody: Data?
+    private(set) static var recordedRequests: [(request: URLRequest, body: Data?)] = []
     static var onRequestStarted: ((URLRequest) -> Void)?
 
     static func reset() {
@@ -22,8 +23,21 @@ final class MockURLProtocol: URLProtocol {
         handler = nil
         lastRequest = nil
         lastBody = nil
+        recordedRequests = []
         onRequestStarted = nil
         lock.unlock()
+    }
+
+    static func requestCount(path: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedRequests.filter { $0.request.url?.path == path }.count
+    }
+
+    static func requests(path: String) -> [(request: URLRequest, body: Data?)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedRequests.filter { $0.request.url?.path == path }
     }
 
     static func setHandler(_ handler: @escaping (URLRequest) throws -> Stub) {
@@ -46,6 +60,7 @@ final class MockURLProtocol: URLProtocol {
         Self.lock.lock()
         Self.lastRequest = request
         Self.lastBody = Self.readBody(from: request)
+        Self.recordedRequests.append((request, Self.lastBody))
         let handler = Self.handler
         let started = Self.onRequestStarted
         Self.lock.unlock()

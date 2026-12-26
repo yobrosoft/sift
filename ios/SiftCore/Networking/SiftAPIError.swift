@@ -4,6 +4,7 @@ public enum SiftAPIError: Error, Equatable, LocalizedError, Sendable {
     case notConfigured
     case invalidBaseURL
     case unauthorized
+    case sessionExpired
     case cooldown(CooldownSnapshot, message: String)
     case refreshUnconfigured(String)
     case http(status: Int, message: String)
@@ -13,11 +14,13 @@ public enum SiftAPIError: Error, Equatable, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .notConfigured:
-            return "Add the backend URL and API key in Settings."
+            return "Add the backend URL in Settings."
         case .invalidBaseURL:
             return "The backend URL is invalid."
         case .unauthorized:
-            return "The API key was rejected. Check Settings."
+            return "Sign in with Apple to continue."
+        case .sessionExpired:
+            return "Your session expired. Sign in with Apple to continue."
         case .cooldown(_, let message):
             return message
         case .refreshUnconfigured(let message):

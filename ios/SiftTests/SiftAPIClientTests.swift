@@ -11,11 +11,12 @@ final class SiftAPIClientTests: XCTestCase {
     override func setUp() {
         super.setUp()
         MockURLProtocol.reset()
-        let configuration = SiftAPIConfiguration(
-            baseURL: URL(string: "https://sift.test")!,
-            apiKey: "test-api-key"
+        let configuration = SiftAPIConfiguration(baseURL: URL(string: "https://sift.test")!)
+        client = SiftAPIClient(
+            configuration: configuration,
+            tokenProvider: StaticTokenProvider(token: "test-access-token"),
+            session: MockURLProtocol.makeSession()
         )
-        client = SiftAPIClient(configuration: configuration, session: MockURLProtocol.makeSession())
     }
 
     override func tearDown() {
@@ -27,7 +28,7 @@ final class SiftAPIClientTests: XCTestCase {
     func testFetchFeedSendsBearerTokenAndPaginationQuery() async throws {
         MockURLProtocol.setHandler { request in
             XCTAssertEqual(request.httpMethod, "GET")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-api-key")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-access-token")
             XCTAssertEqual(request.url?.path, "/v1/feed")
             let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             XCTAssertEqual(items.first(where: { $0.name == "limit" })?.value, "20")
@@ -67,7 +68,7 @@ final class SiftAPIClientTests: XCTestCase {
         MockURLProtocol.setHandler { request in
             XCTAssertEqual(request.httpMethod, "PUT")
             XCTAssertEqual(request.url?.path, "/v1/instructions")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-api-key")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-access-token")
             let body = MockURLProtocol.lastBody ?? Data()
             let object = try JSONSerialization.jsonObject(with: body) as? [String: Any]
             XCTAssertEqual(object?["instructions"] as? String, "Prefer primary sources.")
@@ -150,22 +151,75 @@ final class SiftAPIClientTests: XCTestCase {
         XCTAssertNil(response.cooldownSeconds)
     }
 
+    func testAppleSignInPostsIdentityTokenWithoutBearer() async throws {
+        MockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/v1/auth/apple")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            let body = MockURLProtocol.lastBody ?? Data()
+            let object = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+            XCTAssertEqual(object?["identity_token"] as? String, "apple-identity-token")
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"access_token":"access-1","token_type":"Bearer","expires_in":900,"refresh_token":"refresh-1","user_id":"joel"}"#.utf8)
+            )
+        }
+
+        let unauthenticated = SiftAPIClient(
+            configuration: SiftAPIConfiguration(baseURL: URL(string: "https://sift.test")!),
+            session: MockURLProtocol.makeSession()
+        )
+        let tokens = try await unauthenticated.signInWithApple(identityToken: "apple-identity-token")
+        XCTAssertEqual(tokens.accessToken, "access-1")
+        XCTAssertEqual(tokens.refreshToken, "refresh-1")
+        XCTAssertEqual(tokens.userId, "joel")
+        XCTAssertEqual(tokens.expiresIn, 900)
+    }
+
+    func testLogoutAcceptsNoContent() async throws {
+        MockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.url?.path, "/v1/auth/logout")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            let body = MockURLProtocol.lastBody ?? Data()
+            let object = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+            XCTAssertEqual(object?["refresh_token"] as? String, "refresh-1")
+            return .init(status: 204, headers: [:], body: Data())
+        }
+
+        let unauthenticated = SiftAPIClient(
+            configuration: SiftAPIConfiguration(baseURL: URL(string: "https://sift.test")!),
+            session: MockURLProtocol.makeSession()
+        )
+        try await unauthenticated.logout(refreshToken: "refresh-1")
+    }
+
     func testConfigurationRejectsMissingValues() {
-        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "", apiKey: "key"))
-        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "not a url", apiKey: "key"))
+        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: ""))
+        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "not a url"))
     }
 
     func testConfigurationAcceptsHTTPAndHTTPS() throws {
-        let https = try SiftAPIConfiguration.parse(baseURLString: "https://sift.example.com", apiKey: "key")
+        let https = try SiftAPIConfiguration.parse(baseURLString: "https://sift.example.com")
         XCTAssertEqual(https.baseURL.absoluteString, "https://sift.example.com")
-        let http = try SiftAPIConfiguration.parse(baseURLString: "HTTP://localhost:8080", apiKey: "key")
+        let http = try SiftAPIConfiguration.parse(baseURLString: "HTTP://localhost:8080")
         XCTAssertEqual(http.baseURL.host, "localhost")
     }
 
     func testConfigurationRejectsNonWebSchemes() {
-        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "javascript:alert(1)", apiKey: "key"))
-        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "file:///tmp/sift", apiKey: "key"))
-        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "ftp://files.example.com", apiKey: "key"))
-        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "sift://backend", apiKey: "key"))
+        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "javascript:alert(1)"))
+        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "file:///tmp/sift"))
+        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "ftp://files.example.com"))
+        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "sift://backend"))
+    }
+}
+
+private struct StaticTokenProvider: AccessTokenProviding {
+    var token: String
+
+    func currentAccessToken() async throws -> String { token }
+
+    func refreshIfNeeded(failedAccessToken: String?) async throws -> String {
+        throw SiftAPIError.unauthorized
     }
 }

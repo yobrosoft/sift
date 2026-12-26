@@ -6,7 +6,24 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
+        Group {
+            if model.isRestoringSession {
+                ProgressView("Restoring session…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !model.isSignedIn {
+                SignInView()
+            } else {
+                authenticatedFeed
+            }
+        }
+        .task {
+            await model.bootstrap()
+        }
+    }
+
+    private var authenticatedFeed: some View {
+        @Bindable var model = model
+        return NavigationStack {
             FeedView()
                 .navigationTitle("Sift")
                 .toolbar {
@@ -62,9 +79,6 @@ struct RootView: View {
         )) { page in
             SafariView(url: page.url)
                 .ignoresSafeArea()
-        }
-        .task {
-            await model.bootstrap()
         }
     }
 }

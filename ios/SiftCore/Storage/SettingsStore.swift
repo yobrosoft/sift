@@ -2,15 +2,13 @@ import Foundation
 
 public struct AppSettings: Equatable, Sendable {
     public var baseURLString: String
-    public var apiKey: String
 
-    public init(baseURLString: String = "", apiKey: String = "") {
+    public init(baseURLString: String = "") {
         self.baseURLString = baseURLString
-        self.apiKey = apiKey
     }
 
     public var isConfigured: Bool {
-        (try? SiftAPIConfiguration.parse(baseURLString: baseURLString, apiKey: apiKey)) != nil
+        (try? SiftAPIConfiguration.parse(baseURLString: baseURLString)) != nil
     }
 }
 
@@ -42,34 +40,24 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
 }
 
 public final class SettingsStore: @unchecked Sendable {
-    public static let apiKeyAccount = "sift.apiKey"
+    public static let legacyAPIKeyAccount = "sift.apiKey"
 
-    private let secrets: SecretStore
     private let persistence: SettingsPersisting
 
-    public init(secrets: SecretStore, persistence: SettingsPersisting) {
-        self.secrets = secrets
+    public init(persistence: SettingsPersisting) {
         self.persistence = persistence
     }
 
+    public init(secrets: SecretStore, persistence: SettingsPersisting) {
+        self.persistence = persistence
+        try? secrets.remove(account: Self.legacyAPIKeyAccount)
+    }
+
     public func load() throws -> AppSettings {
-        AppSettings(
-            baseURLString: persistence.baseURLString,
-            apiKey: try secrets.string(for: Self.apiKeyAccount) ?? ""
-        )
+        AppSettings(baseURLString: persistence.baseURLString)
     }
 
     public func save(_ settings: AppSettings) throws {
         persistence.baseURLString = settings.baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = settings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if key.isEmpty {
-            try secrets.remove(account: Self.apiKeyAccount)
-        } else {
-            try secrets.set(key, for: Self.apiKeyAccount)
-        }
-    }
-
-    public func clearAPIKey() throws {
-        try secrets.remove(account: Self.apiKeyAccount)
     }
 }
