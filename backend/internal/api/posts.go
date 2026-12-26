@@ -113,7 +113,7 @@ func normalizePost(in postInput, now time.Time) (model.Post, error) {
 
 	curatedAt := now
 	if in.CuratedAt != nil && !in.CuratedAt.IsZero() {
-		curatedAt = in.CuratedAt.UTC()
+		curatedAt = in.CuratedAt.UTC().Truncate(time.Second)
 	}
 
 	tags := in.Tags

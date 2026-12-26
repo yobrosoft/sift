@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/yobrosoft/sift/backend/internal/model"
 	"github.com/yobrosoft/sift/backend/internal/store"
 	"github.com/yobrosoft/sift/backend/internal/webhook"
 )
@@ -13,6 +14,37 @@ import (
 type putInstructionsRequest struct {
 	Instructions   string `json:"instructions"`
 	TriggerRefresh bool   `json:"trigger_refresh"`
+}
+
+type refreshOutcome struct {
+	Status            string `json:"status"`
+	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
+	Error             string `json:"error,omitempty"`
+	httpStatus        int
+}
+
+type putInstructionsResponse struct {
+	Instructions           string          `json:"instructions"`
+	UpdatedAt              *string         `json:"updated_at"`
+	LastRefreshRequestedAt *string         `json:"last_refresh_requested_at"`
+	Refresh                *refreshOutcome `json:"refresh,omitempty"`
+}
+
+func instructionsResponse(inst model.Instructions, refresh *refreshOutcome) putInstructionsResponse {
+	return putInstructionsResponse{
+		Instructions:           inst.Instructions,
+		UpdatedAt:              formatTimePtr(inst.UpdatedAt),
+		LastRefreshRequestedAt: formatTimePtr(inst.LastRefreshRequestedAt),
+		Refresh:                refresh,
+	}
+}
+
+func formatTimePtr(t *time.Time) *string {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339)
+	return &s
 }
 
 func (s *Server) handleGetInstructions(w http.ResponseWriter, r *http.Request) {
@@ -51,19 +83,19 @@ func (s *Server) handlePutInstructions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var refresh *refreshOutcome
 	if req.TriggerRefresh {
-		if !s.runRefresh(w, r, userID, "instructions") {
-			return
+		outcome := s.attemptRefresh(r, userID, "instructions")
+		if outcome.Status == "cooldown" {
+			w.Header().Set("Retry-After", strconv.Itoa(outcome.RetryAfterSeconds))
 		}
-		inst, err = s.store.GetInstructions(r.Context(), userID)
-		if err != nil {
-			s.logger.Error("reload instructions", "error", err, "user_id", userID)
-			writeError(w, http.StatusInternalServerError, "failed to read instructions")
-			return
+		refresh = &outcome
+		if latest, err := s.store.GetInstructions(r.Context(), userID); err == nil {
+			inst = latest
 		}
 	}
 
-	writeJSON(w, http.StatusOK, inst)
+	writeJSON(w, http.StatusOK, instructionsResponse(inst, refresh))
 }
 
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +108,17 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	}
 
-	if !s.runRefresh(w, r, userID, "manual") {
+	outcome := s.attemptRefresh(r, userID, "manual")
+	if outcome.Status != "requested" {
+		if outcome.Status == "cooldown" {
+			w.Header().Set("Retry-After", strconv.Itoa(outcome.RetryAfterSeconds))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":               "refresh cooldown active",
+				"retry_after_seconds": outcome.RetryAfterSeconds,
+			})
+			return
+		}
+		writeError(w, outcome.httpStatus, outcome.Error)
 		return
 	}
 
@@ -93,10 +135,13 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) runRefresh(w http.ResponseWriter, r *http.Request, userID, trigger string) bool {
+func (s *Server) attemptRefresh(r *http.Request, userID, trigger string) refreshOutcome {
 	if !s.webhook.Configured() {
-		writeError(w, http.StatusServiceUnavailable, "refresh webhook is not configured; set SIFT_REFRESH_WEBHOOK_URL and SIFT_REFRESH_WEBHOOK_SECRET")
-		return false
+		return refreshOutcome{
+			Status:     "unconfigured",
+			Error:      "refresh webhook is not configured; set SIFT_REFRESH_WEBHOOK_URL and SIFT_REFRESH_WEBHOOK_SECRET",
+			httpStatus: http.StatusServiceUnavailable,
+		}
 	}
 
 	now := s.clock.Now().UTC().Truncate(time.Second)
@@ -107,16 +152,19 @@ func (s *Server) runRefresh(w http.ResponseWriter, r *http.Request, userID, trig
 			if cooldown.RetryAfter > 0 && retry < 1 {
 				retry = 1
 			}
-			w.Header().Set("Retry-After", strconv.Itoa(retry))
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{
-				"error":               "refresh cooldown active",
-				"retry_after_seconds": retry,
-			})
-			return false
+			return refreshOutcome{
+				Status:            "cooldown",
+				RetryAfterSeconds: retry,
+				Error:             "refresh cooldown active",
+				httpStatus:        http.StatusTooManyRequests,
+			}
 		}
 		s.logger.Error("begin refresh", "error", err, "user_id", userID)
-		writeError(w, http.StatusInternalServerError, "failed to record refresh request")
-		return false
+		return refreshOutcome{
+			Status:     "failed",
+			Error:      "failed to record refresh request",
+			httpStatus: http.StatusInternalServerError,
+		}
 	}
 
 	payload := webhook.Payload{
@@ -126,10 +174,16 @@ func (s *Server) runRefresh(w http.ResponseWriter, r *http.Request, userID, trig
 	}
 	if err := s.webhook.NotifyRefresh(r.Context(), payload); err != nil {
 		s.logger.Error("refresh webhook", "error", err, "user_id", userID)
-		writeError(w, http.StatusBadGateway, "failed to notify curator webhook")
-		return false
+		if abortErr := s.store.AbortRefresh(r.Context(), userID, now); abortErr != nil {
+			s.logger.Error("abort refresh", "error", abortErr, "user_id", userID)
+		}
+		return refreshOutcome{
+			Status:     "failed",
+			Error:      "failed to notify curator webhook",
+			httpStatus: http.StatusBadGateway,
+		}
 	}
-	return true
+	return refreshOutcome{Status: "requested", httpStatus: http.StatusAccepted}
 }
 
 func formatOptionalTime(t *time.Time) any {

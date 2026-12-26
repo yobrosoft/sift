@@ -34,11 +34,17 @@ func (m Middleware) Wrap(next http.Handler) http.Handler {
 }
 
 func authorized(header, apiKey string) bool {
+	if apiKey == "" {
+		return false
+	}
 	const prefix = "Bearer "
 	if len(header) < len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
 		return false
 	}
 	got := strings.TrimSpace(header[len(prefix):])
+	if got == "" {
+		return false
+	}
 	return secureEqual(got, apiKey)
 }
 

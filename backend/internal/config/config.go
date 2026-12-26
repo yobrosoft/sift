@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -47,6 +48,9 @@ func Load() (Config, error) {
 	if cfg.UserID == "" {
 		return Config{}, fmt.Errorf("SIFT_USER_ID is required")
 	}
+	if strings.Contains(cfg.UserID, "/") {
+		return Config{}, fmt.Errorf("SIFT_USER_ID must not contain '/'")
+	}
 
 	store := strings.ToLower(strings.TrimSpace(os.Getenv("SIFT_STORE")))
 	if store == "" {
@@ -62,6 +66,15 @@ func Load() (Config, error) {
 	cfg.Store = store
 	if cfg.Store == StoreFirestore && cfg.GCPProject == "" {
 		return Config{}, fmt.Errorf("SIFT_GCP_PROJECT or GOOGLE_CLOUD_PROJECT is required when SIFT_STORE=firestore")
+	}
+	if cfg.Store == StoreMemory && strings.TrimSpace(os.Getenv("K_SERVICE")) != "" {
+		return Config{}, fmt.Errorf("SIFT_STORE=memory is not allowed on Cloud Run; set SIFT_STORE=firestore and a GCP project")
+	}
+
+	if cfg.WebhookURL != "" {
+		if err := validateWebhookURL(cfg.WebhookURL); err != nil {
+			return Config{}, err
+		}
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("SIFT_REFRESH_COOLDOWN")); raw != "" {
@@ -110,4 +123,15 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func validateWebhookURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("SIFT_REFRESH_WEBHOOK_URL: %w", err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("SIFT_REFRESH_WEBHOOK_URL must be an absolute http or https URL")
+	}
+	return nil
 }

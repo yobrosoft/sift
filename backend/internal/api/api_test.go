@@ -357,6 +357,76 @@ func TestInstructionsGetPutAndOptionalRefresh(t *testing.T) {
 	if !webhook.Verify(env.secret, env.hook.sigs[0], env.hook.bodies[0]) {
 		t.Fatal("instructions refresh webhook signature did not verify")
 	}
+	var triggeredBody struct {
+		Instructions string `json:"instructions"`
+		Refresh      *struct {
+			Status string `json:"status"`
+		} `json:"refresh"`
+	}
+	decodeBody(t, triggered, &triggeredBody)
+	if triggeredBody.Refresh == nil || triggeredBody.Refresh.Status != "requested" {
+		t.Fatalf("refresh = %+v, want requested", triggeredBody.Refresh)
+	}
+}
+
+func TestPutInstructionsTriggerRefreshDuringCooldownKeepsSave(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	first := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if first.StatusCode != http.StatusAccepted {
+		t.Fatalf("first refresh status = %d", first.StatusCode)
+	}
+
+	resp := env.do(t, http.MethodPut, "/v1/instructions", map[string]any{
+		"instructions":    "Saved even if refresh is cooling down.",
+		"trigger_refresh": true,
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body struct {
+		Instructions string `json:"instructions"`
+		Refresh      *struct {
+			Status            string `json:"status"`
+			RetryAfterSeconds int    `json:"retry_after_seconds"`
+		} `json:"refresh"`
+	}
+	decodeBody(t, resp, &body)
+	if body.Instructions != "Saved even if refresh is cooling down." {
+		t.Fatalf("instructions = %q", body.Instructions)
+	}
+	if body.Refresh == nil || body.Refresh.Status != "cooldown" || body.Refresh.RetryAfterSeconds <= 0 {
+		t.Fatalf("refresh = %+v, want cooldown", body.Refresh)
+	}
+}
+
+func TestFeedRejectsInvalidLimitAndCursor(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	badLimit := env.do(t, http.MethodGet, "/v1/feed?limit=0", nil, true)
+	if badLimit.StatusCode != http.StatusBadRequest {
+		t.Fatalf("limit status = %d, want 400", badLimit.StatusCode)
+	}
+	badCursor := env.do(t, http.MethodGet, "/v1/feed?cursor=not-a-cursor", nil, true)
+	if badCursor.StatusCode != http.StatusBadRequest {
+		t.Fatalf("cursor status = %d, want 400", badCursor.StatusCode)
+	}
+}
+
+func TestRefreshWebhookFailureRollsBackCooldown(t *testing.T) {
+	env := newTestEnv(t, true)
+	env.hook.status = http.StatusInternalServerError
+
+	failed := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if failed.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", failed.StatusCode)
+	}
+
+	env.hook.status = http.StatusAccepted
+	retry := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if retry.StatusCode != http.StatusAccepted {
+		t.Fatalf("retry status = %d, want 202 after webhook failure rollback", retry.StatusCode)
+	}
 }
 
 func TestRefreshCooldownAndHMACSignature(t *testing.T) {

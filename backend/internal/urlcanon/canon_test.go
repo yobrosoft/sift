@@ -27,6 +27,21 @@ func TestCanonicalize(t *testing.T) {
 			want: "https://x.com/joel/status/1",
 		},
 		{
+			name: "strips x.com share params",
+			in:   "https://x.com/joel/status/99?s=20&t=sharetoken",
+			want: "https://x.com/joel/status/99",
+		},
+		{
+			name: "preserves percent-encoded slash in path",
+			in:   "https://example.com/a%2Fb",
+			want: "https://example.com/a%2Fb",
+		},
+		{
+			name: "preserves percent-encoded space in path",
+			in:   "https://example.com/a%20b/",
+			want: "https://example.com/a%20b",
+		},
+		{
 			name: "expands youtu.be links",
 			in:   "https://youtu.be/abc123?si=sharetoken",
 			want: "https://youtube.com/watch?v=abc123",
@@ -75,7 +90,7 @@ func TestIDStableForEquivalentURLs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := Canonicalize("https://x.com/joel/status/99/")
+	b, err := Canonicalize("https://x.com/joel/status/99?s=20&t=sharetoken")
 	if err != nil {
 		t.Fatal(err)
 	}

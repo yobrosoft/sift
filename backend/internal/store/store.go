@@ -36,5 +36,6 @@ type Store interface {
 	GetInstructions(ctx context.Context, userID string) (model.Instructions, error)
 	PutInstructions(ctx context.Context, userID string, instructions string, updatedAt time.Time) (model.Instructions, error)
 	BeginRefresh(ctx context.Context, userID string, now time.Time, cooldown time.Duration) error
+	AbortRefresh(ctx context.Context, userID string, claimedAt time.Time) error
 	Close() error
 }

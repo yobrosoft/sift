@@ -43,7 +43,7 @@ curl -s -H "Authorization: Bearer $SIFT_API_KEY" localhost:8080/v1/feed
 | `PORT` | `8080` | Listen port |
 | `SIFT_API_KEY` | required | Bearer token for `/v1/*` |
 | `SIFT_USER_ID` | `joel` | Firestore user scope injected after auth |
-| `SIFT_STORE` | `memory` if no GCP project, else `firestore` | `memory` or `firestore` |
+| `SIFT_STORE` | `memory` if no GCP project, else `firestore` | `memory` or `firestore`. Cloud Run (`K_SERVICE` set) rejects `memory`. |
 | `SIFT_GCP_PROJECT` / `GOOGLE_CLOUD_PROJECT` | | Firestore project |
 | `SIFT_FIRESTORE_DATABASE` | `(default)` | Firestore database id |
 | `SIFT_REFRESH_WEBHOOK_URL` | | Curator webhook URL |
@@ -103,7 +103,9 @@ Batch upsert approved posts:
 }
 ```
 
-Required fields: `platform`, `url`, `author_name`, `author_handle`, `summary`, `published_at`. Allowed platforms: `x`, `youtube`, `rss`, `instagram`, `tiktok`, `web`. `curated_at` defaults to now (UTC). URLs are canonicalized and stored at `users/{user_id}/posts/{sha256(canonical_url)}`. Duplicate canonical URLs in one batch keep the last write.
+Required fields: `platform`, `url`, `author_name`, `author_handle`, `summary`, `published_at`. Allowed platforms: `x`, `youtube`, `rss`, `instagram`, `tiktok`, `web`. `curated_at` defaults to now (UTC) and is truncated to whole seconds. URLs are canonicalized and stored at `users/{user_id}/posts/{sha256(canonical_url)}`. Duplicate canonical URLs in one batch keep the last write.
+
+Canonicalization lowercases the scheme and host, strips default ports, fragments, and common tracking query parameters, rewrites Twitter/X and YouTube share URLs, and preserves percent-encoded path bytes such as `%2F`. `http` vs `https` and a leading `www.` on generic hosts remain distinct.
 
 ### `GET /v1/instructions`
 
@@ -126,7 +128,7 @@ Returns the current instructions document. If none exists yet:
 }
 ```
 
-Sets `updated_at` to now. When `trigger_refresh` is true, the same cooldown-checked refresh flow as `POST /v1/refresh` runs after the save.
+Sets `updated_at` to now. When `trigger_refresh` is true, the same cooldown-checked refresh flow as `POST /v1/refresh` runs after the save. The PUT still returns `200` with the saved instructions; a `refresh` object reports `requested`, `cooldown`, `unconfigured`, or `failed`. A successful PUT therefore stays `200` even when `POST /v1/refresh` would have returned `202`.
 
 ### `POST /v1/refresh`
 
@@ -135,6 +137,7 @@ Enforces the per-user cooldown using `last_refresh_requested_at`.
 - Inside the cooldown: `429 Too Many Requests` with `Retry-After` and `retry_after_seconds`
 - Webhook URL or secret missing: `503` with a clear error
 - Otherwise: records `last_refresh_requested_at`, POSTs a JSON payload to `SIFT_REFRESH_WEBHOOK_URL`, and returns `202`
+- If the webhook fails, the recorded timestamp is rolled back so the client can retry without waiting out the cooldown
 
 The webhook body is signed with HMAC-SHA256 using `SIFT_REFRESH_WEBHOOK_SECRET`. The signature is sent as:
 

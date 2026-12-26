@@ -71,21 +71,40 @@ func Canonicalize(raw string) (string, error) {
 		port = ""
 	}
 
-	host, path, query := rewritePlatform(host, u.EscapedPath(), u.Query())
+	originalPath := u.Path
+	originalRawPath := u.EscapedPath()
+	host, path, query := rewritePlatform(host, originalPath, u.Query())
 	u.Host = host
 	if port != "" {
 		u.Host = net.JoinHostPort(host, port)
 	}
 
 	path = cleanPath(path)
-	u.Path = path
-	u.RawPath = ""
+	setCanonicalPath(u, path, originalPath, originalRawPath)
 	u.Fragment = ""
 	u.RawFragment = ""
 	u.User = nil
 	u.RawQuery = encodeQuery(stripTracking(query))
 
 	return u.String(), nil
+}
+
+func setCanonicalPath(u *url.URL, path, originalPath, originalRawPath string) {
+	u.Path = path
+	u.RawPath = ""
+	if path != cleanPath(originalPath) || originalRawPath == "" {
+		return
+	}
+	raw := originalRawPath
+	if path != "/" {
+		raw = strings.TrimRight(raw, "/")
+		if raw == "" {
+			raw = "/"
+		}
+	}
+	if raw != u.EscapedPath() {
+		u.RawPath = raw
+	}
 }
 
 // ID returns the hex SHA-256 of a canonical URL.
@@ -96,7 +115,7 @@ func ID(canonicalURL string) string {
 
 func rewritePlatform(host, path string, query url.Values) (string, string, url.Values) {
 	switch host {
-	case "twitter.com", "www.twitter.com", "mobile.twitter.com", "www.x.com", "mobile.x.com":
+	case "x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "www.x.com", "mobile.x.com":
 		host = "x.com"
 		if query != nil {
 			query.Del("s")

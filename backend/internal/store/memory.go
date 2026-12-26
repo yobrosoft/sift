@@ -130,6 +130,17 @@ func (m *Memory) BeginRefresh(_ context.Context, userID string, now time.Time, c
 	return nil
 }
 
+func (m *Memory) AbortRefresh(_ context.Context, userID string, claimedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u := m.userLocked(userID)
+	if u.instructions.LastRefreshRequestedAt != nil && u.instructions.LastRefreshRequestedAt.Equal(claimedAt) {
+		u.instructions.LastRefreshRequestedAt = nil
+	}
+	return nil
+}
+
 func (m *Memory) Close() error { return nil }
 
 func clonePost(p model.Post) model.Post {

@@ -175,6 +175,31 @@ func (s *Firestore) BeginRefresh(ctx context.Context, userID string, now time.Ti
 	})
 }
 
+func (s *Firestore) AbortRefresh(ctx context.Context, userID string, claimedAt time.Time) error {
+	return s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		doc := s.instructionsDoc(userID)
+		snap, err := tx.Get(doc)
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return nil
+			}
+			return err
+		}
+		if !snap.Exists() {
+			return nil
+		}
+		var current model.Instructions
+		if err := snap.DataTo(&current); err != nil {
+			return err
+		}
+		if current.LastRefreshRequestedAt == nil || !current.LastRefreshRequestedAt.Equal(claimedAt) {
+			return nil
+		}
+		current.LastRefreshRequestedAt = nil
+		return tx.Set(doc, current)
+	})
+}
+
 func (s *Firestore) Close() error {
 	if s.client == nil {
 		return nil
