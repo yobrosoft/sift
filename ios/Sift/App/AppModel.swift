@@ -74,6 +74,8 @@ final class AppModel {
     private let secrets: SecretStore
     private let session: URLSession
     private let authSession: AuthSessionManager
+    private let feedSourceFetcher: any FeedSourceFetching
+    private let decisionEngine: any PostDecisionEngine
     private let refreshPollInterval: TimeInterval
     private let refreshSafetyTimeout: TimeInterval
     private let refreshClock: any RefreshClock
@@ -94,7 +96,9 @@ final class AppModel {
         session: URLSession = .shared,
         refreshPollInterval: TimeInterval = 5,
         refreshSafetyTimeout: TimeInterval = 90,
-        refreshClock: any RefreshClock = SystemRefreshClock()
+        refreshClock: any RefreshClock = SystemRefreshClock(),
+        feedSourceFetcher: any FeedSourceFetching = FeedSourceFetcher(),
+        decisionEngine: any PostDecisionEngine = AppleIntelligenceDecisionEngine()
     ) {
         self.secrets = secrets
         self.settingsStore = settingsStore ?? SettingsStore(
@@ -102,6 +106,8 @@ final class AppModel {
             persistence: UserDefaultsSettingsPersistence()
         )
         self.session = session
+        self.feedSourceFetcher = feedSourceFetcher
+        self.decisionEngine = decisionEngine
         self.refreshPollInterval = refreshPollInterval
         self.refreshSafetyTimeout = refreshSafetyTimeout
         self.refreshClock = refreshClock
@@ -478,6 +484,11 @@ final class AppModel {
             return
         }
 
+        if decisionModelMode == .appleIntelligence {
+            await performOnDeviceRefresh()
+            return
+        }
+
         let session = settingsGeneration
         refreshStatus = nil
         bannerError = nil
@@ -624,12 +635,145 @@ final class AppModel {
         beginRefreshLock()
     }
 
-    private func beginRefreshLock() {
+    private func beginRefreshLock(status: String = "Refreshing…") {
         refreshLockGeneration += 1
         refreshSnapshot = RefreshFeedSnapshot(posts: posts)
         isRefreshing = true
-        refreshStatus = "Refreshing…"
+        refreshStatus = status
         bannerError = nil
+    }
+
+    private func performOnDeviceRefresh() async {
+        guard !isRefreshLocked else { return }
+        beginRefreshLock(status: "Refreshing via Apple Intelligence…")
+        let lockToken = refreshLockGeneration
+        let session = settingsGeneration
+
+        let enabledSources = feedSources.filter(\.isEnabled)
+        let fetchableSources = enabledSources.filter { $0.kind == .hackernews || $0.kind == .youtube }
+        if fetchableSources.isEmpty {
+            guard isCurrentRefreshLock(lockToken, session: session) else { return }
+            if enabledSources.contains(where: { $0.kind == .x }) {
+                refreshStatus = "On-device X fetching isn't supported yet. Add a Hacker News or YouTube source in Settings → Sources."
+            } else {
+                refreshStatus = "Add or enable a Hacker News or YouTube source in Settings → Sources."
+            }
+            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            return
+        }
+
+        let fetchResult: FeedSourceFetchResult
+        do {
+            fetchResult = try await feedSourceFetcher.fetchCandidates(
+                from: fetchableSources,
+                limit: SourceFetchLimits.defaultLimit
+            )
+        } catch is CancellationError {
+            guard isCurrentRefreshLock(lockToken, session: session) else { return }
+            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            return
+        } catch {
+            guard isCurrentRefreshLock(lockToken, session: session) else { return }
+            bannerError = error.localizedDescription
+            refreshStatus = nil
+            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            return
+        }
+
+        guard isCurrentRefreshLock(lockToken, session: session) else { return }
+
+        if fetchResult.candidates.isEmpty {
+            if !fetchResult.errors.isEmpty {
+                bannerError = Self.onDeviceFetchFailureMessage(fetchResult.errors)
+                refreshStatus = nil
+            } else {
+                refreshStatus = "No new matching posts found."
+            }
+            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            return
+        }
+
+        let instructionText = currentCurationInstructions()
+        let decisions: [CandidateDecision]
+        do {
+            decisions = try await decisionEngine.decide(
+                candidates: fetchResult.candidates,
+                instructions: instructionText
+            )
+        } catch is CancellationError {
+            guard isCurrentRefreshLock(lockToken, session: session) else { return }
+            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            return
+        } catch {
+            guard isCurrentRefreshLock(lockToken, session: session) else { return }
+            bannerError = error.localizedDescription
+            refreshStatus = nil
+            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            return
+        }
+
+        guard isCurrentRefreshLock(lockToken, session: session) else { return }
+
+        let curatedAt = Date()
+        var existingKeys = Set(posts.map { LocalPostID.canonicalKey(for: $0.url) })
+        var newPosts: [Post] = []
+        for decision in decisions where decision.keep {
+            let post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
+            let key = LocalPostID.canonicalKey(for: post.url)
+            if existingKeys.contains(key) {
+                continue
+            }
+            existingKeys.insert(key)
+            newPosts.append(post)
+        }
+        newPosts.sort { lhs, rhs in
+            if lhs.publishedAt != rhs.publishedAt {
+                return lhs.publishedAt > rhs.publishedAt
+            }
+            return lhs.id < rhs.id
+        }
+
+        if !newPosts.isEmpty {
+            posts = newPosts + posts
+            feedState = .loaded
+            awaitingFirstCuration = false
+        }
+        feedGeneration += 1
+        isLoadingMore = false
+
+        if newPosts.isEmpty {
+            refreshStatus = "No new matching posts found."
+        } else if newPosts.count == 1 {
+            refreshStatus = "Updated with 1 new post via Apple Intelligence"
+        } else {
+            refreshStatus = "Updated with \(newPosts.count) new posts via Apple Intelligence"
+        }
+        releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+    }
+
+    private func currentCurationInstructions() -> String {
+        let draft = instructionsDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !draft.isEmpty {
+            return instructionsDraft
+        }
+        return instructions?.instructions ?? ""
+    }
+
+    private func releaseOnDeviceRefreshLock(lockToken: Int, session: Int) {
+        guard isCurrentRefreshLock(lockToken, session: session) else { return }
+        refreshLockGeneration += 1
+        refreshPollGeneration += 1
+        refreshPollTaskBox.cancel()
+        refreshSnapshot = nil
+        refreshRequestInFlight = false
+        isRefreshing = false
+    }
+
+    private static func onDeviceFetchFailureMessage(_ errors: [SourceFetchFailure]) -> String {
+        if errors.count == 1, let first = errors.first {
+            return "Could not fetch \(first.kind.displayName) posts. \(first.error.localizedDescription)"
+        }
+        return "Could not fetch posts from your enabled sources. Check Settings → Sources and try again."
     }
 
     private func startRefreshPolling(session: Int, lockToken: Int) {
