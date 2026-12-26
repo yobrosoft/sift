@@ -39,8 +39,60 @@ func TestLoadRequiresAPIKey(t *testing.T) {
 	t.Setenv("SIFT_API_KEY", "")
 	t.Setenv("SIFT_CURATOR_API_KEY", "")
 	t.Setenv("SIFT_PROBE_API_KEY", "")
+	t.Setenv("SIFT_JWT_SIGNING_KEY", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected error when no API keys are configured")
+	}
+}
+
+func TestLoadAllowsJWTOnlyStartup(t *testing.T) {
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("SIFT_API_KEY", "")
+	t.Setenv("SIFT_CURATOR_API_KEY", "")
+	t.Setenv("SIFT_PROBE_API_KEY", "")
+	t.Setenv("SIFT_JWT_SIGNING_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("SIFT_APPLE_USER_MAP", "001234.abcd=joel")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.JWTSigningKey == "" || cfg.APIKey != "" {
+		t.Fatal("expected JWT-only config to load")
+	}
+	if cfg.AppleUserMap["001234.abcd"] != "joel" {
+		t.Fatalf("apple user map = %#v", cfg.AppleUserMap)
+	}
+}
+
+func TestLoadRejectsShortJWTSigningKey(t *testing.T) {
+	t.Setenv("SIFT_API_KEY", "test-key")
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	secret := "too-short-jwt-key"
+	t.Setenv("SIFT_JWT_SIGNING_KEY", secret)
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected short signing key rejection")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatal("signing key error leaked the key")
+	}
+}
+
+func TestLoadRejectsMalformedAppleUserMap(t *testing.T) {
+	t.Setenv("SIFT_API_KEY", "test-key")
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("SIFT_JWT_SIGNING_KEY", "")
+	secret := "001234.secret-sub=joel,broken"
+	t.Setenv("SIFT_APPLE_USER_MAP", secret)
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected malformed apple user map rejection")
+	}
+	if strings.Contains(err.Error(), "001234.secret-sub") {
+		t.Fatal("user map error leaked a mapping value")
 	}
 }
 

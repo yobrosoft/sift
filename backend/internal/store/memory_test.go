@@ -103,6 +103,105 @@ func TestMemoryUserIsolation(t *testing.T) {
 	}
 }
 
+func TestMemoryRefreshRotationAndReplay(t *testing.T) {
+	t.Parallel()
+
+	mem := NewMemory()
+	now := time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC)
+	first := Session{
+		TokenHash: "hash-1",
+		UserID:    "joel",
+		AppleSub:  "001234.abcd",
+		FamilyID:  "family-1",
+		CreatedAt: now,
+		ExpiresAt: now.Add(24 * time.Hour),
+	}
+	if err := mem.CreateSession(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+
+	rotated, err := mem.RotateRefreshSession(t.Context(), "hash-1", now.Add(time.Minute), Session{
+		TokenHash: "hash-2",
+		CreatedAt: now.Add(time.Minute),
+		ExpiresAt: now.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.UserID != "joel" || rotated.AppleSub != "001234.abcd" {
+		t.Fatalf("rotated session = %+v", rotated)
+	}
+	successor, ok := mem.sessions["hash-2"]
+	if !ok || successor.AppleSub != "001234.abcd" || successor.UserID != "joel" {
+		t.Fatalf("successor = %+v, ok=%v", successor, ok)
+	}
+
+	_, err = mem.RotateRefreshSession(t.Context(), "hash-1", now.Add(2*time.Minute), Session{
+		TokenHash: "hash-3",
+		CreatedAt: now.Add(2 * time.Minute),
+		ExpiresAt: now.Add(24 * time.Hour),
+	})
+	if err != ErrRefreshReplay {
+		t.Fatalf("replay err = %v, want %v", err, ErrRefreshReplay)
+	}
+	_, err = mem.RotateRefreshSession(t.Context(), "hash-2", now.Add(3*time.Minute), Session{
+		TokenHash: "hash-4",
+		CreatedAt: now.Add(3 * time.Minute),
+		ExpiresAt: now.Add(24 * time.Hour),
+	})
+	if err != ErrRefreshReplay {
+		t.Fatalf("successor after replay err = %v, want %v", err, ErrRefreshReplay)
+	}
+}
+
+func TestMemoryRefreshLogoutAndExpiry(t *testing.T) {
+	t.Parallel()
+
+	mem := NewMemory()
+	now := time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC)
+	if err := mem.CreateSession(t.Context(), Session{
+		TokenHash: "hash-live",
+		UserID:    "joel",
+		FamilyID:  "family-live",
+		CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.RevokeRefreshSession(t.Context(), "hash-live", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.RevokeRefreshSession(t.Context(), "missing", now); err != nil {
+		t.Fatal(err)
+	}
+	_, err := mem.RotateRefreshSession(t.Context(), "hash-live", now.Add(2*time.Minute), Session{
+		TokenHash: "hash-next",
+		CreatedAt: now.Add(2 * time.Minute),
+		ExpiresAt: now.Add(time.Hour),
+	})
+	if err != ErrRefreshReplay {
+		t.Fatalf("revoked err = %v, want replay", err)
+	}
+
+	if err := mem.CreateSession(t.Context(), Session{
+		TokenHash: "hash-expired",
+		UserID:    "joel",
+		FamilyID:  "family-expired",
+		CreatedAt: now,
+		ExpiresAt: now.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = mem.RotateRefreshSession(t.Context(), "hash-expired", now.Add(2*time.Minute), Session{
+		TokenHash: "hash-expired-next",
+		CreatedAt: now.Add(2 * time.Minute),
+		ExpiresAt: now.Add(time.Hour),
+	})
+	if err != ErrRefreshExpired {
+		t.Fatalf("expired err = %v, want %v", err, ErrRefreshExpired)
+	}
+}
+
 func TestMemoryListPostsStableTieBreak(t *testing.T) {
 	t.Parallel()
 

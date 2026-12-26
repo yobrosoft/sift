@@ -46,6 +46,13 @@ func run(logger *slog.Logger) error {
 		}
 	}()
 
+	var appleVerifier *auth.AppleVerifier
+	if len(cfg.AppleUserMap) > 0 {
+		appleVerifier = auth.NewAppleVerifier(auth.AppleVerifierOptions{
+			Audience: cfg.AppleAudience,
+		})
+	}
+
 	srv := api.NewServer(api.Options{
 		Store: st,
 		Auth: auth.Middleware{
@@ -53,7 +60,11 @@ func run(logger *slog.Logger) error {
 			CuratorAPIKey: cfg.CuratorAPIKey,
 			ProbeAPIKey:   cfg.ProbeAPIKey,
 			UserID:        cfg.UserID,
+			JWTSigningKey: cfg.JWTSigningKey,
 		},
+		AppleVerifier: appleVerifier,
+		AppleUsers:    cfg.AppleUserMap,
+		JWTSigningKey: cfg.JWTSigningKey,
 		Webhook: webhook.Client{
 			URL:    cfg.WebhookURL,
 			Secret: cfg.WebhookSecret,

@@ -39,6 +39,9 @@ type Options struct {
 	FeedMaxLimit     int
 	ReadyTimeout     time.Duration
 	ReadyCacheTTL    time.Duration
+	AppleVerifier    *auth.AppleVerifier
+	AppleUsers       map[string]string
+	JWTSigningKey    string
 }
 
 // Server is the Sift REST API.
@@ -56,6 +59,9 @@ type Server struct {
 	readyMu          sync.Mutex
 	readyOKUntil     time.Time
 	handler          http.Handler
+	appleVerifier    *auth.AppleVerifier
+	appleUsers       map[string]string
+	jwtSigningKey    string
 }
 
 func NewServer(opts Options) *Server {
@@ -81,6 +87,13 @@ func NewServer(opts Options) *Server {
 		opts.ReadyCacheTTL = 5 * time.Second
 	}
 
+	if opts.Auth.Now == nil {
+		opts.Auth.Now = opts.Clock.Now
+	}
+	if opts.JWTSigningKey != "" && opts.Auth.JWTSigningKey == "" {
+		opts.Auth.JWTSigningKey = opts.JWTSigningKey
+	}
+
 	s := &Server{
 		store:            opts.Store,
 		auth:             opts.Auth,
@@ -92,11 +105,17 @@ func NewServer(opts Options) *Server {
 		feedMaxLimit:     opts.FeedMaxLimit,
 		readyTimeout:     opts.ReadyTimeout,
 		readyCacheTTL:    opts.ReadyCacheTTL,
+		appleVerifier:    opts.AppleVerifier,
+		appleUsers:       opts.AppleUsers,
+		jwtSigningKey:    opts.JWTSigningKey,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /ready", s.handleReady)
+	mux.HandleFunc("POST /v1/auth/apple", s.handleAppleAuth)
+	mux.HandleFunc("POST /v1/auth/refresh", s.handleAuthRefresh)
+	mux.HandleFunc("POST /v1/auth/logout", s.handleAuthLogout)
 
 	v1 := http.NewServeMux()
 	v1.Handle("GET /v1/feed", auth.RequireRoles(auth.RoleUser, auth.RoleProbe)(http.HandlerFunc(s.handleFeed)))

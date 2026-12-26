@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Role is the caller identity attached to an authenticated request.
@@ -27,22 +28,23 @@ const (
 )
 
 // Middleware authenticates requests and injects user_id and role into the context.
-// Handlers stay auth-agnostic so a later JWT verifier can replace this type.
 type Middleware struct {
 	APIKey        string
 	CuratorAPIKey string
 	ProbeAPIKey   string
 	UserID        string
+	JWTSigningKey string
+	Now           func() time.Time
 }
 
 func (m Middleware) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		role, ok := m.authenticate(r.Header.Get("Authorization"))
+		role, userID, ok := m.authenticate(r.Header.Get("Authorization"))
 		if !ok {
 			WriteUnauthorized(w)
 			return
 		}
-		ctx := WithUserID(r.Context(), m.UserID)
+		ctx := WithUserID(r.Context(), userID)
 		ctx = WithRole(ctx, role)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -102,7 +104,7 @@ func RestrictRoles(next http.Handler) http.Handler {
 	})
 }
 
-// ValidateKeys requires at least one credential and rejects duplicate non-empty keys.
+// ValidateKeys requires at least one machine credential and rejects duplicate non-empty keys.
 // Error messages name the env vars and never include key values.
 func ValidateKeys(userKey, curatorKey, probeKey string) error {
 	userKey = strings.TrimSpace(userKey)
@@ -111,6 +113,14 @@ func ValidateKeys(userKey, curatorKey, probeKey string) error {
 	if userKey == "" && curatorKey == "" && probeKey == "" {
 		return errors.New("at least one of SIFT_API_KEY, SIFT_CURATOR_API_KEY, or SIFT_PROBE_API_KEY is required")
 	}
+	return ValidateDistinctKeys(userKey, curatorKey, probeKey)
+}
+
+// ValidateDistinctKeys rejects duplicate non-empty machine keys. Empty keys are allowed.
+func ValidateDistinctKeys(userKey, curatorKey, probeKey string) error {
+	userKey = strings.TrimSpace(userKey)
+	curatorKey = strings.TrimSpace(curatorKey)
+	probeKey = strings.TrimSpace(probeKey)
 	if userKey != "" && curatorKey != "" && userKey == curatorKey {
 		return errors.New("SIFT_API_KEY and SIFT_CURATOR_API_KEY must be distinct")
 	}
@@ -123,10 +133,10 @@ func ValidateKeys(userKey, curatorKey, probeKey string) error {
 	return nil
 }
 
-func (m Middleware) authenticate(header string) (Role, bool) {
+func (m Middleware) authenticate(header string) (Role, string, bool) {
 	token, ok := bearerToken(header)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 
 	userMatch := matchKey(token, m.APIKey)
@@ -135,14 +145,28 @@ func (m Middleware) authenticate(header string) (Role, bool) {
 
 	switch {
 	case userMatch:
-		return RoleUser, true
+		return RoleUser, m.UserID, true
 	case curatorMatch:
-		return RoleCurator, true
+		return RoleCurator, m.UserID, true
 	case probeMatch:
-		return RoleProbe, true
-	default:
-		return "", false
+		return RoleProbe, m.UserID, true
 	}
+
+	if m.JWTSigningKey == "" {
+		return "", "", false
+	}
+	claims, err := VerifyAccessToken(token, m.JWTSigningKey, m.now())
+	if err != nil {
+		return "", "", false
+	}
+	return RoleUser, claims.Subject, true
+}
+
+func (m Middleware) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now().UTC()
 }
 
 func bearerToken(header string) (string, bool) {
