@@ -1,0 +1,10 @@
+name = "refresh"
+version = "0.1.0"
+defaultTargets = ["Refresh", "refresh-oracle"]
+
+[[lean_lib]]
+name = "Refresh"
+
+[[lean_exe]]
+name = "refresh-oracle"
+root = "Main"
