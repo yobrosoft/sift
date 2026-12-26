@@ -6,19 +6,24 @@ This is a private monorepo.
 
 ## Layout
 
-| Path | Status | Purpose |
-| --- | --- | --- |
-| [`backend/`](backend/) | PR #1 | Go REST API for Cloud Run + Firestore |
-| `ios/` | PR #2 | Native iOS client (coming next) |
+| Path | Purpose |
+| --- | --- |
+| [`backend/`](backend/) | Go REST API for Cloud Run + Firestore |
+| [`ios/`](ios/) | Native SwiftUI iOS client |
+| [`firestore.indexes.json`](firestore.indexes.json) | Composite index for the feed query |
 
-MCP tools are intentionally out of scope for the first backend PR. The curator talks to Sift over the authenticated REST API.
+The curator talks to Sift over the authenticated REST API. The iOS app uses the same API to read the feed, edit instructions, and request a refresh.
 
-## Backend (v1)
+## Backend
 
-The API stores curated posts and instructions under `users/{user_id}` in Firestore so additional users can be added later without a schema migration. v1 authenticates with a bearer API key mapped to a single `user_id` (default `joel`).
+The API stores curated posts and instructions under `users/{user_id}` in Firestore. v1 authenticates with a bearer API key mapped to a single `user_id` (default `joel`). Unauthenticated `GET /healthz` and `GET /readyz` are available for process and store probes.
 
-See [`backend/README.md`](backend/README.md) for local development, environment variables, the REST contract, and Cloud Run notes.
+See [`backend/README.md`](backend/README.md) for local development, environment variables, the REST contract, the synthetic probe, and Cloud Run notes.
+
+## iOS
+
+The SwiftUI client stores the backend URL on device and the API key in the Keychain. See [`ios/README.md`](ios/README.md) for build, test, and usage notes.
 
 ## CI
 
-GitHub Actions runs `go vet ./...`, `go test -race ./...`, and `go build ./...` for the backend on pull requests and pushes to `main`.
+GitHub Actions runs `go vet ./...`, `go test -race ./...`, `go build ./...`, builds the backend Docker image, and runs the synthetic probe suite against a local in-memory server on pull requests and pushes to `main`.
