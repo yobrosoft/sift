@@ -328,7 +328,7 @@ final class AppModel {
                 posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
             } else {
                 posts = LocalPostMerge.appending(page.posts, onto: posts)
-                posts = LocalPostMerge.merge(backend: posts, local: localPosts)
+                posts = LocalPostMerge.appending(localPosts, onto: posts)
             }
             nextCursor = page.nextCursor
             feedState = .loaded

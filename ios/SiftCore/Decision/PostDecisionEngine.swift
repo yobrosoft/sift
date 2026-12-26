@@ -187,10 +187,16 @@ public enum LocalPostID {
 }
 
 public enum LocalPostMerge {
+    /// Combines backend and on-device posts, dropping local duplicates of a
+    /// backend `id` or canonical URL. The merged list is newest first by
+    /// `publishedAt`, then `curatedAt`, then original relative order.
+    ///
+    /// `Post.publishedAt` is a required `Date`. Candidates that arrive without
+    /// a publish time store `publishedAt == curatedAt` before they reach merge.
     public static func merge(backend: [Post], local: [Post]) -> [Post] {
         var seenIDs = Set(backend.map(\.id))
         var seenKeys = Set(backend.map { LocalPostID.canonicalKey(for: $0.url) })
-        var extras: [Post] = []
+        var merged = backend
         for post in local {
             let key = LocalPostID.canonicalKey(for: post.url)
             if seenIDs.contains(post.id) || seenKeys.contains(key) {
@@ -198,28 +204,46 @@ public enum LocalPostMerge {
             }
             seenIDs.insert(post.id)
             seenKeys.insert(key)
-            extras.append(post)
+            merged.append(post)
         }
-        extras.sort { lhs, rhs in
-            if lhs.publishedAt != rhs.publishedAt {
-                return lhs.publishedAt > rhs.publishedAt
+        return merged.enumerated().sorted { lhs, rhs in
+            if lhs.element.publishedAt != rhs.element.publishedAt {
+                return lhs.element.publishedAt > rhs.element.publishedAt
             }
-            return lhs.id < rhs.id
-        }
-        return extras + backend
+            if lhs.element.curatedAt != rhs.element.curatedAt {
+                return lhs.element.curatedAt > rhs.element.curatedAt
+            }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
     }
 
+    /// Appends newly fetched posts onto an already-rendered feed without
+    /// reordering existing rows. Duplicate `id`s and canonical URLs are
+    /// skipped, except a backend post replaces a matching `local-` post
+    /// in place.
     public static func appending(_ incoming: [Post], onto existing: [Post]) -> [Post] {
-        var seenIDs = Set(existing.map(\.id))
-        var seenKeys = Set(existing.map { LocalPostID.canonicalKey(for: $0.url) })
         var merged = existing
+        var indexByID: [String: Int] = [:]
+        var indexByKey: [String: Int] = [:]
+        for (index, post) in merged.enumerated() {
+            indexByID[post.id] = index
+            indexByKey[LocalPostID.canonicalKey(for: post.url)] = index
+        }
         for post in incoming {
             let key = LocalPostID.canonicalKey(for: post.url)
-            if seenIDs.contains(post.id) || seenKeys.contains(key) {
+            if let existingIndex = indexByID[post.id] ?? indexByKey[key] {
+                let current = merged[existingIndex]
+                if current.id.hasPrefix(LocalPostID.prefix), !post.id.hasPrefix(LocalPostID.prefix) {
+                    indexByID.removeValue(forKey: current.id)
+                    merged[existingIndex] = post
+                    indexByID[post.id] = existingIndex
+                    indexByKey[LocalPostID.canonicalKey(for: post.url)] = existingIndex
+                }
                 continue
             }
-            seenIDs.insert(post.id)
-            seenKeys.insert(key)
+            let newIndex = merged.count
+            indexByID[post.id] = newIndex
+            indexByKey[key] = newIndex
             merged.append(post)
         }
         return merged

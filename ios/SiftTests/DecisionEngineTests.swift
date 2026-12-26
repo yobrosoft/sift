@@ -232,6 +232,20 @@ final class DecisionEngineTests: XCTestCase {
         XCTAssertEqual(post.curatedAt, curated)
     }
 
+    func testCuratedPostUsesCuratedAtWhenPublishedAtMissing() {
+        let curated = Date(timeIntervalSince1970: 1_798_286_400)
+        let candidate = CandidatePost(
+            platform: .hackernews,
+            title: "Undated story",
+            url: URL(string: "https://example.com/undated")!,
+            publishedAt: nil
+        )
+
+        let post = candidate.curatedPost(summary: "Undated summary.", curatedAt: curated)
+        XCTAssertEqual(post.publishedAt, curated)
+        XCTAssertEqual(post.curatedAt, curated)
+    }
+
     func testDecisionEngineErrorMessagesAreUserFriendly() {
         let unavailable = DecisionEngineError.unavailable(reason: "Apple Intelligence is turned off on this device.")
         XCTAssertEqual(unavailable.errorDescription, "Apple Intelligence is turned off on this device.")
@@ -265,5 +279,282 @@ final class DecisionEngineTests: XCTestCase {
         } catch {
             XCTFail("unexpected error \(error)")
         }
+    }
+}
+
+final class LocalPostMergeTests: XCTestCase {
+    func testMergeInterleavesNewerBackendAheadOfOlderLocal() {
+        let olderLocal = Self.post(
+            id: "local-old",
+            url: "https://example.com/local-old",
+            publishedAt: Self.t(100),
+            curatedAt: Self.t(400)
+        )
+        let newerBackend = Self.post(
+            id: "backend-new",
+            url: "https://example.com/backend-new",
+            publishedAt: Self.t(300),
+            curatedAt: Self.t(200)
+        )
+        let olderBackend = Self.post(
+            id: "backend-old",
+            url: "https://example.com/backend-old",
+            publishedAt: Self.t(50),
+            curatedAt: Self.t(150)
+        )
+
+        let merged = LocalPostMerge.merge(
+            backend: [newerBackend, olderBackend],
+            local: [olderLocal]
+        )
+        XCTAssertEqual(merged.map(\.id), ["backend-new", "local-old", "backend-old"])
+    }
+
+    func testMergeInterleavesNewerLocalAheadOfOlderBackend() {
+        let newerLocal = Self.post(
+            id: "local-new",
+            url: "https://example.com/local-new",
+            publishedAt: Self.t(300),
+            curatedAt: Self.t(400)
+        )
+        let olderBackend = Self.post(
+            id: "backend-old",
+            url: "https://example.com/backend-old",
+            publishedAt: Self.t(100),
+            curatedAt: Self.t(200)
+        )
+        let newerBackend = Self.post(
+            id: "backend-new",
+            url: "https://example.com/backend-new",
+            publishedAt: Self.t(250),
+            curatedAt: Self.t(220)
+        )
+
+        let merged = LocalPostMerge.merge(
+            backend: [newerBackend, olderBackend],
+            local: [newerLocal]
+        )
+        XCTAssertEqual(merged.map(\.id), ["local-new", "backend-new", "backend-old"])
+    }
+
+    func testMergeSortsFilledMissingPublishedAtAgainstDatedPosts() {
+        let curated = Self.t(500)
+        let undatedLocal = CandidatePost(
+            platform: .hackernews,
+            title: "Undated local",
+            url: URL(string: "https://example.com/undated-local")!,
+            publishedAt: nil
+        ).curatedPost(summary: "Filled from curatedAt.", curatedAt: curated)
+        let datedBackend = Self.post(
+            id: "backend-dated",
+            url: "https://example.com/backend-dated",
+            publishedAt: Self.t(300),
+            curatedAt: Self.t(200)
+        )
+        let laterDatedLocal = Self.post(
+            id: "local-later",
+            url: "https://example.com/local-later",
+            publishedAt: Self.t(600),
+            curatedAt: Self.t(610)
+        )
+
+        XCTAssertEqual(undatedLocal.publishedAt, curated)
+
+        let merged = LocalPostMerge.merge(
+            backend: [datedBackend],
+            local: [undatedLocal, laterDatedLocal]
+        )
+        XCTAssertEqual(
+            merged.map(\.id),
+            [laterDatedLocal.id, undatedLocal.id, datedBackend.id]
+        )
+    }
+
+    func testMergeOrdersTwoFilledMissingPublishedAtPostsDeterministically() {
+        let earlier = CandidatePost(
+            platform: .hackernews,
+            title: "Earlier undated",
+            url: URL(string: "https://example.com/undated-earlier")!,
+            publishedAt: nil
+        ).curatedPost(summary: "Earlier.", curatedAt: Self.t(400))
+        let later = CandidatePost(
+            platform: .youtube,
+            title: "Later undated",
+            url: URL(string: "https://example.com/undated-later")!,
+            publishedAt: nil
+        ).curatedPost(summary: "Later.", curatedAt: Self.t(500))
+        let sameTimeA = CandidatePost(
+            platform: .hackernews,
+            title: "Same time A",
+            url: URL(string: "https://example.com/undated-same-a")!,
+            publishedAt: nil
+        ).curatedPost(summary: "Same A.", curatedAt: Self.t(450))
+        let sameTimeB = CandidatePost(
+            platform: .web,
+            title: "Same time B",
+            url: URL(string: "https://example.com/undated-same-b")!,
+            publishedAt: nil
+        ).curatedPost(summary: "Same B.", curatedAt: Self.t(450))
+
+        XCTAssertEqual(earlier.publishedAt, earlier.curatedAt)
+        XCTAssertEqual(later.publishedAt, later.curatedAt)
+        XCTAssertEqual(sameTimeA.publishedAt, sameTimeB.publishedAt)
+
+        let merged = LocalPostMerge.merge(
+            backend: [earlier, sameTimeA],
+            local: [later, sameTimeB]
+        )
+        XCTAssertEqual(
+            merged.map(\.id),
+            [later.id, sameTimeA.id, sameTimeB.id, earlier.id]
+        )
+
+        let reversed = LocalPostMerge.merge(
+            backend: [sameTimeA, earlier],
+            local: [sameTimeB, later]
+        )
+        XCTAssertEqual(
+            reversed.map(\.id),
+            [later.id, sameTimeA.id, sameTimeB.id, earlier.id]
+        )
+    }
+
+    func testMergeBreaksEqualPublishedAtByCuratedAtThenOriginalOrder() {
+        let published = Self.t(300)
+        let olderCuratedBackend = Self.post(
+            id: "backend-older-curated",
+            url: "https://example.com/backend-older-curated",
+            publishedAt: published,
+            curatedAt: Self.t(310)
+        )
+        let newerCuratedLocal = Self.post(
+            id: "local-newer-curated",
+            url: "https://example.com/local-newer-curated",
+            publishedAt: published,
+            curatedAt: Self.t(330)
+        )
+        let sameCuratedBackend = Self.post(
+            id: "backend-same-curated",
+            url: "https://example.com/backend-same-curated",
+            publishedAt: published,
+            curatedAt: Self.t(320)
+        )
+        let sameCuratedLocal = Self.post(
+            id: "local-same-curated",
+            url: "https://example.com/local-same-curated",
+            publishedAt: published,
+            curatedAt: Self.t(320)
+        )
+
+        let merged = LocalPostMerge.merge(
+            backend: [olderCuratedBackend, sameCuratedBackend],
+            local: [sameCuratedLocal, newerCuratedLocal]
+        )
+        XCTAssertEqual(
+            merged.map(\.id),
+            [
+                "local-newer-curated",
+                "backend-same-curated",
+                "local-same-curated",
+                "backend-older-curated",
+            ]
+        )
+    }
+
+    func testMergeDedupesCanonicalURLAndIDWhileKeepingChronologicalOrder() {
+        let backend = Self.post(
+            id: "backend-keep",
+            url: "https://example.com/story/?utm_source=feed",
+            publishedAt: Self.t(200),
+            curatedAt: Self.t(210)
+        )
+        let duplicateURL = Self.post(
+            id: "local-dup-url",
+            url: "https://example.com/story#comments",
+            publishedAt: Self.t(400),
+            curatedAt: Self.t(410)
+        )
+        let duplicateID = Self.post(
+            id: "backend-keep",
+            url: "https://example.com/other",
+            publishedAt: Self.t(500),
+            curatedAt: Self.t(510)
+        )
+        let newerLocal = Self.post(
+            id: "local-new",
+            url: "https://example.com/local-new",
+            publishedAt: Self.t(300),
+            curatedAt: Self.t(310)
+        )
+        let olderLocal = Self.post(
+            id: "local-old",
+            url: "https://example.com/local-old",
+            publishedAt: Self.t(100),
+            curatedAt: Self.t(110)
+        )
+
+        let merged = LocalPostMerge.merge(
+            backend: [backend],
+            local: [olderLocal, duplicateURL, duplicateID, newerLocal]
+        )
+        XCTAssertEqual(merged.map(\.id), ["local-new", "backend-keep", "local-old"])
+        XCTAssertEqual(merged[1].url, backend.url)
+        XCTAssertEqual(
+            LocalPostID.canonicalKey(for: merged[1].url),
+            LocalPostID.canonicalKey(for: duplicateURL.url)
+        )
+    }
+
+    func testAppendingReplacesMatchingLocalPostInPlaceWithoutReordering() {
+        let kept = Self.post(
+            id: "kept",
+            url: "https://example.com/kept",
+            publishedAt: Self.t(200),
+            curatedAt: Self.t(210)
+        )
+        let local = Self.post(
+            id: "local-story",
+            url: "https://example.com/local",
+            publishedAt: Self.t(100),
+            curatedAt: Self.t(400)
+        )
+        let backendMatch = Self.post(
+            id: "backend-local",
+            url: "https://example.com/local/?utm_source=feed",
+            publishedAt: Self.t(50),
+            curatedAt: Self.t(500)
+        )
+        let newerPage = Self.post(
+            id: "page-2-newer",
+            url: "https://example.com/page-2-newer",
+            publishedAt: Self.t(900),
+            curatedAt: Self.t(220)
+        )
+
+        let appended = LocalPostMerge.appending([backendMatch, newerPage], onto: [kept, local])
+        XCTAssertEqual(appended.map(\.id), ["kept", "backend-local", "page-2-newer"])
+        XCTAssertEqual(appended[1].url, backendMatch.url)
+    }
+
+    private static func t(_ offset: TimeInterval) -> Date {
+        Date(timeIntervalSince1970: 1_798_200_000 + offset)
+    }
+
+    private static func post(
+        id: String,
+        url: String,
+        publishedAt: Date,
+        curatedAt: Date
+    ) -> Post {
+        Post(
+            id: id,
+            platform: .web,
+            url: URL(string: url)!,
+            authorName: "Ada",
+            authorHandle: "@ada",
+            summary: "Summary",
+            publishedAt: publishedAt,
+            curatedAt: curatedAt
+        )
     }
 }

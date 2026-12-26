@@ -473,6 +473,89 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         )
     }
 
+    func testLoadMoreReplacesMatchingLocalPostInPlaceAndKeepsRenderedOrder() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
+            }
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value
+            if cursor == "page-2" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(
+                        """
+                        {
+                          "posts": [
+                            {
+                              "id": "backend-local",
+                              "platform": "web",
+                              "url": "https://example.com/local/?utm_source=feed",
+                              "author_name": "Ada",
+                              "author_handle": "@ada",
+                              "summary": "Backend copy of the local story",
+                              "tags": [],
+                              "published_at": "2026-12-24T12:00:00Z",
+                              "curated_at": "2026-12-26T03:00:00Z"
+                            },
+                            {
+                              "id": "page-2-newer",
+                              "platform": "web",
+                              "url": "https://example.com/page-2-newer",
+                              "author_name": "Ada",
+                              "author_handle": "@ada",
+                              "summary": "Newer than page 1",
+                              "tags": [],
+                              "published_at": "2026-12-26T12:00:00Z",
+                              "curated_at": "2026-12-26T02:20:00Z"
+                            }
+                          ],
+                          "next_cursor": null
+                        }
+                        """.utf8
+                    )
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(id: "kept", url: "https://example.com/kept", nextCursor: "page-2").utf8)
+            )
+        }
+
+        let candidate = Self.candidate(
+            title: "Local story",
+            url: "https://example.com/local",
+            publishedAt: Date(timeIntervalSince1970: 1_798_100_000)
+        )
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [candidate], errors: [])
+        )
+        let engine = MockDecisionEngine(
+            decisions: [CandidateDecision(candidate: candidate, keep: true, summary: "Local summary.")]
+        )
+        let model = makeModel(fetcher: fetcher, engine: engine)
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        model.setDecisionModelMode(.appleIntelligence)
+        await model.loadFeed(reset: true)
+        await model.requestRefresh()
+
+        let localID = LocalPostID.make(for: candidate.url)
+        XCTAssertEqual(model.posts.map(\.id), ["kept", localID])
+
+        await model.loadFeed(reset: false)
+        XCTAssertEqual(model.posts.map(\.id), ["kept", "backend-local", "page-2-newer"])
+        XCTAssertEqual(
+            LocalPostID.canonicalKey(for: model.posts[1].url),
+            LocalPostID.canonicalKey(for: candidate.url)
+        )
+        XCTAssertFalse(model.posts.contains(where: { $0.id == localID }))
+    }
+
     func testPullToRefreshDuringOnDeviceRefreshDoesNotUnlockOrAllowSecondRun() async throws {
         var feedID = "existing"
         MockURLProtocol.setHandler { request in

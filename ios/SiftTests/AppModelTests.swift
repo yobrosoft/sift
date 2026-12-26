@@ -397,6 +397,72 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.bottomBarText, "feed page failed")
     }
 
+    func testLoadMoreAppendsNewerPublishedPageWithoutReorderingVisiblePosts() async throws {
+        MockURLProtocol.setHandler { request in
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value
+            if cursor == "page-2" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(
+                        """
+                        {
+                          "posts": [
+                            {
+                              "id": "page-1-dup",
+                              "platform": "web",
+                              "url": "https://example.com/page-1-older/?utm_source=feed",
+                              "author_name": "Ada",
+                              "author_handle": "@ada",
+                              "summary": "Duplicate of page 1",
+                              "tags": [],
+                              "published_at": "2026-12-26T13:00:00Z",
+                              "curated_at": "2026-12-26T02:20:00Z"
+                            },
+                            {
+                              "id": "page-2-newer",
+                              "platform": "web",
+                              "url": "https://example.com/page-2-newer",
+                              "author_name": "Ada",
+                              "author_handle": "@ada",
+                              "summary": "Newer page 2 post",
+                              "tags": [],
+                              "published_at": "2026-12-26T12:00:00Z",
+                              "curated_at": "2026-12-26T02:20:00Z"
+                            }
+                          ],
+                          "next_cursor": null
+                        }
+                        """.utf8
+                    )
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(
+                    Self.feedJSON(
+                        id: "page-1-older",
+                        nextCursor: "page-2",
+                        publishedAt: "2026-12-25T12:00:00Z"
+                    ).utf8
+                )
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.posts.map(\.id), ["page-1-older"])
+
+        await model.loadFeed(reset: false)
+        XCTAssertEqual(model.posts.map(\.id), ["page-1-older", "page-2-newer"])
+        XCTAssertNil(model.nextCursor)
+    }
+
     func testSuccessfulRefreshIgnoresServerCooldownAndShowsRefreshing() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/refresh" {
@@ -1200,11 +1266,21 @@ final class AppModelTests: XCTestCase {
         )
     }
 
-    private static func feedJSON(id: String, summary: String, nextCursor: String? = nil) -> String {
-        feedJSON(ids: [id], summary: summary, nextCursor: nextCursor)
+    private static func feedJSON(
+        id: String,
+        summary: String = "Summary",
+        nextCursor: String? = nil,
+        publishedAt: String = "2026-12-25T12:00:00Z"
+    ) -> String {
+        feedJSON(ids: [id], summary: summary, nextCursor: nextCursor, publishedAt: publishedAt)
     }
 
-    private static func feedJSON(ids: [String], summary: String = "Summary", nextCursor: String? = nil) -> String {
+    private static func feedJSON(
+        ids: [String],
+        summary: String = "Summary",
+        nextCursor: String? = nil,
+        publishedAt: String = "2026-12-25T12:00:00Z"
+    ) -> String {
         let cursor = nextCursor.map { "\"\($0)\"" } ?? "null"
         let posts = ids.map { id in
             """
@@ -1216,7 +1292,7 @@ final class AppModelTests: XCTestCase {
               "author_handle": "@ada",
               "summary": "\(summary)",
               "tags": [],
-              "published_at": "2026-12-25T12:00:00Z",
+              "published_at": "\(publishedAt)",
               "curated_at": "2026-12-26T02:20:00Z"
             }
             """
