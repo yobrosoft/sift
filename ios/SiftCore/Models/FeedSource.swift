@@ -59,19 +59,26 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         return rest.isEmpty ? "@" : "@\(rest)"
     }
 
-    /// Case-insensitive key used to prevent duplicates within a source kind.
+    /// Case-insensitive key that keeps a leading `@` so handles and topics stay distinct.
+    public static func normalizedIdentifier(for identifier: String) -> String {
+        displayIdentifier(from: identifier).lowercased()
+    }
+
     public static func dedupeKey(for identifier: String) -> String {
-        var value = displayIdentifier(from: identifier).lowercased()
-        if value.hasPrefix("@") {
-            value.removeFirst()
-        }
-        return value
+        normalizedIdentifier(for: identifier)
     }
 
     public static func validateIdentifier(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("://") {
+            throw FeedSourceError.urlNotAllowed
+        }
         let display = displayIdentifier(from: raw)
-        let key = dedupeKey(for: display)
-        guard !key.isEmpty else {
+        if display.contains("://") {
+            throw FeedSourceError.urlNotAllowed
+        }
+        let key = normalizedIdentifier(for: display)
+        guard !key.isEmpty, key != "@" else {
             throw FeedSourceError.emptyIdentifier
         }
         guard display.count <= maxIdentifierLength else {
@@ -91,9 +98,11 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
 public enum FeedSourceError: Error, Equatable, LocalizedError, Sendable {
     case emptyIdentifier
     case identifierTooLong
+    case urlNotAllowed
     case duplicate
     case limitReached
     case notFound
+    case notSignedIn
 
     public var errorDescription: String? {
         switch self {
@@ -101,12 +110,16 @@ public enum FeedSourceError: Error, Equatable, LocalizedError, Sendable {
             return "Enter a handle, channel, or topic."
         case .identifierTooLong:
             return "Keep source names under \(FeedSource.maxIdentifierLength) characters."
+        case .urlNotAllowed:
+            return "Enter a handle or topic, not a full URL."
         case .duplicate:
             return "That source is already added."
         case .limitReached:
             return "You can save up to \(FeedSource.maxSavedCount) sources."
         case .notFound:
             return "That source is no longer saved."
+        case .notSignedIn:
+            return "Sign in to save sources for this account."
         }
     }
 }

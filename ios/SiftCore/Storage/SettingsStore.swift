@@ -15,13 +15,14 @@ public struct AppSettings: Equatable, Sendable {
 public protocol SettingsPersisting: AnyObject {
     var baseURLString: String { get set }
     var decisionModelModeRawValue: String? { get set }
-    var feedSourcesData: Data? { get set }
+    func feedSourcesData(forUserID userID: String) -> Data?
+    func setFeedSourcesData(_ data: Data?, forUserID userID: String)
 }
 
 public final class UserDefaultsSettingsPersistence: SettingsPersisting {
     public static let baseURLKey = "sift.backendBaseURL"
     public static let decisionModelModeKey = "sift.decisionModelMode"
-    public static let feedSourcesKey = "sift.feedSources"
+    public static let feedSourcesKeyPrefix = "sift.feedSources."
 
     private let defaults: UserDefaults
 
@@ -45,31 +46,60 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
         }
     }
 
-    public var feedSourcesData: Data? {
-        get { defaults.data(forKey: Self.feedSourcesKey) }
-        set {
-            if let newValue {
-                defaults.set(newValue, forKey: Self.feedSourcesKey)
-            } else {
-                defaults.removeObject(forKey: Self.feedSourcesKey)
-            }
+    public static func feedSourcesKey(forUserID userID: String) -> String {
+        feedSourcesKeyPrefix + userID
+    }
+
+    public func feedSourcesData(forUserID userID: String) -> Data? {
+        guard let key = Self.storageKey(forUserID: userID) else { return nil }
+        return defaults.data(forKey: key)
+    }
+
+    public func setFeedSourcesData(_ data: Data?, forUserID userID: String) {
+        guard let key = Self.storageKey(forUserID: userID) else { return }
+        if let data {
+            defaults.set(data, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
         }
+    }
+
+    private static func storageKey(forUserID userID: String) -> String? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return feedSourcesKey(forUserID: trimmed)
     }
 }
 
 public final class InMemorySettingsPersistence: SettingsPersisting {
     public var baseURLString: String
     public var decisionModelModeRawValue: String?
-    public var feedSourcesData: Data?
+    public var feedSourcesByUserID: [String: Data]
 
     public init(
         baseURLString: String = "",
         decisionModelModeRawValue: String? = nil,
-        feedSourcesData: Data? = nil
+        feedSourcesByUserID: [String: Data] = [:]
     ) {
         self.baseURLString = baseURLString
         self.decisionModelModeRawValue = decisionModelModeRawValue
-        self.feedSourcesData = feedSourcesData
+        self.feedSourcesByUserID = feedSourcesByUserID
+    }
+
+    public func feedSourcesData(forUserID userID: String) -> Data? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return feedSourcesByUserID[trimmed]
+    }
+
+    public func setFeedSourcesData(_ data: Data?, forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let data {
+            feedSourcesByUserID[trimmed] = data
+        } else {
+            feedSourcesByUserID.removeValue(forKey: trimmed)
+        }
     }
 }
 
@@ -110,62 +140,78 @@ public final class SettingsStore: @unchecked Sendable {
         persistence.decisionModelModeRawValue = mode.rawValue
     }
 
-    public func loadSources() -> [FeedSource] {
-        guard let data = persistence.feedSourcesData, !data.isEmpty else {
+    public func feedSources(forUserID userID: String) -> [FeedSource] {
+        guard let data = persistence.feedSourcesData(forUserID: userID), !data.isEmpty else {
             return []
         }
-        do {
-            return try decoder.decode([FeedSource].self, from: data)
-        } catch {
-            return []
-        }
+        return decodeFeedSources(from: data)
     }
 
-    public func saveSources(_ sources: [FeedSource]) throws {
-        persistence.feedSourcesData = try encoder.encode(sources)
+    public func saveFeedSources(_ sources: [FeedSource], forUserID userID: String) throws {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        persistence.setFeedSourcesData(try encoder.encode(sources), forUserID: trimmed)
     }
 
     @discardableResult
-    public func addSource(kind: SourceKind, identifier: String) throws -> FeedSource {
+    public func addSource(kind: SourceKind, identifier: String, forUserID userID: String) throws -> FeedSource {
+        let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUserID.isEmpty else {
+            throw FeedSourceError.notSignedIn
+        }
         let display = try FeedSource.validateIdentifier(identifier)
-        var sources = loadSources()
+        var sources = feedSources(forUserID: trimmedUserID)
         guard sources.count < FeedSource.maxSavedCount else {
             throw FeedSourceError.limitReached
         }
-        let key = FeedSource.dedupeKey(for: display)
-        if sources.contains(where: { $0.kind == kind && FeedSource.dedupeKey(for: $0.identifier) == key }) {
+        let key = FeedSource.normalizedIdentifier(for: display)
+        if sources.contains(where: { $0.kind == kind && FeedSource.normalizedIdentifier(for: $0.identifier) == key }) {
             throw FeedSourceError.duplicate
         }
         let source = FeedSource(kind: kind, identifier: display, isEnabled: true)
         sources.append(source)
-        try saveSources(sources)
+        try saveFeedSources(sources, forUserID: trimmedUserID)
         return source
     }
 
-    public func toggleSource(id: UUID) throws {
-        var sources = loadSources()
+    public func toggleSource(id: UUID, forUserID userID: String) throws {
+        let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUserID.isEmpty else {
+            throw FeedSourceError.notSignedIn
+        }
+        var sources = feedSources(forUserID: trimmedUserID)
         guard let index = sources.firstIndex(where: { $0.id == id }) else {
             throw FeedSourceError.notFound
         }
         sources[index].isEnabled.toggle()
-        try saveSources(sources)
+        try saveFeedSources(sources, forUserID: trimmedUserID)
     }
 
-    public func deleteSource(id: UUID) throws {
-        var sources = loadSources()
+    public func deleteSource(id: UUID, forUserID userID: String) throws {
+        let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUserID.isEmpty else {
+            throw FeedSourceError.notSignedIn
+        }
+        var sources = feedSources(forUserID: trimmedUserID)
         guard let index = sources.firstIndex(where: { $0.id == id }) else {
             throw FeedSourceError.notFound
         }
         sources.remove(at: index)
-        try saveSources(sources)
+        try saveFeedSources(sources, forUserID: trimmedUserID)
     }
 
-    public func removeSources(at offsets: IndexSet) throws {
-        var sources = loadSources()
-        for index in offsets.sorted(by: >) {
-            guard sources.indices.contains(index) else { continue }
-            sources.remove(at: index)
+    private func decodeFeedSources(from data: Data) -> [FeedSource] {
+        if let decoded = try? decoder.decode([LossyFeedSource].self, from: data) {
+            return decoded.compactMap(\.value)
         }
-        try saveSources(sources)
+        return []
+    }
+}
+
+private struct LossyFeedSource: Decodable {
+    let value: FeedSource?
+
+    init(from decoder: Decoder) throws {
+        value = try? FeedSource(from: decoder)
     }
 }

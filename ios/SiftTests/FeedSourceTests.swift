@@ -6,8 +6,24 @@ import XCTest
 #elseif canImport(Sift)
 @testable import Sift
 #endif
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 final class FeedSourceTests: XCTestCase {
+    private let userA = "user-a"
+    private let userB = "user-b"
+
+    override func setUp() {
+        super.setUp()
+        MockURLProtocol.reset()
+    }
+
+    override func tearDown() {
+        MockURLProtocol.reset()
+        super.tearDown()
+    }
+
     func testSourceKindMapsToPlatformBadgeAndPlaceholder() {
         XCTAssertEqual(SourceKind.x.platform, .x)
         XCTAssertEqual(SourceKind.hackernews.platform, .hackernews)
@@ -47,11 +63,29 @@ final class FeedSourceTests: XCTestCase {
         XCTAssertEqual(try FeedSource.validateIdentifier(allowed), allowed)
     }
 
+    func testFullURLsAreRejected() {
+        XCTAssertThrowsError(try FeedSource.validateIdentifier("https://user:token@example.com/feed")) { error in
+            XCTAssertEqual(error as? FeedSourceError, .urlNotAllowed)
+        }
+        XCTAssertThrowsError(try FeedSource.validateIdentifier("https://x.com/karpathy")) { error in
+            XCTAssertEqual(error as? FeedSourceError, .urlNotAllowed)
+        }
+        let store = SettingsStore(persistence: InMemorySettingsPersistence())
+        XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "https://user:token@example.com/feed", forUserID: userA)) { error in
+            XCTAssertEqual(error as? FeedSourceError, .urlNotAllowed)
+        }
+        XCTAssertTrue(store.feedSources(forUserID: userA).isEmpty)
+    }
+
     func testHandleNormalizationAndDedupeKeys() throws {
         XCTAssertEqual(try FeedSource.validateIdentifier("  @karpathy  "), "@karpathy")
         XCTAssertEqual(try FeedSource.validateIdentifier("@  karpathy"), "@karpathy")
         XCTAssertEqual(try FeedSource.validateIdentifier("karpathy"), "karpathy")
-        XCTAssertEqual(FeedSource.dedupeKey(for: "@karpathy"), FeedSource.dedupeKey(for: "karpathy"))
+        XCTAssertEqual(FeedSource.normalizedIdentifier(for: "@openai"), "@openai")
+        XCTAssertEqual(FeedSource.normalizedIdentifier(for: "@OpenAI"), "@openai")
+        XCTAssertEqual(FeedSource.normalizedIdentifier(for: "openai"), "openai")
+        XCTAssertEqual(FeedSource.normalizedIdentifier(for: "OpenAI"), "openai")
+        XCTAssertNotEqual(FeedSource.normalizedIdentifier(for: "@openai"), FeedSource.normalizedIdentifier(for: "openai"))
         XCTAssertEqual(FeedSource.dedupeKey(for: "Top"), FeedSource.dedupeKey(for: "top"))
         XCTAssertEqual(try FeedSource.validateIdentifier("  Show   HN  "), "Show HN")
     }
@@ -63,27 +97,30 @@ final class FeedSourceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
-        XCTAssertTrue(store.loadSources().isEmpty)
+        XCTAssertTrue(store.feedSources(forUserID: userA).isEmpty)
 
-        let x = try store.addSource(kind: .x, identifier: "  @karpathy ")
-        let hn = try store.addSource(kind: .hackernews, identifier: "Top")
-        let yt = try store.addSource(kind: .youtube, identifier: "@mkbhd")
+        let x = try store.addSource(kind: .x, identifier: "  @karpathy ", forUserID: userA)
+        let hn = try store.addSource(kind: .hackernews, identifier: "Top", forUserID: userA)
+        let yt = try store.addSource(kind: .youtube, identifier: "@mkbhd", forUserID: userA)
         XCTAssertEqual(x.identifier, "@karpathy")
         XCTAssertTrue(x.isEnabled)
-        XCTAssertEqual(store.loadSources().map(\.identifier), ["@karpathy", "Top", "@mkbhd"])
+        XCTAssertEqual(store.feedSources(forUserID: userA).map(\.identifier), ["@karpathy", "Top", "@mkbhd"])
+        XCTAssertNil(defaults.data(forKey: "sift.feedSources"))
+        XCTAssertNotNil(defaults.data(forKey: UserDefaultsSettingsPersistence.feedSourcesKey(forUserID: userA)))
 
-        try store.toggleSource(id: hn.id)
-        XCTAssertEqual(store.loadSources().first(where: { $0.id == hn.id })?.isEnabled, false)
+        try store.toggleSource(id: hn.id, forUserID: userA)
+        XCTAssertEqual(store.feedSources(forUserID: userA).first(where: { $0.id == hn.id })?.isEnabled, false)
 
-        try store.deleteSource(id: yt.id)
-        XCTAssertEqual(store.loadSources().map(\.id), [x.id, hn.id])
+        try store.deleteSource(id: yt.id, forUserID: userA)
+        XCTAssertEqual(store.feedSources(forUserID: userA).map(\.id), [x.id, hn.id])
 
         let reloaded = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
-        let sources = reloaded.loadSources()
+        let sources = reloaded.feedSources(forUserID: userA)
         XCTAssertEqual(sources.count, 2)
         XCTAssertEqual(sources[0].identifier, "@karpathy")
         XCTAssertEqual(sources[1].kind, .hackernews)
         XCTAssertEqual(sources[1].isEnabled, false)
+        XCTAssertTrue(reloaded.feedSources(forUserID: userB).isEmpty)
     }
 
     func testUnsetAndCorruptedSourcesDefaultToEmptyArray() {
@@ -93,109 +130,211 @@ final class FeedSourceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
-        XCTAssertEqual(store.loadSources(), [])
+        XCTAssertEqual(store.feedSources(forUserID: userA), [])
 
-        defaults.set(Data("not-json".utf8), forKey: UserDefaultsSettingsPersistence.feedSourcesKey)
-        XCTAssertEqual(store.loadSources(), [])
+        let key = UserDefaultsSettingsPersistence.feedSourcesKey(forUserID: userA)
+        defaults.set(Data("not-json".utf8), forKey: key)
+        XCTAssertEqual(store.feedSources(forUserID: userA), [])
 
-        defaults.set("still-not-data", forKey: UserDefaultsSettingsPersistence.feedSourcesKey)
-        XCTAssertEqual(store.loadSources(), [])
+        defaults.set("still-not-data", forKey: key)
+        XCTAssertEqual(store.feedSources(forUserID: userA), [])
 
-        defaults.set(Data(#"{"kind":"x"}"#.utf8), forKey: UserDefaultsSettingsPersistence.feedSourcesKey)
-        XCTAssertEqual(store.loadSources(), [])
+        defaults.set(Data(#"{"kind":"x"}"#.utf8), forKey: key)
+        XCTAssertEqual(store.feedSources(forUserID: userA), [])
+    }
+
+    func testLossyDecodeKeepsValidSourcesWhenOneEntryIsCorrupt() throws {
+        let suite = "sift.sources.lossy.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let validA = FeedSource(kind: .x, identifier: "@openai", isEnabled: true)
+        let validB = FeedSource(kind: .youtube, identifier: "@mkbhd", isEnabled: false)
+        let encoder = JSONEncoder()
+        let validAJSON = String(data: try encoder.encode(validA), encoding: .utf8)!
+        let validBJSON = String(data: try encoder.encode(validB), encoding: .utf8)!
+        let mixed = """
+        [
+          \(validAJSON),
+          {"id":"not-a-uuid","kind":"mastodon","identifier":"nope","isEnabled":true},
+          \(validBJSON)
+        ]
+        """
+        defaults.set(Data(mixed.utf8), forKey: UserDefaultsSettingsPersistence.feedSourcesKey(forUserID: userA))
+
+        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
+        let loaded = store.feedSources(forUserID: userA)
+        XCTAssertEqual(loaded.map(\.id), [validA.id, validB.id])
+        XCTAssertEqual(loaded.map(\.identifier), ["@openai", "@mkbhd"])
+        XCTAssertEqual(loaded.map(\.isEnabled), [true, false])
     }
 
     func testDuplicatePreventionIsPerKindAndCaseInsensitive() throws {
         let store = SettingsStore(persistence: InMemorySettingsPersistence())
 
-        _ = try store.addSource(kind: .x, identifier: "@karpathy")
-        XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "karpathy")) { error in
+        _ = try store.addSource(kind: .x, identifier: "@openai", forUserID: userA)
+        XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "  @OpenAI ", forUserID: userA)) { error in
             XCTAssertEqual(error as? FeedSourceError, .duplicate)
         }
-        XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "  @Karpathy ")) { error in
-            XCTAssertEqual(error as? FeedSourceError, .duplicate)
-        }
-
-        _ = try store.addSource(kind: .hackernews, identifier: "Top")
-        XCTAssertThrowsError(try store.addSource(kind: .hackernews, identifier: "top")) { error in
+        let topic = try store.addSource(kind: .x, identifier: "openai", forUserID: userA)
+        XCTAssertEqual(topic.identifier, "openai")
+        XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "OpenAI", forUserID: userA)) { error in
             XCTAssertEqual(error as? FeedSourceError, .duplicate)
         }
 
-        _ = try store.addSource(kind: .youtube, identifier: "@mkbhd")
-        XCTAssertThrowsError(try store.addSource(kind: .youtube, identifier: "MKBHD")) { error in
+        _ = try store.addSource(kind: .hackernews, identifier: "Top", forUserID: userA)
+        XCTAssertThrowsError(try store.addSource(kind: .hackernews, identifier: "top", forUserID: userA)) { error in
             XCTAssertEqual(error as? FeedSourceError, .duplicate)
         }
 
-        let shared = try store.addSource(kind: .hackernews, identifier: "karpathy")
+        _ = try store.addSource(kind: .youtube, identifier: "@mkbhd", forUserID: userA)
+        XCTAssertThrowsError(try store.addSource(kind: .youtube, identifier: "@MKBHD", forUserID: userA)) { error in
+            XCTAssertEqual(error as? FeedSourceError, .duplicate)
+        }
+
+        let shared = try store.addSource(kind: .hackernews, identifier: "openai", forUserID: userA)
         XCTAssertEqual(shared.kind, .hackernews)
-        let youtubeShared = try store.addSource(kind: .youtube, identifier: "karpathy")
+        let youtubeShared = try store.addSource(kind: .youtube, identifier: "openai", forUserID: userA)
         XCTAssertEqual(youtubeShared.kind, .youtube)
-        XCTAssertEqual(store.loadSources().count, 5)
+        XCTAssertEqual(store.feedSources(forUserID: userA).count, 6)
+        XCTAssertTrue(store.feedSources(forUserID: userB).isEmpty)
     }
 
     func testAddSourceRejectsEmptyWhitespaceAndOverlongInput() {
         let store = SettingsStore(persistence: InMemorySettingsPersistence())
-        XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "   ")) { error in
+        XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "   ", forUserID: userA)) { error in
             XCTAssertEqual(error as? FeedSourceError, .emptyIdentifier)
         }
         let tooLong = String(repeating: "z", count: FeedSource.maxIdentifierLength + 1)
-        XCTAssertThrowsError(try store.addSource(kind: .youtube, identifier: tooLong)) { error in
+        XCTAssertThrowsError(try store.addSource(kind: .youtube, identifier: tooLong, forUserID: userA)) { error in
             XCTAssertEqual(error as? FeedSourceError, .identifierTooLong)
         }
-        XCTAssertTrue(store.loadSources().isEmpty)
+        XCTAssertTrue(store.feedSources(forUserID: userA).isEmpty)
     }
 
     func testSavedSourceCountIsCapped() throws {
         let store = SettingsStore(persistence: InMemorySettingsPersistence())
         for index in 0..<FeedSource.maxSavedCount {
-            _ = try store.addSource(kind: .x, identifier: "topic-\(index)")
+            _ = try store.addSource(kind: .x, identifier: "topic-\(index)", forUserID: userA)
         }
-        XCTAssertEqual(store.loadSources().count, FeedSource.maxSavedCount)
-        XCTAssertThrowsError(try store.addSource(kind: .hackernews, identifier: "overflow")) { error in
+        XCTAssertEqual(store.feedSources(forUserID: userA).count, FeedSource.maxSavedCount)
+        XCTAssertThrowsError(try store.addSource(kind: .hackernews, identifier: "overflow", forUserID: userA)) { error in
             XCTAssertEqual(error as? FeedSourceError, .limitReached)
         }
     }
 
-    func testRemoveSourcesDeletesByOffsets() throws {
+    func testSourcesAreIsolatedPerUserID() throws {
         let store = SettingsStore(persistence: InMemorySettingsPersistence())
-        _ = try store.addSource(kind: .x, identifier: "one")
-        _ = try store.addSource(kind: .hackernews, identifier: "two")
-        _ = try store.addSource(kind: .youtube, identifier: "three")
-        try store.removeSources(at: IndexSet([0, 2]))
-        XCTAssertEqual(store.loadSources().map(\.identifier), ["two"])
+        _ = try store.addSource(kind: .x, identifier: "@alice", forUserID: userA)
+        _ = try store.addSource(kind: .hackernews, identifier: "Top", forUserID: userB)
+
+        XCTAssertEqual(store.feedSources(forUserID: userA).map(\.identifier), ["@alice"])
+        XCTAssertEqual(store.feedSources(forUserID: userB).map(\.identifier), ["Top"])
+        XCTAssertEqual(store.feedSources(forUserID: ""), [])
+        XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "@nobody", forUserID: "  ")) { error in
+            XCTAssertEqual(error as? FeedSourceError, .notSignedIn)
+        }
     }
 
     @MainActor
-    func testAppModelSourceMutationsPersistThroughSettingsStore() throws {
+    func testAppModelSourceMutationsPersistThroughSettingsStore() async throws {
         let persistence = InMemorySettingsPersistence()
         let secrets = InMemorySecretStore()
         let store = SettingsStore(secrets: secrets, persistence: persistence)
-        let model = AppModel(settingsStore: store, secrets: secrets)
+        let model = AppModel(
+            settingsStore: store,
+            secrets: secrets,
+            session: MockURLProtocol.makeSession()
+        )
 
-        XCTAssertTrue(model.sources.isEmpty)
+        XCTAssertTrue(model.feedSources.isEmpty)
         XCTAssertEqual(model.sourceCountLabel, "0/0")
+        XCTAssertThrowsError(try model.addSource(kind: .x, identifier: "@sama")) { error in
+            XCTAssertEqual(error as? FeedSourceError, .notSignedIn)
+        }
+
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "token-a",
+            refreshToken: "refresh-a",
+            userID: userA
+        )
 
         let added = try model.addSource(kind: .x, identifier: "@sama")
-        XCTAssertEqual(model.sources.map(\.identifier), ["@sama"])
+        XCTAssertEqual(model.feedSources.map(\.identifier), ["@sama"])
         XCTAssertEqual(model.enabledSourceCount, 1)
-        XCTAssertEqual(store.loadSources().map(\.id), [added.id])
+        XCTAssertEqual(store.feedSources(forUserID: userA).map(\.id), [added.id])
 
         model.toggleSource(id: added.id)
-        XCTAssertEqual(model.sources.first?.isEnabled, false)
+        XCTAssertEqual(model.feedSources.first?.isEnabled, false)
         XCTAssertEqual(model.sourceCountLabel, "0/1")
-        XCTAssertEqual(store.loadSources().first?.isEnabled, false)
+        XCTAssertEqual(store.feedSources(forUserID: userA).first?.isEnabled, false)
 
         model.deleteSource(id: added.id)
-        XCTAssertTrue(model.sources.isEmpty)
-        XCTAssertTrue(store.loadSources().isEmpty)
+        XCTAssertTrue(model.feedSources.isEmpty)
+        XCTAssertTrue(store.feedSources(forUserID: userA).isEmpty)
 
         _ = try model.addSource(kind: .hackernews, identifier: "Show HN")
         _ = try model.addSource(kind: .youtube, identifier: "@channel")
-        model.removeSources(at: IndexSet(integer: 0))
-        XCTAssertEqual(model.sources.map(\.kind), [.youtube])
-        XCTAssertEqual(store.loadSources().map(\.identifier), ["@channel"])
+        model.deleteSource(id: model.feedSources[0].id)
+        XCTAssertEqual(model.feedSources.map(\.kind), [.youtube])
+        XCTAssertEqual(store.feedSources(forUserID: userA).map(\.identifier), ["@channel"])
+    }
 
-        let reloaded = AppModel(settingsStore: store, secrets: secrets)
-        XCTAssertEqual(reloaded.sources.map(\.identifier), ["@channel"])
+    @MainActor
+    func testSignOutClearsInMemorySourcesAndSwitchingUsersIsolatesStorage() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let persistence = InMemorySettingsPersistence()
+        let secrets = InMemorySecretStore()
+        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let model = AppModel(
+            settingsStore: store,
+            secrets: secrets,
+            session: MockURLProtocol.makeSession()
+        )
+        try await model.saveSettings(baseURLString: "https://sift.test")
+
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "token-a",
+            refreshToken: "refresh-a",
+            userID: userA
+        )
+        _ = try model.addSource(kind: .x, identifier: "@alice")
+        XCTAssertEqual(model.feedSources.map(\.identifier), ["@alice"])
+
+        await model.signOut()
+        XCTAssertTrue(model.feedSources.isEmpty)
+        XCTAssertEqual(store.feedSources(forUserID: userA).map(\.identifier), ["@alice"])
+
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "token-b",
+            refreshToken: "refresh-b",
+            userID: userB
+        )
+        XCTAssertTrue(model.feedSources.isEmpty)
+        _ = try model.addSource(kind: .youtube, identifier: "@bob")
+        XCTAssertEqual(model.feedSources.map(\.identifier), ["@bob"])
+        XCTAssertEqual(store.feedSources(forUserID: userA).map(\.identifier), ["@alice"])
+        XCTAssertEqual(store.feedSources(forUserID: userB).map(\.identifier), ["@bob"])
+
+        await model.signOut()
+        XCTAssertTrue(model.feedSources.isEmpty)
+
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "token-a2",
+            refreshToken: "refresh-a2",
+            userID: userA
+        )
+        XCTAssertEqual(model.feedSources.map(\.identifier), ["@alice"])
     }
 }

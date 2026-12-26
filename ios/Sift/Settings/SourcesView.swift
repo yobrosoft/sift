@@ -40,7 +40,7 @@ struct SourcesView: View {
                 Text("Handles and topics are saved on this device. Tokens and keys are never stored here.")
             }
 
-            if model.sources.isEmpty {
+            if model.feedSources.isEmpty {
                 Section {
                     ContentUnavailableView(
                         "No Sources",
@@ -52,11 +52,16 @@ struct SourcesView: View {
                 }
             } else {
                 Section {
-                    ForEach(model.sources) { source in
+                    ForEach(model.feedSources) { source in
                         sourceRow(source)
                     }
                     .onDelete { offsets in
-                        model.removeSources(at: offsets)
+                        let ids = offsets.compactMap { index in
+                            model.feedSources.indices.contains(index) ? model.feedSources[index].id : nil
+                        }
+                        for id in ids {
+                            model.deleteSource(id: id)
+                        }
                     }
                 } header: {
                     Text("Saved")
@@ -82,10 +87,10 @@ struct SourcesView: View {
     private func enabledBinding(for source: FeedSource) -> Binding<Bool> {
         Binding(
             get: {
-                model.sources.first(where: { $0.id == source.id })?.isEnabled ?? source.isEnabled
+                model.feedSources.first(where: { $0.id == source.id })?.isEnabled ?? source.isEnabled
             },
             set: { newValue in
-                let current = model.sources.first(where: { $0.id == source.id })?.isEnabled ?? source.isEnabled
+                let current = model.feedSources.first(where: { $0.id == source.id })?.isEnabled ?? source.isEnabled
                 if newValue != current {
                     model.toggleSource(id: source.id)
                 }
