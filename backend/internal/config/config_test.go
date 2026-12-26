@@ -80,6 +80,75 @@ func TestLoadRejectsShortJWTSigningKey(t *testing.T) {
 	}
 }
 
+func TestLoadAllowsJWTOnlyStartupWithoutAppleUserMap(t *testing.T) {
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("SIFT_API_KEY", "")
+	t.Setenv("SIFT_CURATOR_API_KEY", "")
+	t.Setenv("SIFT_PROBE_API_KEY", "")
+	t.Setenv("SIFT_JWT_SIGNING_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("SIFT_APPLE_USER_MAP", "")
+	t.Setenv("SIFT_APPLE_AUTO_PROVISION", "")
+	t.Setenv("SIFT_APPLE_AUTO_CLAIM_USER_ID", "  joel  ")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.AppleUserMap) != 0 {
+		t.Fatalf("apple user map = %#v, want empty", cfg.AppleUserMap)
+	}
+	if cfg.AppleAutoProvision {
+		t.Fatal("auto-provision flag should default to false")
+	}
+	if cfg.AppleAutoClaimUserID != "joel" {
+		t.Fatalf("claim user id = %q, want joel", cfg.AppleAutoClaimUserID)
+	}
+}
+
+func TestLoadParsesAppleAutoProvisionExplicitly(t *testing.T) {
+	t.Setenv("SIFT_API_KEY", "test-key")
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("SIFT_JWT_SIGNING_KEY", "")
+	t.Setenv("SIFT_APPLE_AUTO_PROVISION", " true ")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.AppleAutoProvision {
+		t.Fatal("expected SIFT_APPLE_AUTO_PROVISION=true to enable auto-provisioning")
+	}
+
+	t.Setenv("SIFT_APPLE_AUTO_PROVISION", "false")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AppleAutoProvision {
+		t.Fatal("expected SIFT_APPLE_AUTO_PROVISION=false to disable the flag")
+	}
+
+	t.Setenv("SIFT_APPLE_AUTO_PROVISION", "TRUE")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected rejection of non-canonical auto-provision value")
+	}
+}
+
+func TestLoadRejectsInvalidAppleAutoClaimUserID(t *testing.T) {
+	t.Setenv("SIFT_API_KEY", "test-key")
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("SIFT_JWT_SIGNING_KEY", "")
+	t.Setenv("SIFT_APPLE_AUTO_CLAIM_USER_ID", "joel/admin")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected invalid claim user id rejection")
+	}
+	t.Setenv("SIFT_APPLE_AUTO_CLAIM_USER_ID", "joel..admin")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected claim user id containing '..' to be rejected")
+	}
+}
+
 func TestLoadRejectsMalformedAppleUserMap(t *testing.T) {
 	t.Setenv("SIFT_API_KEY", "test-key")
 	t.Setenv("SIFT_STORE", "memory")

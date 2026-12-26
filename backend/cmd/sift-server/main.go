@@ -47,7 +47,7 @@ func run(logger *slog.Logger) error {
 	}()
 
 	var appleVerifier *auth.AppleVerifier
-	if len(cfg.AppleUserMap) > 0 {
+	if cfg.JWTSigningKey != "" {
 		appleVerifier = auth.NewAppleVerifier(auth.AppleVerifierOptions{
 			Audience: cfg.AppleAudience,
 		})
@@ -62,9 +62,11 @@ func run(logger *slog.Logger) error {
 			UserID:        cfg.UserID,
 			JWTSigningKey: cfg.JWTSigningKey,
 		},
-		AppleVerifier: appleVerifier,
-		AppleUsers:    cfg.AppleUserMap,
-		JWTSigningKey: cfg.JWTSigningKey,
+		AppleVerifier:        appleVerifier,
+		AppleUsers:           cfg.AppleUserMap,
+		AppleAutoProvision:   cfg.AppleAutoProvision,
+		AppleAutoClaimUserID: cfg.AppleAutoClaimUserID,
+		JWTSigningKey:        cfg.JWTSigningKey,
 		Webhook: webhook.Client{
 			URL:    cfg.WebhookURL,
 			Secret: cfg.WebhookSecret,

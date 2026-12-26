@@ -7,12 +7,14 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -35,7 +37,20 @@ type appleAuthEnv struct {
 	appleUsers map[string]string
 }
 
+type appleAuthOptions struct {
+	configured         bool
+	appleUsers         map[string]string
+	autoProvision      bool
+	autoClaimUserID    string
+	omitDefaultUserMap bool
+}
+
 func newAppleAuthEnv(t *testing.T, configured bool) *appleAuthEnv {
+	t.Helper()
+	return newAppleAuthEnvWith(t, appleAuthOptions{configured: configured})
+}
+
+func newAppleAuthEnvWith(t *testing.T, cfg appleAuthOptions) *appleAuthEnv {
 	t.Helper()
 
 	clock := &fakeClock{t: time.Date(2026, 12, 26, 2, 20, 0, 0, time.UTC)}
@@ -78,14 +93,18 @@ func newAppleAuthEnv(t *testing.T, configured bool) *appleAuthEnv {
 		FeedDefaultLimit: 20,
 		FeedMaxLimit:     100,
 	}
-	var appleUsers map[string]string
-	if configured {
+	appleUsers := cfg.appleUsers
+	if cfg.configured {
 		opts.JWTSigningKey = testJWTKey
-		appleUsers = map[string]string{
-			"001234.abcd": "joel",
-			"005678.efgh": "nicole",
+		if appleUsers == nil && !cfg.omitDefaultUserMap {
+			appleUsers = map[string]string{
+				"001234.abcd": "joel",
+				"005678.efgh": "nicole",
+			}
 		}
 		opts.AppleUsers = appleUsers
+		opts.AppleAutoProvision = cfg.autoProvision
+		opts.AppleAutoClaimUserID = cfg.autoClaimUserID
 		opts.AppleVerifier = auth.NewAppleVerifier(auth.AppleVerifierOptions{
 			JWKSURL:    jwks.URL,
 			HTTPClient: jwks.Client(),
@@ -466,6 +485,214 @@ func TestLogoutRevokesRefreshTokenIdempotently(t *testing.T) {
 	refresh := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": session.RefreshToken}, "")
 	if refresh.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("refresh after logout status = %d, want 401", refresh.StatusCode)
+	}
+}
+
+func TestAppleAutoProvisionClaimsReservedUserThenIsolates(t *testing.T) {
+	env := newAppleAuthEnvWith(t, appleAuthOptions{
+		configured:         true,
+		omitDefaultUserMap: true,
+		autoClaimUserID:    "joel",
+	})
+
+	first := signIn(t, env, "001111.aaaa")
+	if first.UserID != "joel" {
+		t.Fatalf("first user_id = %q, want joel", first.UserID)
+	}
+
+	second := signIn(t, env, "002222.bbbb")
+	wantSecond := store.AutoProvisionedAppleUserID("002222.bbbb")
+	if second.UserID != wantSecond {
+		t.Fatalf("second user_id = %q, want %q", second.UserID, wantSecond)
+	}
+	if second.UserID == "joel" {
+		t.Fatal("second apple subject stole joel")
+	}
+	if !strings.HasPrefix(second.UserID, "u_") || len(second.UserID) != 26 {
+		t.Fatalf("isolated user_id = %q, want u_<24hex>", second.UserID)
+	}
+	if _, err := hex.DecodeString(second.UserID[2:]); err != nil {
+		t.Fatalf("isolated user_id suffix is not hex: %q", second.UserID)
+	}
+
+	repeat := signIn(t, env, "001111.aaaa")
+	if repeat.UserID != "joel" {
+		t.Fatalf("repeat user_id = %q, want joel", repeat.UserID)
+	}
+}
+
+func TestAppleAutoProvisionConcurrentClaim(t *testing.T) {
+	env := newAppleAuthEnvWith(t, appleAuthOptions{
+		configured:         true,
+		omitDefaultUserMap: true,
+		autoClaimUserID:    "joel",
+	})
+
+	const n = 8
+	subs := make([]string, n)
+	tokens := make([]string, n)
+	ids := make([]string, n)
+	codes := make([]int, n)
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		subs[i] = "concurrent.sub." + string(rune('a'+i))
+		tokens[i] = env.appleToken(t, subs[i])
+	}
+
+	var start sync.WaitGroup
+	var done sync.WaitGroup
+	start.Add(1)
+	done.Add(n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			defer done.Done()
+			start.Wait()
+			raw, err := json.Marshal(map[string]string{"identity_token": tokens[i]})
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			req, err := http.NewRequest(http.MethodPost, env.server.URL+"/v1/auth/apple", bytes.NewReader(raw))
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			defer resp.Body.Close()
+			codes[i] = resp.StatusCode
+			if resp.StatusCode != http.StatusOK {
+				return
+			}
+			var body tokenResponse
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				errs[i] = err
+				return
+			}
+			ids[i] = body.UserID
+		}(i)
+	}
+	start.Done()
+	done.Wait()
+
+	claimed := 0
+	seen := make(map[string]string, n)
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		if codes[i] != http.StatusOK {
+			t.Fatalf("sign-in %q status = %d, want 200", subs[i], codes[i])
+		}
+		if ids[i] == "joel" {
+			claimed++
+		} else if ids[i] != store.AutoProvisionedAppleUserID(subs[i]) {
+			t.Fatalf("sub %q got unexpected user_id %q", subs[i], ids[i])
+		}
+		if prev, ok := seen[ids[i]]; ok {
+			t.Fatalf("user_id %q assigned to both %q and %q", ids[i], prev, subs[i])
+		}
+		seen[ids[i]] = subs[i]
+	}
+	if claimed != 1 {
+		t.Fatalf("claimed joel %d times, want 1", claimed)
+	}
+}
+
+func TestAppleAutoProvisionRefreshRevalidatesIdentity(t *testing.T) {
+	env := newAppleAuthEnvWith(t, appleAuthOptions{
+		configured:         true,
+		omitDefaultUserMap: true,
+		autoClaimUserID:    "joel",
+	})
+	session := signIn(t, env, "001111.aaaa")
+
+	ok := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": session.RefreshToken}, "")
+	if ok.StatusCode != http.StatusOK {
+		t.Fatalf("refresh status = %d, want 200", ok.StatusCode)
+	}
+	if got := ok.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("refresh Cache-Control = %q, want no-store", got)
+	}
+	var rotated tokenResponse
+	decodeBody(t, ok, &rotated)
+
+	env.store.RemoveAppleIdentity("001111.aaaa")
+	missing := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": rotated.RefreshToken}, "")
+	if missing.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("refresh after identity removal status = %d, want 401", missing.StatusCode)
+	}
+	if got := missing.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("removed identity Cache-Control = %q, want no-store", got)
+	}
+
+	retry := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": rotated.RefreshToken}, "")
+	if retry.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("refresh after family revocation status = %d, want 401", retry.StatusCode)
+	}
+}
+
+func TestAppleAutoProvisionRefreshRejectsRemappedIdentity(t *testing.T) {
+	env := newAppleAuthEnvWith(t, appleAuthOptions{
+		configured:         true,
+		omitDefaultUserMap: true,
+		autoClaimUserID:    "joel",
+	})
+	session := signIn(t, env, "001111.aaaa")
+	env.store.RemapAppleIdentity("001111.aaaa", "nicole")
+
+	refresh := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": session.RefreshToken}, "")
+	if refresh.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("refresh after identity remap status = %d, want 401", refresh.StatusCode)
+	}
+	if got := refresh.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("remap Cache-Control = %q, want no-store", got)
+	}
+}
+
+func TestAppleStrictAllowlistStillRejectsUnlistedSubjects(t *testing.T) {
+	env := newAppleAuthEnvWith(t, appleAuthOptions{
+		configured: true,
+		appleUsers: map[string]string{"001234.abcd": "joel"},
+	})
+	unlisted := env.post(t, "/v1/auth/apple", map[string]string{"identity_token": env.appleToken(t, "009999.zzzz")}, "")
+	if unlisted.StatusCode != http.StatusForbidden {
+		t.Fatalf("unlisted sub status = %d, want 403", unlisted.StatusCode)
+	}
+}
+
+func TestAppleUserMapOverridesAutoProvision(t *testing.T) {
+	env := newAppleAuthEnvWith(t, appleAuthOptions{
+		configured:      true,
+		appleUsers:      map[string]string{"001234.abcd": "nicole"},
+		autoProvision:   true,
+		autoClaimUserID: "joel",
+	})
+
+	mapped := signIn(t, env, "001234.abcd")
+	if mapped.UserID != "nicole" {
+		t.Fatalf("mapped user_id = %q, want nicole", mapped.UserID)
+	}
+
+	provisioned := signIn(t, env, "009999.zzzz")
+	if provisioned.UserID != "joel" {
+		t.Fatalf("auto-provisioned user_id = %q, want joel", provisioned.UserID)
+	}
+}
+
+func TestAppleSignInEnabledWithoutUserMap(t *testing.T) {
+	env := newAppleAuthEnvWith(t, appleAuthOptions{
+		configured:         true,
+		omitDefaultUserMap: true,
+	})
+	got := signIn(t, env, "001111.aaaa")
+	want := store.AutoProvisionedAppleUserID("001111.aaaa")
+	if got.UserID != want {
+		t.Fatalf("user_id = %q, want %q", got.UserID, want)
 	}
 }
 

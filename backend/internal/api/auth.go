@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -8,6 +9,8 @@ import (
 	"github.com/yobrosoft/sift/backend/internal/auth"
 	"github.com/yobrosoft/sift/backend/internal/store"
 )
+
+var errAppleUserForbidden = errors.New("apple user is not allowed")
 
 type appleAuthRequest struct {
 	IdentityToken string `json:"identity_token"`
@@ -26,7 +29,11 @@ type tokenResponse struct {
 }
 
 func (s *Server) appleAuthConfigured() bool {
-	return s.appleVerifier != nil && len(s.appleUsers) > 0 && s.jwtSigningKey != ""
+	return s.appleVerifier != nil && s.jwtSigningKey != ""
+}
+
+func (s *Server) appleAutoProvisionActive() bool {
+	return len(s.appleUsers) == 0 || s.appleAutoProvision
 }
 
 func (s *Server) handleAppleAuth(w http.ResponseWriter, r *http.Request) {
@@ -51,9 +58,14 @@ func (s *Server) handleAppleAuth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid identity token")
 		return
 	}
-	userID, ok := s.appleUsers[sub]
-	if !ok {
-		writeError(w, http.StatusForbidden, "forbidden")
+	userID, err := s.resolveAppleUser(r.Context(), sub)
+	if err != nil {
+		if errors.Is(err, errAppleUserForbidden) {
+			writeError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		s.logger.Error("resolve apple user")
+		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
 
@@ -64,6 +76,16 @@ func (s *Server) handleAppleAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) resolveAppleUser(ctx context.Context, appleSub string) (string, error) {
+	if userID, ok := s.appleUsers[appleSub]; ok {
+		return userID, nil
+	}
+	if !s.appleAutoProvisionActive() {
+		return "", errAppleUserForbidden
+	}
+	return s.store.ResolveOrCreateAppleUser(ctx, appleSub, s.appleAutoClaimUserID)
 }
 
 func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +125,13 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to refresh session")
 		return
 	}
-	if !s.appleSessionAllowed(session) {
+	allowed, err := s.appleSessionAllowed(r.Context(), session)
+	if err != nil {
+		s.logger.Error("revalidate apple session")
+		writeError(w, http.StatusInternalServerError, "failed to refresh session")
+		return
+	}
+	if !allowed {
 		if err := s.store.RevokeSessionFamily(r.Context(), session.FamilyID, now); err != nil {
 			s.logger.Error("revoke session family")
 		}
@@ -126,12 +154,21 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) appleSessionAllowed(session store.Session) bool {
-	if session.AppleSub == "" || len(s.appleUsers) == 0 {
-		return false
+func (s *Server) appleSessionAllowed(ctx context.Context, session store.Session) (bool, error) {
+	if session.AppleSub == "" {
+		return false, nil
 	}
-	userID, ok := s.appleUsers[session.AppleSub]
-	return ok && userID == session.UserID
+	if userID, ok := s.appleUsers[session.AppleSub]; ok {
+		return userID == session.UserID, nil
+	}
+	if !s.appleAutoProvisionActive() {
+		return false, nil
+	}
+	resolved, found, err := s.store.LookupAppleUser(ctx, session.AppleSub)
+	if err != nil {
+		return false, err
+	}
+	return found && resolved == session.UserID, nil
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
