@@ -71,12 +71,24 @@ final class AppModel {
         return "Refresh in \(seconds)s"
     }
 
+    /// Bottom-bar copy: transient errors stay visible during cooldown, and the
+    /// live countdown is used only when there is no separate status message.
+    var bottomBarText: String? {
+        refreshStatus ?? cooldownLabel
+    }
+
+    var hasUnsavedInstructionsEdits: Bool {
+        instructionsDraft != (instructions?.instructions ?? "")
+    }
+
     func startClock() {
         clockTask?.cancel()
         clockTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                self?.now = Date()
+                guard let self else { return }
+                self.now = Date()
+                self.clearExpiredCooldownStatus()
             }
         }
     }
@@ -191,8 +203,11 @@ final class AppModel {
         do {
             let document = try await makeClient().getInstructions()
             guard session == settingsGeneration else { return }
+            let preserveDraft = hasUnsavedInstructionsEdits
             instructions = document
-            instructionsDraft = document.instructions
+            if !preserveDraft {
+                instructionsDraft = document.instructions
+            }
             applyCooldown(document.cooldown)
             instructionsState = .loaded
         } catch {
@@ -246,7 +261,6 @@ final class AppModel {
             return
         }
         if isCoolingDown {
-            refreshStatus = cooldownLabel
             return
         }
 
@@ -269,7 +283,9 @@ final class AppModel {
             guard session == settingsGeneration else { return }
             if case .cooldown(let snapshot, let message) = error {
                 applyCooldown(snapshot)
-                refreshStatus = cooldownLabel ?? message
+                if cooldownLabel == nil {
+                    refreshStatus = message
+                }
             } else {
                 refreshStatus = error.localizedDescription
             }
@@ -287,8 +303,16 @@ final class AppModel {
         if merged.cooldownSeconds == nil {
             merged.cooldownSeconds = cooldown.cooldownSeconds
         }
-        cooldown = merged
+        cooldown = RefreshCooldown.anchored(merged, now: Date())
         now = Date()
+        clearExpiredCooldownStatus()
+    }
+
+    func clearExpiredCooldownStatus() {
+        guard remainingCooldownSeconds == 0 else { return }
+        if let refreshStatus, refreshStatus.hasPrefix("Refresh in ") {
+            self.refreshStatus = nil
+        }
     }
 }
 

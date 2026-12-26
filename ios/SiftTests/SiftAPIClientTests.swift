@@ -154,4 +154,18 @@ final class SiftAPIClientTests: XCTestCase {
         XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "", apiKey: "key"))
         XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "not a url", apiKey: "key"))
     }
+
+    func testConfigurationAcceptsHTTPAndHTTPS() throws {
+        let https = try SiftAPIConfiguration.parse(baseURLString: "https://sift.example.com", apiKey: "key")
+        XCTAssertEqual(https.baseURL.absoluteString, "https://sift.example.com")
+        let http = try SiftAPIConfiguration.parse(baseURLString: "HTTP://localhost:8080", apiKey: "key")
+        XCTAssertEqual(http.baseURL.host, "localhost")
+    }
+
+    func testConfigurationRejectsNonWebSchemes() {
+        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "javascript:alert(1)", apiKey: "key"))
+        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "file:///tmp/sift", apiKey: "key"))
+        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "ftp://files.example.com", apiKey: "key"))
+        XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "sift://backend", apiKey: "key"))
+    }
 }
