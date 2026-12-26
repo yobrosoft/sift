@@ -936,6 +936,217 @@ func TestCooldownMetadataOnInstructionsAndRefresh(t *testing.T) {
 	}
 }
 
+func TestUpsertAcceptsHackerNewsAndRejectsUnknownPlatform(t *testing.T) {
+	env := newTestEnv(t, true)
+	curated := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+
+	okPost := samplePost("https://news.ycombinator.com/item?id=42", "hn takeaway", curated)
+	okPost["platform"] = "HackerNews"
+	ok := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{okPost},
+	}, true)
+	if ok.StatusCode != http.StatusOK {
+		t.Fatalf("hackernews status = %d, want 200", ok.StatusCode)
+	}
+	var out upsertPostsResponse
+	decodeBody(t, ok, &out)
+	if len(out.Posts) != 1 || out.Posts[0].Platform != model.PlatformHackerNews {
+		t.Fatalf("platform = %+v, want hackernews", out.Posts)
+	}
+
+	bad := samplePost("https://example.com/unknown-platform", "nope", curated)
+	bad["platform"] = "myspace"
+	rejected := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{bad},
+	}, true)
+	if rejected.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown platform status = %d, want 400", rejected.StatusCode)
+	}
+}
+
+func TestUpsertPersistsRichPostContent(t *testing.T) {
+	env := newTestEnv(t, true)
+	curated := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+
+	post := samplePost("https://news.ycombinator.com/item?id=7", "rich takeaway", curated)
+	post["platform"] = "hackernews"
+	post["body"] = "  Full source post text.  "
+	post["author_avatar_url"] = "  https://cdn.example.com/ada.png  "
+	post["media_urls"] = []string{
+		"  https://cdn.example.com/one.png  ",
+		"https://cdn.example.com/two.png",
+	}
+
+	resp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{post},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("upsert status = %d, want 200", resp.StatusCode)
+	}
+	var out upsertPostsResponse
+	decodeBody(t, resp, &out)
+	if len(out.Posts) != 1 {
+		t.Fatalf("posts = %d, want 1", len(out.Posts))
+	}
+	got := out.Posts[0]
+	if got.Body != "Full source post text." {
+		t.Fatalf("body = %q, want trimmed text", got.Body)
+	}
+	if got.AuthorAvatarURL != "https://cdn.example.com/ada.png" {
+		t.Fatalf("author_avatar_url = %q, want trimmed URL", got.AuthorAvatarURL)
+	}
+	if len(got.MediaURLs) != 2 || got.MediaURLs[0] != "https://cdn.example.com/one.png" || got.MediaURLs[1] != "https://cdn.example.com/two.png" {
+		t.Fatalf("media_urls = %#v, want trimmed URLs", got.MediaURLs)
+	}
+
+	feed := env.do(t, http.MethodGet, "/v1/feed", nil, true)
+	if feed.StatusCode != http.StatusOK {
+		t.Fatalf("feed status = %d, want 200", feed.StatusCode)
+	}
+	var listed feedResponse
+	decodeBody(t, feed, &listed)
+	if len(listed.Posts) != 1 {
+		t.Fatalf("feed posts = %d, want 1", len(listed.Posts))
+	}
+	listedPost := listed.Posts[0]
+	if listedPost.Body != "Full source post text." || listedPost.AuthorAvatarURL != "https://cdn.example.com/ada.png" {
+		t.Fatalf("feed post = %+v", listedPost)
+	}
+	if len(listedPost.MediaURLs) != 2 || listedPost.MediaURLs[0] != "https://cdn.example.com/one.png" {
+		t.Fatalf("feed media_urls = %#v", listedPost.MediaURLs)
+	}
+}
+
+func TestUpsertOmitsEmptyRichPostContent(t *testing.T) {
+	env := newTestEnv(t, true)
+	curated := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+
+	resp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{samplePost("https://example.com/legacy", "legacy takeaway", curated)},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("upsert status = %d, want 200", resp.StatusCode)
+	}
+
+	assertOmitsRichContent := func(t *testing.T, raw []byte) {
+		t.Helper()
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		posts, ok := payload["posts"].([]any)
+		if !ok || len(posts) != 1 {
+			t.Fatalf("posts = %#v", payload["posts"])
+		}
+		post, ok := posts[0].(map[string]any)
+		if !ok {
+			t.Fatalf("post = %#v", posts[0])
+		}
+		for _, field := range []string{"body", "author_avatar_url", "media_urls"} {
+			if _, exists := post[field]; exists {
+				t.Fatalf("omitted field %s present in %#v", field, post)
+			}
+		}
+	}
+
+	upsertRaw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOmitsRichContent(t, upsertRaw)
+
+	feed := env.do(t, http.MethodGet, "/v1/feed", nil, true)
+	feedRaw, err := io.ReadAll(feed.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOmitsRichContent(t, feedRaw)
+}
+
+func TestUpsertRejectsInvalidRichPostContent(t *testing.T) {
+	env := newTestEnv(t, true)
+	curated := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+
+	postError := func(t *testing.T, mutate func(map[string]any)) string {
+		t.Helper()
+		post := samplePost("https://example.com/rich-invalid", "invalid rich content", curated)
+		mutate(post)
+		resp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+			"posts": []map[string]any{post},
+		}, true)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", resp.StatusCode)
+		}
+		var body map[string]string
+		decodeBody(t, resp, &body)
+		if body["error"] == "" {
+			t.Fatal("expected validation error message")
+		}
+		return body["error"]
+	}
+
+	tooLong := postError(t, func(post map[string]any) {
+		post["body"] = strings.Repeat("世", 10001)
+	})
+	if !strings.Contains(tooLong, "body cannot exceed 10000 characters") {
+		t.Fatalf("long body error = %q", tooLong)
+	}
+
+	okBody := samplePost("https://example.com/rich-body-limit", "body at limit", curated)
+	okBody["body"] = strings.Repeat("世", 10000)
+	ok := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{okBody},
+	}, true)
+	if ok.StatusCode != http.StatusOK {
+		t.Fatalf("10000-rune body status = %d, want 200", ok.StatusCode)
+	}
+
+	for _, avatar := range []string{"javascript:alert(1)", "ftp://cdn.example.com/a.png", "data:image/png;base64,abc", "https://", "/relative/avatar.png", "not a url"} {
+		errMsg := postError(t, func(post map[string]any) {
+			post["author_avatar_url"] = avatar
+		})
+		if !strings.Contains(errMsg, "author_avatar_url must be an absolute http or https URL with a host") {
+			t.Fatalf("avatar %q error = %q", avatar, errMsg)
+		}
+	}
+
+	tooMany := postError(t, func(post map[string]any) {
+		post["media_urls"] = []string{
+			"https://cdn.example.com/1.png",
+			"https://cdn.example.com/2.png",
+			"https://cdn.example.com/3.png",
+			"https://cdn.example.com/4.png",
+			"https://cdn.example.com/5.png",
+		}
+	})
+	if !strings.Contains(tooMany, "media_urls cannot exceed 4 items") {
+		t.Fatalf("media_urls overflow error = %q", tooMany)
+	}
+
+	emptyMedia := postError(t, func(post map[string]any) {
+		post["media_urls"] = []string{"https://cdn.example.com/ok.png", "   "}
+	})
+	if !strings.Contains(emptyMedia, "media_urls") {
+		t.Fatalf("empty media error = %q", emptyMedia)
+	}
+
+	for _, media := range []string{"javascript:alert(1)", "ftp://cdn.example.com/a.png", "https://", "not-a-url"} {
+		errMsg := postError(t, func(post map[string]any) {
+			post["media_urls"] = []string{media}
+		})
+		if !strings.Contains(errMsg, "media_urls must be an absolute http or https URL with a host") {
+			t.Fatalf("media %q error = %q", media, errMsg)
+		}
+	}
+
+	feed := env.do(t, http.MethodGet, "/v1/feed", nil, true)
+	var listed feedResponse
+	decodeBody(t, feed, &listed)
+	if len(listed.Posts) != 1 || listed.Posts[0].Summary != "body at limit" {
+		t.Fatalf("rejected posts leaked into feed: %+v", listed.Posts)
+	}
+}
+
 func TestRoleScopedKeysEndpointMatrix(t *testing.T) {
 	const (
 		userKey    = "matrix-user-key"

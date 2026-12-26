@@ -313,6 +313,11 @@ func clonePost(p model.Post) model.Post {
 	} else {
 		p.Tags = []string{}
 	}
+	if p.MediaURLs != nil {
+		media := make([]string, len(p.MediaURLs))
+		copy(media, p.MediaURLs)
+		p.MediaURLs = media
+	}
 	return p
 }
 
