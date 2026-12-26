@@ -1,6 +1,9 @@
 import Foundation
 
 public enum WebURL {
+    /// Upper bound for HTTP(S) URLs accepted from untrusted sources.
+    public static let maxHTTPURLLength = 2_048
+
     public static func safariURL(from url: URL) -> URL? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return nil
@@ -17,7 +20,7 @@ public enum WebURL {
         return safariURL(from: url)
     }
 
-    /// HTTP(S) URL with a host and no embedded credentials. Invalid values return `nil`.
+    /// HTTP(S) URL with a host, no embedded credentials, and a bounded length. Invalid values return `nil`.
     public static func httpURL(from url: URL) -> URL? {
         guard safariURL(from: url) != nil else { return nil }
         if url.user != nil || url.password != nil {
@@ -27,12 +30,15 @@ public enum WebURL {
            components.user != nil || components.password != nil {
             return nil
         }
+        guard url.absoluteString.count <= maxHTTPURLLength else { return nil }
         return url
     }
 
     public static func httpURL(from string: String) -> URL? {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let url = URL(string: trimmed) else { return nil }
+        guard !trimmed.isEmpty, trimmed.count <= maxHTTPURLLength, let url = URL(string: trimmed) else {
+            return nil
+        }
         return httpURL(from: url)
     }
 }
