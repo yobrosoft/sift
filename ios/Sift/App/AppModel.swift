@@ -167,9 +167,7 @@ final class AppModel {
     func bootstrap() async {
         await configureAuthSession()
         await authSession.setInvalidationHandler { [weak self] in
-            await MainActor.run {
-                self?.handleSessionInvalidated()
-            }
+            await self?.handleSessionInvalidated()
         }
 
         guard hasBackendURL else {
@@ -443,7 +441,7 @@ final class AppModel {
         await authSession.configure(baseURL: configuration?.baseURL)
     }
 
-    private func handleSessionInvalidated() {
+    private func handleSessionInvalidated() async {
         applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
     }
 

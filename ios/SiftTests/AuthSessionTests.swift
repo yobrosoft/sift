@@ -90,8 +90,6 @@ final class AuthSessionTests: XCTestCase {
                 lock.lock()
                 refreshCalls += 1
                 lock.unlock()
-                let object = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
-                XCTAssertEqual(object?["refresh_token"] as? String, "refresh-1")
                 Thread.sleep(forTimeInterval: 0.05)
                 return .init(
                     status: 200,
@@ -148,6 +146,9 @@ final class AuthSessionTests: XCTestCase {
 
         XCTAssertEqual(refreshCalls, 1)
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/auth/refresh"), 1)
+        let refreshBody = MockURLProtocol.requests(path: "/v1/auth/refresh").first?.body ?? Data()
+        let refreshObject = try JSONSerialization.jsonObject(with: refreshBody) as? [String: Any]
+        XCTAssertEqual(refreshObject?["refresh_token"] as? String, "refresh-1")
         XCTAssertEqual(try secrets.string(for: AuthSessionManager.refreshTokenAccount), "refresh-2")
 
         let reused = try await manager.refreshIfNeeded(failedAccessToken: "access-1")
