@@ -72,10 +72,12 @@ struct SignInView: View {
 
     private func saveURL() {
         errorMessage = nil
-        do {
-            try model.saveSettings(baseURLString: baseURLString)
-        } catch {
-            errorMessage = error.localizedDescription
+        Task {
+            do {
+                try await model.saveSettings(baseURLString: baseURLString)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

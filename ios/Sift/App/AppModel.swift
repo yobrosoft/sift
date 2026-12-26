@@ -123,17 +123,24 @@ final class AppModel {
         safariURL = url
     }
 
-    func saveSettings(baseURLString: String) throws {
+    func saveSettings(baseURLString: String) async throws {
         let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             _ = try SiftAPIConfiguration.parse(baseURLString: trimmed)
+        }
+        let previous = settings.baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let urlChanged = previous != trimmed
+        if urlChanged {
+            await configureAuthSession()
+            await authSession.logout()
+            applySignedOutState(message: nil)
         }
         try settingsStore.save(AppSettings(baseURLString: trimmed))
         settings = try settingsStore.load()
         settingsGeneration += 1
         feedGeneration += 1
         resetLoadedContent()
-        Task { await configureAuthSession() }
+        await configureAuthSession()
     }
 
     func signInWithApple(identityToken: String) async {
@@ -420,6 +427,8 @@ final class AppModel {
             _ = try await authSession.restoreSession()
             isSignedIn = true
             sessionMessage = nil
+        } catch is CancellationError {
+            return
         } catch {
             if isSessionExpired(error) {
                 applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)

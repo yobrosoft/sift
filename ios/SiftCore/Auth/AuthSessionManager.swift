@@ -19,6 +19,7 @@ public actor AuthSessionManager: AccessTokenProviding {
     private var userID: String?
     private var inFlightRefresh: Task<AuthSession, Error>?
     private var invalidationHandler: (@Sendable () async -> Void)?
+    private var sessionGeneration: UInt64 = 0
 
     public init(
         secrets: SecretStore,
@@ -36,6 +37,11 @@ public actor AuthSessionManager: AccessTokenProviding {
     }
 
     public func configure(baseURL: URL?) {
+        if self.baseURL != baseURL {
+            sessionGeneration += 1
+            inFlightRefresh?.cancel()
+            inFlightRefresh = nil
+        }
         self.baseURL = baseURL
     }
 
@@ -60,9 +66,14 @@ public actor AuthSessionManager: AccessTokenProviding {
         guard !trimmed.isEmpty else {
             throw SiftAPIError.unauthorized
         }
+        sessionGeneration += 1
+        inFlightRefresh?.cancel()
+        inFlightRefresh = nil
+        let generation = sessionGeneration
         let client = try makeUnauthenticatedClient()
         let response = try await client.signInWithApple(identityToken: trimmed)
-        return try persist(response)
+        try ensureCurrent(generation)
+        return try persist(response, generation: generation)
     }
 
     public func restoreSession() async throws -> AuthSession {
@@ -81,16 +92,21 @@ public actor AuthSessionManager: AccessTokenProviding {
     }
 
     public func logout() async {
+        sessionGeneration += 1
         let refreshToken = (try? secrets.string(for: Self.refreshTokenAccount)) ?? ""
-        if !refreshToken.isEmpty, baseURL != nil {
-            if let client = try? makeUnauthenticatedClient() {
-                try? await client.logout(refreshToken: refreshToken)
-            }
-        }
+        let logoutBaseURL = baseURL
         clearLocalSession()
+        guard !refreshToken.isEmpty, let logoutBaseURL else { return }
+        let client = SiftAPIClient(
+            configuration: SiftAPIConfiguration(baseURL: logoutBaseURL),
+            tokenProvider: nil,
+            session: session
+        )
+        try? await client.logout(refreshToken: refreshToken)
     }
 
     public func clearLocalSession() {
+        sessionGeneration += 1
         inFlightRefresh?.cancel()
         inFlightRefresh = nil
         accessToken = nil
@@ -121,23 +137,25 @@ public actor AuthSessionManager: AccessTokenProviding {
             return try await inFlightRefresh.value
         }
 
-        let task = Task { try await self.performRefresh() }
+        let generation = sessionGeneration
+        let task = Task { try await self.performRefresh(generation: generation) }
         inFlightRefresh = task
         do {
             let session = try await task.value
-            if inFlightRefresh == task {
+            if generation == sessionGeneration, inFlightRefresh == task {
                 inFlightRefresh = nil
             }
             return session
         } catch {
-            if inFlightRefresh == task {
+            if generation == sessionGeneration, inFlightRefresh == task {
                 inFlightRefresh = nil
             }
             throw error
         }
     }
 
-    private func performRefresh() async throws -> AuthSession {
+    private func performRefresh(generation: UInt64) async throws -> AuthSession {
+        try ensureCurrent(generation)
         guard let refreshToken = try secrets.string(for: Self.refreshTokenAccount)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
             !refreshToken.isEmpty
@@ -148,18 +166,25 @@ public actor AuthSessionManager: AccessTokenProviding {
         let client = try makeUnauthenticatedClient()
         do {
             let response = try await client.refreshSession(refreshToken: refreshToken)
-            return try persist(response)
+            try ensureCurrent(generation)
+            return try persist(response, generation: generation)
         } catch let error as SiftAPIError {
             if case .unauthorized = error {
+                try ensureCurrent(generation)
                 clearLocalSession()
                 await invalidationHandler?()
                 throw SiftAPIError.sessionExpired
             }
+            try ensureCurrent(generation)
+            throw error
+        } catch {
+            try ensureCurrent(generation)
             throw error
         }
     }
 
-    private func persist(_ response: AuthTokenResponse) throws -> AuthSession {
+    private func persist(_ response: AuthTokenResponse, generation: UInt64) throws -> AuthSession {
+        try ensureCurrent(generation)
         let refresh = response.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let access = response.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !refresh.isEmpty, !access.isEmpty else {
@@ -176,6 +201,12 @@ public actor AuthSessionManager: AccessTokenProviding {
         accessToken = access
         accessTokenExpiresAt = now().addingTimeInterval(ttl)
         return AuthSession(accessToken: access, expiresAt: accessTokenExpiresAt ?? now(), userId: userID)
+    }
+
+    private func ensureCurrent(_ generation: UInt64) throws {
+        if generation != sessionGeneration || Task.isCancelled {
+            throw CancellationError()
+        }
     }
 
     private func currentSession() -> AuthSession? {

@@ -66,15 +66,17 @@ struct SettingsView: View {
     private func save() {
         errorMessage = nil
         savedMessage = nil
-        do {
-            if !baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                _ = try SiftAPIConfiguration.parse(baseURLString: baseURLString)
+        Task {
+            do {
+                if !baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    _ = try SiftAPIConfiguration.parse(baseURLString: baseURLString)
+                }
+                try await model.saveSettings(baseURLString: baseURLString)
+                savedMessage = "Saved."
+                await model.bootstrap()
+            } catch {
+                errorMessage = error.localizedDescription
             }
-            try model.saveSettings(baseURLString: baseURLString)
-            savedMessage = "Saved."
-            Task { await model.bootstrap() }
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 }

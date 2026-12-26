@@ -55,7 +55,7 @@ final class AppModelTests: XCTestCase {
             secrets: secrets,
             session: MockURLProtocol.makeSession()
         )
-        try model.saveSettings(baseURLString: "https://sift.test")
+        try await model.saveSettings(baseURLString: "https://sift.test")
         await model.signInWithApple(identityToken: "apple-identity-token")
 
         XCTAssertTrue(model.isSignedIn)
@@ -192,6 +192,56 @@ final class AppModelTests: XCTestCase {
 
         XCTAssertFalse(model.isSignedIn)
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/auth/logout"), 1)
+    }
+
+    func testChangingBaseURLClearsSessionAndDoesNotSendOldTokensToNewHost() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                XCTAssertEqual(request.url?.host, "sift-a.test")
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let secrets = InMemorySecretStore()
+        let model = AppModel(
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            secrets: secrets,
+            session: MockURLProtocol.makeSession()
+        )
+        try await signIn(model, baseURLString: "https://sift-a.test")
+        XCTAssertTrue(model.isSignedIn)
+
+        try await model.saveSettings(baseURLString: "https://sift-b.test")
+        await model.bootstrap()
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertEqual(model.settings.baseURLString, "https://sift-b.test")
+        XCTAssertNil(try secrets.string(for: AuthSessionManager.refreshTokenAccount))
+        XCTAssertTrue(model.posts.isEmpty)
+
+        let newHostRequests = [
+            "/v1/feed",
+            "/v1/instructions",
+            "/v1/refresh",
+            "/v1/auth/apple",
+            "/v1/auth/refresh",
+            "/v1/auth/logout",
+        ].flatMap { MockURLProtocol.requests(path: $0) }
+            .filter { $0.request.url?.host == "sift-b.test" }
+        XCTAssertTrue(newHostRequests.isEmpty)
+        for recorded in newHostRequests {
+            XCTAssertNotEqual(recorded.request.value(forHTTPHeaderField: "Authorization"), "Bearer test-access-token")
+            if let body = recorded.body,
+               let object = try JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                XCTAssertNotEqual(object["refresh_token"] as? String, "test-refresh-token")
+            }
+        }
+        XCTAssertEqual(MockURLProtocol.requests(path: "/v1/auth/logout").first?.request.url?.host, "sift-a.test")
     }
 
     func testSaveSettingsClearsInstructionsDraft() async throws {
@@ -658,7 +708,7 @@ final class AppModelTests: XCTestCase {
     }
 
     private func signIn(_ model: AppModel, baseURLString: String) async throws {
-        try model.saveSettings(baseURLString: baseURLString)
+        try await model.saveSettings(baseURLString: baseURLString)
         try await model.applyAuthenticatedSessionForTesting(
             accessToken: "test-access-token",
             refreshToken: "test-refresh-token"

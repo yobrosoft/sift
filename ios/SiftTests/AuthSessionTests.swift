@@ -290,6 +290,96 @@ final class AuthSessionTests: XCTestCase {
         XCTAssertFalse(hasValidAccessToken)
     }
 
+    func testLogoutDuringInFlightRefreshLeavesSessionCleared() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let refreshStarted = expectation(description: "refresh started")
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/auth/refresh" {
+                refreshStarted.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/refresh" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.tokenJSON(access: "access-2", refresh: "refresh-2").utf8),
+                    hold: hold
+                )
+            }
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            return .init(status: 500, headers: [:], body: Data())
+        }
+
+        let secrets = InMemorySecretStore()
+        try secrets.set("refresh-1", for: AuthSessionManager.refreshTokenAccount)
+        let manager = AuthSessionManager(secrets: secrets, session: MockURLProtocol.makeSession())
+        await manager.configure(baseURL: URL(string: "https://sift.test")!)
+
+        let refresh = Task { try await manager.restoreSession() }
+        await fulfillment(of: [refreshStarted], timeout: 2)
+
+        await manager.logout()
+        hold.signal()
+        _ = try? await refresh.value
+
+        XCTAssertNil(try secrets.string(for: AuthSessionManager.refreshTokenAccount))
+        XCTAssertNil(try secrets.string(for: AuthSessionManager.userIDAccount))
+        let hasRefreshToken = await manager.hasRefreshToken()
+        let hasValidAccessToken = await manager.hasValidAccessToken()
+        XCTAssertFalse(hasRefreshToken)
+        XCTAssertFalse(hasValidAccessToken)
+    }
+
+    func testStaleRefreshUnauthorizedDoesNotClearFreshSignIn() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let refreshStarted = expectation(description: "stale refresh started")
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/auth/refresh" {
+                refreshStarted.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/refresh" {
+                return .init(
+                    status: 401,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"error":"unauthorized"}"#.utf8),
+                    hold: hold
+                )
+            }
+            if request.url?.path == "/v1/auth/apple" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.tokenJSON(access: "access-new", refresh: "refresh-new").utf8)
+                )
+            }
+            return .init(status: 500, headers: [:], body: Data())
+        }
+
+        let secrets = InMemorySecretStore()
+        try secrets.set("refresh-1", for: AuthSessionManager.refreshTokenAccount)
+        let manager = AuthSessionManager(secrets: secrets, session: MockURLProtocol.makeSession())
+        await manager.configure(baseURL: URL(string: "https://sift.test")!)
+
+        let staleRefresh = Task { try await manager.restoreSession() }
+        await fulfillment(of: [refreshStarted], timeout: 2)
+
+        let signedIn = try await manager.signInWithApple(identityToken: "apple-identity-token")
+        XCTAssertEqual(signedIn.accessToken, "access-new")
+        hold.signal()
+        _ = try? await staleRefresh.value
+
+        XCTAssertEqual(try secrets.string(for: AuthSessionManager.refreshTokenAccount), "refresh-new")
+        let currentAccessToken = try await manager.currentAccessToken()
+        let hasValidAccessToken = await manager.hasValidAccessToken()
+        XCTAssertEqual(currentAccessToken, "access-new")
+        XCTAssertTrue(hasValidAccessToken)
+    }
+
     func testTokensAreNeverWrittenToUserDefaults() async throws {
         let suite = "sift.auth.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
