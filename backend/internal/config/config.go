@@ -17,22 +17,24 @@ const (
 )
 
 type Config struct {
-	Port              string
-	APIKey            string
-	CuratorAPIKey     string
-	ProbeAPIKey       string
-	UserID            string
-	Store             string
-	GCPProject        string
-	FirestoreDatabase string
-	WebhookURL        string
-	WebhookSecret     string
-	RefreshCooldown   time.Duration
-	FeedDefaultLimit  int
-	FeedMaxLimit      int
-	JWTSigningKey     string
-	AppleAudience     string
-	AppleUserMap      map[string]string
+	Port                 string
+	APIKey               string
+	CuratorAPIKey        string
+	ProbeAPIKey          string
+	UserID               string
+	Store                string
+	GCPProject           string
+	FirestoreDatabase    string
+	WebhookURL           string
+	WebhookSecret        string
+	RefreshCooldown      time.Duration
+	FeedDefaultLimit     int
+	FeedMaxLimit         int
+	JWTSigningKey        string
+	AppleAudience        string
+	AppleUserMap         map[string]string
+	AppleAutoProvision   bool
+	AppleAutoClaimUserID string
 }
 
 func Load() (Config, error) {
@@ -68,6 +70,27 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.AppleUserMap = userMap
+
+	autoProvision, err := parseOptionalBool("SIFT_APPLE_AUTO_PROVISION", os.Getenv("SIFT_APPLE_AUTO_PROVISION"))
+	if err != nil {
+		return Config{}, err
+	}
+	if autoProvision != nil {
+		cfg.AppleAutoProvision = *autoProvision
+	} else {
+		cfg.AppleAutoProvision = len(cfg.AppleUserMap) == 0
+	}
+	cfg.AppleAutoClaimUserID = strings.TrimSpace(os.Getenv("SIFT_APPLE_AUTO_CLAIM_USER_ID"))
+	if cfg.AppleAutoClaimUserID != "" {
+		if err := auth.ValidateUserID(cfg.AppleAutoClaimUserID); err != nil {
+			return Config{}, fmt.Errorf("SIFT_APPLE_AUTO_CLAIM_USER_ID is not a valid user id")
+		}
+		for _, userID := range cfg.AppleUserMap {
+			if userID == cfg.AppleAutoClaimUserID {
+				return Config{}, fmt.Errorf("SIFT_APPLE_AUTO_CLAIM_USER_ID conflicts with SIFT_APPLE_USER_MAP")
+			}
+		}
+	}
 	if cfg.UserID == "" {
 		return Config{}, fmt.Errorf("SIFT_USER_ID is required")
 	}
@@ -146,6 +169,21 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func parseOptionalBool(name, raw string) (*bool, error) {
+	switch strings.TrimSpace(raw) {
+	case "":
+		return nil, nil
+	case "true":
+		v := true
+		return &v, nil
+	case "false":
+		v := false
+		return &v, nil
+	default:
+		return nil, fmt.Errorf("%s must be true or false", name)
+	}
 }
 
 func validateWebhookURL(raw string) error {

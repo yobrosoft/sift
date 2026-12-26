@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,9 +12,11 @@ import (
 
 // Memory is an in-process Store for tests and local development without GCP.
 type Memory struct {
-	mu       sync.Mutex
-	users    map[string]*memoryUser
-	sessions map[string]Session
+	mu              sync.Mutex
+	users           map[string]*memoryUser
+	sessions        map[string]Session
+	appleIdentities map[string]AppleIdentity
+	appleClaims     map[string]AppleIdentityClaim
 }
 
 type memoryUser struct {
@@ -24,8 +27,10 @@ type memoryUser struct {
 
 func NewMemory() *Memory {
 	return &Memory{
-		users:    make(map[string]*memoryUser),
-		sessions: make(map[string]Session),
+		users:           make(map[string]*memoryUser),
+		sessions:        make(map[string]Session),
+		appleIdentities: make(map[string]AppleIdentity),
+		appleClaims:     make(map[string]AppleIdentityClaim),
 	}
 }
 
@@ -152,6 +157,17 @@ func (m *Memory) CreateSession(_ context.Context, session Session) error {
 	return nil
 }
 
+func (m *Memory) GetRefreshSession(_ context.Context, tokenHash string) (Session, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	current, ok := m.sessions[tokenHash]
+	if !ok {
+		return Session{}, ErrRefreshNotFound
+	}
+	return cloneSession(current), nil
+}
+
 func (m *Memory) RotateRefreshSession(_ context.Context, tokenHash string, now time.Time, next Session) (Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -212,6 +228,77 @@ func (m *Memory) revokeFamilyLocked(familyID string, now time.Time) {
 		session.RevokedAt = &now
 		m.sessions[hash] = session
 	}
+}
+
+func (m *Memory) ResolveOrCreateAppleUser(_ context.Context, appleSub, claimUserID string) (string, error) {
+	appleSub, claimUserID, err := normalizeAppleProvision(appleSub, claimUserID)
+	if err != nil {
+		return "", err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	hash := AppleSubHash(appleSub)
+	if rec, ok := m.appleIdentities[hash]; ok {
+		return rec.UserID, nil
+	}
+
+	now := time.Now().UTC()
+	userID := AutoProvisionedAppleUserID(appleSub)
+	if claimUserID != "" {
+		if _, claimed := m.appleClaims[claimUserID]; !claimed {
+			m.appleClaims[claimUserID] = AppleIdentityClaim{
+				AppleSubHash: hash,
+				UserID:       claimUserID,
+				CreatedAt:    now,
+			}
+			userID = claimUserID
+		}
+	}
+	m.appleIdentities[hash] = AppleIdentity{
+		AppleSub:  appleSub,
+		UserID:    userID,
+		CreatedAt: now,
+	}
+	return userID, nil
+}
+
+func (m *Memory) LookupAppleUser(_ context.Context, appleSub string) (string, bool, error) {
+	appleSub = strings.TrimSpace(appleSub)
+	if appleSub == "" {
+		return "", false, ErrAppleSubjectRequired
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, ok := m.appleIdentities[AppleSubHash(appleSub)]
+	if !ok {
+		return "", false, nil
+	}
+	return rec.UserID, true, nil
+}
+
+// RemoveAppleIdentity deletes a stored Apple mapping. Tests use this to simulate revocation.
+func (m *Memory) RemoveAppleIdentity(appleSub string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.appleIdentities, AppleSubHash(strings.TrimSpace(appleSub)))
+}
+
+// RemapAppleIdentity overwrites the user id for an existing Apple mapping.
+func (m *Memory) RemapAppleIdentity(appleSub, userID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	hash := AppleSubHash(strings.TrimSpace(appleSub))
+	rec, ok := m.appleIdentities[hash]
+	if !ok {
+		return
+	}
+	rec.UserID = userID
+	m.appleIdentities[hash] = rec
 }
 
 func (m *Memory) Ping(context.Context) error { return nil }

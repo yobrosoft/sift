@@ -29,39 +29,43 @@ func (realClock) Now() time.Time { return time.Now().UTC() }
 
 // Options configures the HTTP API.
 type Options struct {
-	Store            store.Store
-	Auth             auth.Middleware
-	Webhook          webhook.Client
-	Logger           *slog.Logger
-	Clock            Clock
-	RefreshCooldown  time.Duration
-	FeedDefaultLimit int
-	FeedMaxLimit     int
-	ReadyTimeout     time.Duration
-	ReadyCacheTTL    time.Duration
-	AppleVerifier    *auth.AppleVerifier
-	AppleUsers       map[string]string
-	JWTSigningKey    string
+	Store                store.Store
+	Auth                 auth.Middleware
+	Webhook              webhook.Client
+	Logger               *slog.Logger
+	Clock                Clock
+	RefreshCooldown      time.Duration
+	FeedDefaultLimit     int
+	FeedMaxLimit         int
+	ReadyTimeout         time.Duration
+	ReadyCacheTTL        time.Duration
+	AppleVerifier        *auth.AppleVerifier
+	AppleUsers           map[string]string
+	AppleAutoProvision   bool
+	AppleAutoClaimUserID string
+	JWTSigningKey        string
 }
 
 // Server is the Sift REST API.
 type Server struct {
-	store            store.Store
-	auth             auth.Middleware
-	webhook          webhook.Client
-	logger           *slog.Logger
-	clock            Clock
-	refreshCooldown  time.Duration
-	feedDefaultLimit int
-	feedMaxLimit     int
-	readyTimeout     time.Duration
-	readyCacheTTL    time.Duration
-	readyMu          sync.Mutex
-	readyOKUntil     time.Time
-	handler          http.Handler
-	appleVerifier    *auth.AppleVerifier
-	appleUsers       map[string]string
-	jwtSigningKey    string
+	store                store.Store
+	auth                 auth.Middleware
+	webhook              webhook.Client
+	logger               *slog.Logger
+	clock                Clock
+	refreshCooldown      time.Duration
+	feedDefaultLimit     int
+	feedMaxLimit         int
+	readyTimeout         time.Duration
+	readyCacheTTL        time.Duration
+	readyMu              sync.Mutex
+	readyOKUntil         time.Time
+	handler              http.Handler
+	appleVerifier        *auth.AppleVerifier
+	appleUsers           map[string]string
+	appleAutoProvision   bool
+	appleAutoClaimUserID string
+	jwtSigningKey        string
 }
 
 func NewServer(opts Options) *Server {
@@ -95,19 +99,21 @@ func NewServer(opts Options) *Server {
 	}
 
 	s := &Server{
-		store:            opts.Store,
-		auth:             opts.Auth,
-		webhook:          opts.Webhook,
-		logger:           opts.Logger,
-		clock:            opts.Clock,
-		refreshCooldown:  opts.RefreshCooldown,
-		feedDefaultLimit: opts.FeedDefaultLimit,
-		feedMaxLimit:     opts.FeedMaxLimit,
-		readyTimeout:     opts.ReadyTimeout,
-		readyCacheTTL:    opts.ReadyCacheTTL,
-		appleVerifier:    opts.AppleVerifier,
-		appleUsers:       opts.AppleUsers,
-		jwtSigningKey:    opts.JWTSigningKey,
+		store:                opts.Store,
+		auth:                 opts.Auth,
+		webhook:              opts.Webhook,
+		logger:               opts.Logger,
+		clock:                opts.Clock,
+		refreshCooldown:      opts.RefreshCooldown,
+		feedDefaultLimit:     opts.FeedDefaultLimit,
+		feedMaxLimit:         opts.FeedMaxLimit,
+		readyTimeout:         opts.ReadyTimeout,
+		readyCacheTTL:        opts.ReadyCacheTTL,
+		appleVerifier:        opts.AppleVerifier,
+		appleUsers:           opts.AppleUsers,
+		appleAutoProvision:   opts.AppleAutoProvision,
+		appleAutoClaimUserID: opts.AppleAutoClaimUserID,
+		jwtSigningKey:        opts.JWTSigningKey,
 	}
 
 	mux := http.NewServeMux()

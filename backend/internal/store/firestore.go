@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -47,6 +48,14 @@ func (s *Firestore) instructionsDoc(userID string) *firestore.DocumentRef {
 
 func (s *Firestore) sessionDoc(tokenHash string) *firestore.DocumentRef {
 	return s.client.Collection("sessions").Doc(tokenHash)
+}
+
+func (s *Firestore) appleIdentityDoc(appleSubHash string) *firestore.DocumentRef {
+	return s.client.Collection("apple_identities").Doc(appleSubHash)
+}
+
+func (s *Firestore) appleClaimDoc(userID string) *firestore.DocumentRef {
+	return s.client.Collection("apple_identity_claims").Doc(userID)
 }
 
 func (s *Firestore) ListPosts(ctx context.Context, userID string, limit int, cursor *FeedCursor) ([]model.Post, *FeedCursor, error) {
@@ -212,6 +221,24 @@ func (s *Firestore) CreateSession(ctx context.Context, session Session) error {
 	return nil
 }
 
+func (s *Firestore) GetRefreshSession(ctx context.Context, tokenHash string) (Session, error) {
+	snap, err := s.sessionDoc(tokenHash).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return Session{}, ErrRefreshNotFound
+		}
+		return Session{}, fmt.Errorf("get refresh session: %w", err)
+	}
+	if !snap.Exists() {
+		return Session{}, ErrRefreshNotFound
+	}
+	var current Session
+	if err := snap.DataTo(&current); err != nil {
+		return Session{}, fmt.Errorf("decode refresh session: %w", err)
+	}
+	return current, nil
+}
+
 func (s *Firestore) RotateRefreshSession(ctx context.Context, tokenHash string, now time.Time, next Session) (Session, error) {
 	var current Session
 	var replay bool
@@ -341,6 +368,88 @@ func (s *Firestore) revokeFamilyTx(tx *firestore.Transaction, familyID string, n
 		}
 	}
 	return nil
+}
+
+func (s *Firestore) ResolveOrCreateAppleUser(ctx context.Context, appleSub, claimUserID string) (string, error) {
+	appleSub, claimUserID, err := normalizeAppleProvision(appleSub, claimUserID)
+	if err != nil {
+		return "", err
+	}
+
+	hash := AppleSubHash(appleSub)
+	var userID string
+	err = s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		idRef := s.appleIdentityDoc(hash)
+		snap, err := tx.Get(idRef)
+		if err != nil && status.Code(err) != codes.NotFound {
+			return err
+		}
+		if err == nil && snap.Exists() {
+			var rec AppleIdentity
+			if err := snap.DataTo(&rec); err != nil {
+				return err
+			}
+			if rec.UserID == "" {
+				return fmt.Errorf("apple identity %s is missing user_id", hash)
+			}
+			userID = rec.UserID
+			return nil
+		}
+
+		now := time.Now().UTC()
+		userID = AutoProvisionedAppleUserID(appleSub)
+		if claimUserID != "" {
+			claimRef := s.appleClaimDoc(claimUserID)
+			claimSnap, err := tx.Get(claimRef)
+			if err != nil && status.Code(err) != codes.NotFound {
+				return err
+			}
+			if err != nil || !claimSnap.Exists() {
+				if err := tx.Set(claimRef, AppleIdentityClaim{
+					AppleSubHash: hash,
+					UserID:       claimUserID,
+					CreatedAt:    now,
+				}); err != nil {
+					return err
+				}
+				userID = claimUserID
+			}
+		}
+		return tx.Set(idRef, AppleIdentity{
+			AppleSub:  appleSub,
+			UserID:    userID,
+			CreatedAt: now,
+		})
+	})
+	if err != nil {
+		return "", fmt.Errorf("resolve apple user: %w", err)
+	}
+	return userID, nil
+}
+
+func (s *Firestore) LookupAppleUser(ctx context.Context, appleSub string) (string, bool, error) {
+	appleSub = strings.TrimSpace(appleSub)
+	if appleSub == "" {
+		return "", false, ErrAppleSubjectRequired
+	}
+	snap, err := s.appleIdentityDoc(AppleSubHash(appleSub)).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("lookup apple user: %w", err)
+	}
+	if !snap.Exists() {
+		return "", false, nil
+	}
+	var rec AppleIdentity
+	if err := snap.DataTo(&rec); err != nil {
+		return "", false, fmt.Errorf("decode apple identity: %w", err)
+	}
+	if rec.UserID == "" {
+		return "", false, fmt.Errorf("apple identity is missing user_id")
+	}
+	return rec.UserID, true, nil
 }
 
 // Ping performs a lightweight Firestore read. A missing sentinel document still
