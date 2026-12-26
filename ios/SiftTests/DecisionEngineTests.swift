@@ -93,9 +93,117 @@ final class DecisionEngineTests: XCTestCase {
         XCTAssertTrue(firstID.hasPrefix("local-"))
         XCTAssertEqual(firstID.count, "local-".count + 64)
         XCTAssertEqual(
-            SHA256Digest.hex(of: Data("abc".utf8)),
+            LocalPostID.sha256Hex("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         )
+    }
+
+    func testBoundedCandidatesFiltersExistingURLsBeforeCap() {
+        let existing = LocalPostID.canonicalKey(for: URL(string: "https://example.com/seen")!)
+        let candidates = [
+            CandidatePost(platform: .hackernews, title: "Seen", url: URL(string: "https://example.com/seen?utm_source=hn")!),
+            CandidatePost(platform: .hackernews, title: "Fresh", url: URL(string: "https://example.com/fresh")!),
+        ]
+
+        let bounded = DecisionPromptBuilder.boundedCandidates(
+            candidates,
+            excludingCanonicalKeys: [existing]
+        )
+        XCTAssertEqual(bounded.map(\.title), ["Fresh"])
+    }
+
+    func testBoundedCandidatesInterleavesSourcesBeforeCap() {
+        let hn = UUID()
+        let yt = UUID()
+        var candidates: [CandidatePost] = []
+        for index in 0..<12 {
+            candidates.append(
+                CandidatePost(
+                    platform: .hackernews,
+                    title: "HN \(index)",
+                    url: URL(string: "https://example.com/hn-\(index)")!,
+                    sourceID: hn
+                )
+            )
+        }
+        for index in 0..<12 {
+            candidates.append(
+                CandidatePost(
+                    platform: .youtube,
+                    title: "YT \(index)",
+                    url: URL(string: "https://example.com/yt-\(index)")!,
+                    sourceID: yt
+                )
+            )
+        }
+
+        let bounded = DecisionPromptBuilder.boundedCandidates(candidates)
+        XCTAssertEqual(bounded.count, DecisionEngineLimits.maxCandidatesPerRefresh)
+        XCTAssertEqual(bounded.prefix(4).map(\.title), ["HN 0", "YT 0", "HN 1", "YT 1"])
+        XCTAssertTrue(bounded.contains(where: { $0.title.hasPrefix("YT") }))
+        XCTAssertEqual(bounded.filter { $0.sourceID == hn }.count, 8)
+        XCTAssertEqual(bounded.filter { $0.sourceID == yt }.count, 8)
+    }
+
+    func testPartialCandidateFailureKeepsSuccessfulDecisions() async throws {
+        let kept = CandidatePost(
+            platform: .hackernews,
+            title: "Kept",
+            url: URL(string: "https://example.com/kept")!
+        )
+        let bad = CandidatePost(
+            platform: .hackernews,
+            title: "Bad",
+            url: URL(string: "https://example.com/bad")!
+        )
+        let engine = AppleIntelligenceDecisionEngine(
+            availabilityProvider: { .available },
+            candidateEvaluator: { candidate, _ in
+                if candidate.title == "Bad" {
+                    throw DecisionEngineError.evaluationFailed("guardrail")
+                }
+                return CandidateDecision(candidate: candidate, keep: true, summary: "Kept summary.")
+            }
+        )
+
+        let decisions = try await engine.decide(candidates: [kept, bad], instructions: "Keep useful posts.")
+        XCTAssertEqual(decisions.map(\.candidate.title), ["Kept"])
+        XCTAssertEqual(decisions.first?.keep, true)
+    }
+
+    func testAllCandidateFailuresSurfaceEvaluationError() async {
+        let engine = AppleIntelligenceDecisionEngine(
+            availabilityProvider: { .available },
+            candidateEvaluator: { _, _ in
+                throw DecisionEngineError.evaluationFailed("decode")
+            }
+        )
+
+        do {
+            _ = try await engine.decide(
+                candidates: [
+                    CandidatePost(
+                        platform: .youtube,
+                        title: "One",
+                        url: URL(string: "https://example.com/one")!
+                    ),
+                    CandidatePost(
+                        platform: .youtube,
+                        title: "Two",
+                        url: URL(string: "https://example.com/two")!
+                    ),
+                ],
+                instructions: "Keep useful posts."
+            )
+            XCTFail("expected evaluationFailed")
+        } catch let error as DecisionEngineError {
+            XCTAssertEqual(
+                error,
+                .evaluationFailed("Apple Intelligence could not evaluate any candidate posts.")
+            )
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
     }
 
     func testCuratedPostPreservesCandidateFields() {
@@ -132,7 +240,11 @@ final class DecisionEngineTests: XCTestCase {
     }
 
     func testAppleIntelligenceEngineIsUnavailableWithoutOnDeviceModel() async {
-        let engine = AppleIntelligenceDecisionEngine()
+        let engine = AppleIntelligenceDecisionEngine(
+            availabilityProvider: {
+                .unavailable(reason: "Apple Intelligence is turned off on this device.")
+            }
+        )
         do {
             _ = try await engine.decide(
                 candidates: [
@@ -144,16 +256,12 @@ final class DecisionEngineTests: XCTestCase {
                 ],
                 instructions: "Keep useful posts."
             )
-            #if canImport(FoundationModels)
-            // On SDKs with FoundationModels the live model may be available or not.
-            #else
             XCTFail("expected DecisionEngineError.unavailable")
-            #endif
         } catch let error as DecisionEngineError {
-            guard case .unavailable(let reason) = error else {
-                return XCTFail("expected unavailable, got \(error)")
-            }
-            XCTAssertFalse(reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertEqual(
+                error,
+                .unavailable(reason: "Apple Intelligence is turned off on this device.")
+            )
         } catch {
             XCTFail("unexpected error \(error)")
         }

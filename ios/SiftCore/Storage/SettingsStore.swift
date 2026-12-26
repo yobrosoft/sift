@@ -17,12 +17,15 @@ public protocol SettingsPersisting: AnyObject {
     var decisionModelModeRawValue: String? { get set }
     func feedSourcesData(forUserID userID: String) -> Data?
     func setFeedSourcesData(_ data: Data?, forUserID userID: String)
+    func localPostsData(forUserID userID: String) -> Data?
+    func setLocalPostsData(_ data: Data?, forUserID userID: String)
 }
 
 public final class UserDefaultsSettingsPersistence: SettingsPersisting {
     public static let baseURLKey = "sift.backendBaseURL"
     public static let decisionModelModeKey = "sift.decisionModelMode"
     public static let feedSourcesKeyPrefix = "sift.feedSources."
+    public static let localPostsKeyPrefix = "sift.localPosts."
 
     private let defaults: UserDefaults
 
@@ -50,13 +53,17 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
         feedSourcesKeyPrefix + userID
     }
 
+    public static func localPostsKey(forUserID userID: String) -> String {
+        localPostsKeyPrefix + userID
+    }
+
     public func feedSourcesData(forUserID userID: String) -> Data? {
-        guard let key = Self.storageKey(forUserID: userID) else { return nil }
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.feedSourcesKeyPrefix) else { return nil }
         return defaults.data(forKey: key)
     }
 
     public func setFeedSourcesData(_ data: Data?, forUserID userID: String) {
-        guard let key = Self.storageKey(forUserID: userID) else { return }
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.feedSourcesKeyPrefix) else { return }
         if let data {
             defaults.set(data, forKey: key)
         } else {
@@ -64,10 +71,24 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
         }
     }
 
-    private static func storageKey(forUserID userID: String) -> String? {
+    public func localPostsData(forUserID userID: String) -> Data? {
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.localPostsKeyPrefix) else { return nil }
+        return defaults.data(forKey: key)
+    }
+
+    public func setLocalPostsData(_ data: Data?, forUserID userID: String) {
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.localPostsKeyPrefix) else { return }
+        if let data {
+            defaults.set(data, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    private static func storageKey(forUserID userID: String, prefix: String) -> String? {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        return feedSourcesKey(forUserID: trimmed)
+        return prefix + trimmed
     }
 }
 
@@ -75,15 +96,18 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
     public var baseURLString: String
     public var decisionModelModeRawValue: String?
     public var feedSourcesByUserID: [String: Data]
+    public var localPostsByUserID: [String: Data]
 
     public init(
         baseURLString: String = "",
         decisionModelModeRawValue: String? = nil,
-        feedSourcesByUserID: [String: Data] = [:]
+        feedSourcesByUserID: [String: Data] = [:],
+        localPostsByUserID: [String: Data] = [:]
     ) {
         self.baseURLString = baseURLString
         self.decisionModelModeRawValue = decisionModelModeRawValue
         self.feedSourcesByUserID = feedSourcesByUserID
+        self.localPostsByUserID = localPostsByUserID
     }
 
     public func feedSourcesData(forUserID userID: String) -> Data? {
@@ -101,6 +125,22 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
             feedSourcesByUserID.removeValue(forKey: trimmed)
         }
     }
+
+    public func localPostsData(forUserID userID: String) -> Data? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return localPostsByUserID[trimmed]
+    }
+
+    public func setLocalPostsData(_ data: Data?, forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let data {
+            localPostsByUserID[trimmed] = data
+        } else {
+            localPostsByUserID.removeValue(forKey: trimmed)
+        }
+    }
 }
 
 public final class SettingsStore: @unchecked Sendable {
@@ -109,6 +149,8 @@ public final class SettingsStore: @unchecked Sendable {
     private let persistence: SettingsPersisting
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private let postEncoder = JSONEncoder.sift
+    private let postDecoder = JSONDecoder.sift
 
     public init(persistence: SettingsPersisting) {
         self.persistence = persistence
@@ -151,6 +193,20 @@ public final class SettingsStore: @unchecked Sendable {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         persistence.setFeedSourcesData(try encoder.encode(sources), forUserID: trimmed)
+    }
+
+    public func localPosts(forUserID userID: String) -> [Post] {
+        guard let data = persistence.localPostsData(forUserID: userID), !data.isEmpty else {
+            return []
+        }
+        return decodeLocalPosts(from: data)
+    }
+
+    public func saveLocalPosts(_ posts: [Post], forUserID userID: String) throws {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let bounded = Array(posts.prefix(DecisionEngineLimits.maxLocalPosts))
+        persistence.setLocalPostsData(try postEncoder.encode(bounded), forUserID: trimmed)
     }
 
     @discardableResult
@@ -206,6 +262,13 @@ public final class SettingsStore: @unchecked Sendable {
         }
         return []
     }
+
+    private func decodeLocalPosts(from data: Data) -> [Post] {
+        if let decoded = try? postDecoder.decode([LossyPost].self, from: data) {
+            return Array(decoded.compactMap(\.value).prefix(DecisionEngineLimits.maxLocalPosts))
+        }
+        return []
+    }
 }
 
 private struct LossyFeedSource: Decodable {
@@ -213,5 +276,13 @@ private struct LossyFeedSource: Decodable {
 
     init(from decoder: Decoder) throws {
         value = try? FeedSource(from: decoder)
+    }
+}
+
+private struct LossyPost: Decodable {
+    let value: Post?
+
+    init(from decoder: Decoder) throws {
+        value = try? Post(from: decoder)
     }
 }

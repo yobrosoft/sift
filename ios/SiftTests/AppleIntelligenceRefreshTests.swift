@@ -144,7 +144,7 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         let secondFetchCount = await fetcher.fetchCount
         let secondDecideCount = await engine.decideCount
         XCTAssertEqual(secondFetchCount, 2)
-        XCTAssertEqual(secondDecideCount, 2)
+        XCTAssertEqual(secondDecideCount, 1)
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 0)
     }
 
@@ -349,6 +349,287 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 0)
     }
 
+    func testLocalPostsSurvivePullToRefreshAndRelaunchThenIsolateByAccount() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            if request.url?.path == "/v1/refresh" {
+                XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(id: "backend", url: "https://example.com/backend").utf8)
+            )
+        }
+
+        let candidate = Self.candidate(title: "Local story", url: "https://example.com/local")
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [candidate], errors: [])
+        )
+        let engine = MockDecisionEngine(
+            decisions: [CandidateDecision(candidate: candidate, keep: true, summary: "Local summary.")]
+        )
+        let persistence = InMemorySettingsPersistence()
+        let secrets = InMemorySecretStore()
+        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let model = makeModel(fetcher: fetcher, engine: engine, settingsStore: store, secrets: secrets)
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        model.setDecisionModelMode(.appleIntelligence)
+
+        await model.requestRefresh()
+        let localID = LocalPostID.make(for: candidate.url)
+        XCTAssertEqual(model.posts.map(\.id), [localID])
+
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(Set(model.posts.map(\.id)), Set([localID, "backend"]))
+        XCTAssertEqual(model.posts.first?.id, localID)
+
+        let relaunched = makeModel(
+            fetcher: MockFeedSourceFetcher(result: FeedSourceFetchResult(candidates: [], errors: [])),
+            engine: MockDecisionEngine(decisions: []),
+            settingsStore: store,
+            secrets: secrets
+        )
+        try await signIn(relaunched)
+        await relaunched.loadFeed(reset: true)
+        XCTAssertEqual(Set(relaunched.posts.map(\.id)), Set([localID, "backend"]))
+
+        await relaunched.signOut()
+        XCTAssertTrue(relaunched.posts.isEmpty)
+
+        try await relaunched.applyAuthenticatedSessionForTesting(
+            accessToken: "token-b",
+            refreshToken: "refresh-b",
+            userID: "other-user"
+        )
+        await relaunched.loadFeed(reset: true)
+        XCTAssertEqual(relaunched.posts.map(\.id), ["backend"])
+        XCTAssertFalse(relaunched.posts.contains(where: { $0.id == localID }))
+    }
+
+    func testLoadFeedDedupesBackendPostsAgainstLocalCanonicalURLs() async throws {
+        var page = "reset"
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
+            }
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value
+            if page == "reset" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(id: "existing", url: "https://example.com/existing", nextCursor: "page-2").utf8)
+                )
+            }
+            if cursor == "page-2" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(id: "backend-dup", url: "https://example.com/local/?utm_source=feed").utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(id: "backend-dup", url: "https://example.com/local#comments", nextCursor: "page-2").utf8)
+            )
+        }
+
+        let candidate = Self.candidate(title: "Local story", url: "https://example.com/local")
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [candidate], errors: [])
+        )
+        let engine = MockDecisionEngine(
+            decisions: [CandidateDecision(candidate: candidate, keep: true, summary: "Local summary.")]
+        )
+        let model = makeModel(fetcher: fetcher, engine: engine)
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        model.setDecisionModelMode(.appleIntelligence)
+        await model.loadFeed(reset: true)
+        await model.requestRefresh()
+        let localID = LocalPostID.make(for: candidate.url)
+        XCTAssertEqual(model.posts.map(\.id), [localID, "existing"])
+
+        page = "after"
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.posts.count, 1)
+        XCTAssertEqual(
+            LocalPostID.canonicalKey(for: model.posts[0].url),
+            LocalPostID.canonicalKey(for: candidate.url)
+        )
+
+        await model.loadFeed(reset: false)
+        XCTAssertEqual(model.posts.count, 1)
+        XCTAssertEqual(
+            LocalPostID.canonicalKey(for: model.posts[0].url),
+            LocalPostID.canonicalKey(for: candidate.url)
+        )
+    }
+
+    func testPullToRefreshDuringOnDeviceRefreshDoesNotUnlockOrAllowSecondRun() async throws {
+        var feedID = "existing"
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(id: feedID, url: "https://example.com/\(feedID)").utf8)
+            )
+        }
+
+        let candidate = Self.candidate(title: "Held story", url: "https://example.com/held")
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [candidate], errors: [])
+        )
+        await fetcher.setHoldUntilReleased(true)
+        let engine = MockDecisionEngine(
+            decisions: [CandidateDecision(candidate: candidate, keep: true, summary: "Held summary.")]
+        )
+        let model = makeModel(fetcher: fetcher, engine: engine)
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        model.setDecisionModelMode(.appleIntelligence)
+        feedID = "existing"
+        await model.loadFeed(reset: true)
+
+        let refresh = Task { await model.requestRefresh() }
+        await waitUntilAsync {
+            let count = await fetcher.fetchCount
+            return count == 1 && model.isRefreshing
+        }
+
+        feedID = "fresh"
+        await model.loadFeed(reset: true)
+        XCTAssertTrue(model.isRefreshLocked)
+        XCTAssertTrue(model.isRefreshing)
+        XCTAssertEqual(model.refreshStatus, "Refreshing via Apple Intelligence…")
+
+        await model.requestRefresh()
+        let fetchCount = await fetcher.fetchCount
+        XCTAssertEqual(fetchCount, 1)
+
+        await fetcher.release()
+        await refresh.value
+
+        XCTAssertFalse(model.isRefreshing)
+        XCTAssertEqual(model.posts.first?.title, "Held story")
+        let decideCount = await engine.decideCount
+        XCTAssertEqual(decideCount, 1)
+    }
+
+    func testModeSwitchCancelsInFlightOnDeviceRefresh() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
+            }
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"posts":[],"next_cursor":null}"#.utf8))
+        }
+
+        let candidate = Self.candidate(title: "Cancelled story", url: "https://example.com/cancelled")
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [candidate], errors: [])
+        )
+        await fetcher.setHoldUntilReleased(true)
+        let engine = MockDecisionEngine(
+            decisions: [CandidateDecision(candidate: candidate, keep: true, summary: "Should cancel.")]
+        )
+        let model = makeModel(fetcher: fetcher, engine: engine)
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        model.setDecisionModelMode(.appleIntelligence)
+
+        let refresh = Task { await model.requestRefresh() }
+        await waitUntilAsync {
+            let count = await fetcher.fetchCount
+            return count == 1 && model.isRefreshing
+        }
+
+        model.setDecisionModelMode(.external)
+        XCTAssertFalse(model.isRefreshing)
+        XCTAssertNil(model.refreshStatus)
+
+        await fetcher.release()
+        await refresh.value
+
+        XCTAssertTrue(model.posts.isEmpty)
+        let decideCount = await engine.decideCount
+        XCTAssertEqual(decideCount, 0)
+        XCTAssertEqual(model.decisionModelMode, .external)
+    }
+
+    func testPartialSourceFailureAppendsStatusNote() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
+            }
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"posts":[],"next_cursor":null}"#.utf8))
+        }
+
+        let candidate = Self.candidate(title: "Kept story", url: "https://example.com/kept")
+        let failure = SourceFetchFailure(
+            sourceID: UUID(),
+            kind: .youtube,
+            identifier: "@broken",
+            error: .httpStatus(500)
+        )
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [candidate], errors: [failure])
+        )
+        let engine = MockDecisionEngine(
+            decisions: [CandidateDecision(candidate: candidate, keep: true, summary: "A useful story.")]
+        )
+        let model = makeModel(fetcher: fetcher, engine: engine)
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        try model.addSource(kind: .youtube, identifier: "@broken")
+        model.setDecisionModelMode(.appleIntelligence)
+
+        await model.requestRefresh()
+
+        XCTAssertEqual(
+            model.refreshStatus,
+            "Updated with 1 new post via Apple Intelligence. Could not fetch YouTube."
+        )
+        XCTAssertEqual(model.posts.map(\.title), ["Kept story"])
+    }
+
+    func testOnDeviceRefreshUsesSavedInstructionsNotDraft() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
+            }
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"posts":[],"next_cursor":null}"#.utf8))
+        }
+
+        let candidate = Self.candidate(title: "Kept story", url: "https://example.com/kept")
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [candidate], errors: [])
+        )
+        let engine = MockDecisionEngine(
+            decisions: [CandidateDecision(candidate: candidate, keep: true, summary: "A useful story.")]
+        )
+        let model = makeModel(fetcher: fetcher, engine: engine)
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        model.setDecisionModelMode(.appleIntelligence)
+        model.instructions = InstructionsDocument(instructions: "Saved curator rules.")
+        model.instructionsDraft = "Unsaved draft rules."
+
+        await model.requestRefresh()
+
+        let instructions = await engine.lastInstructions
+        XCTAssertEqual(instructions, "Saved curator rules.")
+    }
+
     func testExternalModeStillPostsBackendRefresh() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/refresh" {
@@ -384,11 +665,13 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
 
     private func makeModel(
         fetcher: MockFeedSourceFetcher,
-        engine: MockDecisionEngine
+        engine: MockDecisionEngine,
+        settingsStore: SettingsStore? = nil,
+        secrets: InMemorySecretStore? = nil
     ) -> AppModel {
-        let secrets = InMemorySecretStore()
+        let secrets = secrets ?? InMemorySecretStore()
         return AppModel(
-            settingsStore: SettingsStore(
+            settingsStore: settingsStore ?? SettingsStore(
                 secrets: secrets,
                 persistence: InMemorySettingsPersistence()
             ),
@@ -479,12 +762,16 @@ actor MockFeedSourceFetcher: FeedSourceFetching {
     func fetchCandidates(from sources: [FeedSource], limit: Int) async throws -> FeedSourceFetchResult {
         fetchCount += 1
         if holdUntilReleased {
-            await withCheckedContinuation { continuation in
-                if !holdUntilReleased {
-                    continuation.resume()
-                    return
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if !holdUntilReleased || Task.isCancelled {
+                        continuation.resume()
+                        return
+                    }
+                    self.continuation = continuation
                 }
-                self.continuation = continuation
+            } onCancel: {
+                Task { await self.release() }
             }
         }
         try Task.checkCancellation()
@@ -503,6 +790,7 @@ actor MockFeedSourceFetcher: FeedSourceFetching {
 actor MockDecisionEngine: PostDecisionEngine {
     private var storedDecisions: [CandidateDecision]
     private(set) var decideCount = 0
+    private(set) var lastInstructions: String?
     private var storedError: Error?
 
     init(decisions: [CandidateDecision]) {
@@ -519,8 +807,8 @@ actor MockDecisionEngine: PostDecisionEngine {
 
     func decide(candidates: [CandidatePost], instructions: String) async throws -> [CandidateDecision] {
         decideCount += 1
+        lastInstructions = instructions
         _ = candidates
-        _ = instructions
         if let storedError {
             throw storedError
         }

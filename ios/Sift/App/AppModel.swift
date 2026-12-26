@@ -88,7 +88,9 @@ final class AppModel {
     /// Held off the main actor so `deinit` can cancel polling on Swift toolchains
     /// that do not support `isolated deinit`.
     nonisolated private let refreshPollTaskBox = RefreshPollTaskBox()
+    nonisolated private let onDeviceRefreshTaskBox = RefreshPollTaskBox()
     private var refreshSnapshot: RefreshFeedSnapshot?
+    private var localPosts: [Post] = []
 
     init(
         settingsStore: SettingsStore? = nil,
@@ -120,6 +122,7 @@ final class AppModel {
 
     deinit {
         refreshPollTaskBox.cancel()
+        onDeviceRefreshTaskBox.cancel()
     }
 
     var hasBackendURL: Bool { settings.isConfigured }
@@ -133,6 +136,9 @@ final class AppModel {
     }
 
     func setDecisionModelMode(_ mode: DecisionModelMode) {
+        if mode != decisionModelMode {
+            cancelOnDeviceRefresh(clearStatus: true)
+        }
         settingsStore.saveDecisionModelMode(mode)
         decisionModelMode = mode
     }
@@ -319,10 +325,10 @@ final class AppModel {
             )
             guard session == settingsGeneration, feedToken == feedGeneration else { return }
             if reset {
-                posts = page.posts
+                posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
             } else {
-                let existing = Set(posts.map(\.id))
-                posts.append(contentsOf: page.posts.filter { !existing.contains($0.id) })
+                posts = LocalPostMerge.appending(page.posts, onto: posts)
+                posts = LocalPostMerge.merge(backend: posts, local: localPosts)
             }
             nextCursor = page.nextCursor
             feedState = .loaded
@@ -485,7 +491,16 @@ final class AppModel {
         }
 
         if decisionModelMode == .appleIntelligence {
-            await performOnDeviceRefresh()
+            beginRefreshLock(status: "Refreshing via Apple Intelligence…")
+            refreshRequestInFlight = true
+            let lockToken = refreshLockGeneration
+            let session = settingsGeneration
+            let task = Task { [weak self] in
+                guard let self else { return }
+                await self.performOnDeviceRefresh(lockToken: lockToken, session: session)
+            }
+            onDeviceRefreshTaskBox.replace(with: task)
+            await task.value
             return
         }
 
@@ -643,11 +658,16 @@ final class AppModel {
         bannerError = nil
     }
 
-    private func performOnDeviceRefresh() async {
-        guard !isRefreshLocked else { return }
-        beginRefreshLock(status: "Refreshing via Apple Intelligence…")
-        let lockToken = refreshLockGeneration
-        let session = settingsGeneration
+    private func performOnDeviceRefresh(lockToken: Int, session: Int) async {
+        defer {
+            if lockToken == refreshLockGeneration {
+                refreshRequestInFlight = false
+            }
+        }
+        if Task.isCancelled {
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
+            return
+        }
 
         let enabledSources = feedSources.filter(\.isEnabled)
         let fetchableSources = enabledSources.filter { $0.kind == .hackernews || $0.kind == .youtube }
@@ -658,7 +678,7 @@ final class AppModel {
             } else {
                 refreshStatus = "Add or enable a Hacker News or YouTube source in Settings → Sources."
             }
-            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
             return
         }
 
@@ -669,27 +689,41 @@ final class AppModel {
                 limit: SourceFetchLimits.defaultLimit
             )
         } catch is CancellationError {
-            guard isCurrentRefreshLock(lockToken, session: session) else { return }
-            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
             return
         } catch {
             guard isCurrentRefreshLock(lockToken, session: session) else { return }
             bannerError = error.localizedDescription
             refreshStatus = nil
-            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
             return
         }
 
         guard isCurrentRefreshLock(lockToken, session: session) else { return }
+        if Task.isCancelled {
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
+            return
+        }
 
-        if fetchResult.candidates.isEmpty {
-            if !fetchResult.errors.isEmpty {
+        let existingKeys = Set(
+            (posts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
+        )
+        let unseenCandidates = DecisionPromptBuilder.boundedCandidates(
+            fetchResult.candidates,
+            excludingCanonicalKeys: existingKeys
+        )
+
+        if unseenCandidates.isEmpty {
+            if fetchResult.candidates.isEmpty, !fetchResult.errors.isEmpty {
                 bannerError = Self.onDeviceFetchFailureMessage(fetchResult.errors)
                 refreshStatus = nil
             } else {
-                refreshStatus = "No new matching posts found."
+                refreshStatus = Self.statusWithPartialFetchNote(
+                    "No new matching posts found.",
+                    errors: fetchResult.errors
+                )
             }
-            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
             return
         }
 
@@ -697,33 +731,36 @@ final class AppModel {
         let decisions: [CandidateDecision]
         do {
             decisions = try await decisionEngine.decide(
-                candidates: fetchResult.candidates,
+                candidates: unseenCandidates,
                 instructions: instructionText
             )
         } catch is CancellationError {
-            guard isCurrentRefreshLock(lockToken, session: session) else { return }
-            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
             return
         } catch {
             guard isCurrentRefreshLock(lockToken, session: session) else { return }
             bannerError = error.localizedDescription
             refreshStatus = nil
-            releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
             return
         }
 
         guard isCurrentRefreshLock(lockToken, session: session) else { return }
+        if Task.isCancelled {
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
+            return
+        }
 
         let curatedAt = Date()
-        var existingKeys = Set(posts.map { LocalPostID.canonicalKey(for: $0.url) })
+        var mergedKeys = existingKeys
         var newPosts: [Post] = []
         for decision in decisions where decision.keep {
             let post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
             let key = LocalPostID.canonicalKey(for: post.url)
-            if existingKeys.contains(key) {
+            if mergedKeys.contains(key) {
                 continue
             }
-            existingKeys.insert(key)
+            mergedKeys.insert(key)
             newPosts.append(post)
         }
         newPosts.sort { lhs, rhs in
@@ -734,39 +771,62 @@ final class AppModel {
         }
 
         if !newPosts.isEmpty {
-            posts = newPosts + posts
+            localPosts = Array((newPosts + localPosts).prefix(DecisionEngineLimits.maxLocalPosts))
+            persistLocalPosts()
+            posts = LocalPostMerge.merge(backend: posts, local: newPosts)
             feedState = .loaded
             awaitingFirstCuration = false
         }
         feedGeneration += 1
         isLoadingMore = false
 
+        let baseStatus: String
         if newPosts.isEmpty {
-            refreshStatus = "No new matching posts found."
+            baseStatus = "No new matching posts found."
         } else if newPosts.count == 1 {
-            refreshStatus = "Updated with 1 new post via Apple Intelligence"
+            baseStatus = "Updated with 1 new post via Apple Intelligence"
         } else {
-            refreshStatus = "Updated with \(newPosts.count) new posts via Apple Intelligence"
+            baseStatus = "Updated with \(newPosts.count) new posts via Apple Intelligence"
         }
-        releaseOnDeviceRefreshLock(lockToken: lockToken, session: session)
+        refreshStatus = Self.statusWithPartialFetchNote(baseStatus, errors: fetchResult.errors)
+        releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
     }
 
     private func currentCurationInstructions() -> String {
-        let draft = instructionsDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !draft.isEmpty {
-            return instructionsDraft
-        }
-        return instructions?.instructions ?? ""
+        instructions?.instructions ?? ""
     }
 
-    private func releaseOnDeviceRefreshLock(lockToken: Int, session: Int) {
+    private func finishCancelledOnDeviceRefresh(lockToken: Int, session: Int) {
         guard isCurrentRefreshLock(lockToken, session: session) else { return }
-        refreshLockGeneration += 1
-        refreshPollGeneration += 1
-        refreshPollTaskBox.cancel()
-        refreshSnapshot = nil
-        refreshRequestInFlight = false
-        isRefreshing = false
+        refreshStatus = nil
+        releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+    }
+
+    private func releaseRefreshLockIfCurrent(lockToken: Int, session: Int) {
+        guard isCurrentRefreshLock(lockToken, session: session) else { return }
+        releaseRefreshLock()
+    }
+
+    private func cancelOnDeviceRefresh(clearStatus: Bool) {
+        onDeviceRefreshTaskBox.cancel()
+        if isRefreshing, decisionModelMode == .appleIntelligence || clearStatus {
+            refreshStatus = clearStatus ? nil : refreshStatus
+            releaseRefreshLock()
+        }
+    }
+
+    private func persistLocalPosts() {
+        guard let userID = feedSourcesUserID else { return }
+        try? settingsStore.saveLocalPosts(localPosts, forUserID: userID)
+    }
+
+    private static func statusWithPartialFetchNote(_ status: String, errors: [SourceFetchFailure]) -> String {
+        guard !errors.isEmpty else { return status }
+        let prefix = status.hasSuffix(".") ? status : "\(status)."
+        if errors.count == 1, let first = errors.first {
+            return "\(prefix) Could not fetch \(first.kind.displayName)."
+        }
+        return "\(prefix) Some sources could not be fetched."
     }
 
     private static func onDeviceFetchFailureMessage(_ errors: [SourceFetchFailure]) -> String {
@@ -917,7 +977,7 @@ final class AppModel {
         refreshSnapshot = nil
         refreshRequestInFlight = false
         isRefreshing = false
-        if refreshStatus == "Refreshing…" {
+        if refreshStatus == "Refreshing…" || refreshStatus == "Refreshing via Apple Intelligence…" {
             refreshStatus = nil
         }
     }
@@ -958,16 +1018,20 @@ final class AppModel {
         }
         feedSourcesUserID = userID
         feedSources = settingsStore.feedSources(forUserID: userID)
+        localPosts = settingsStore.localPosts(forUserID: userID)
     }
 
     private func clearFeedSources() {
         feedSources = []
         feedSourcesUserID = nil
+        localPosts = []
     }
 
     private func resetLoadedContent() {
+        cancelOnDeviceRefresh(clearStatus: true)
         cancelRefreshPollingAndClearLock()
         clearFeedSources()
+        localPosts = []
         posts = []
         nextCursor = nil
         instructions = nil

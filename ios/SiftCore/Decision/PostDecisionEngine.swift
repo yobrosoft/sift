@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 
 public struct CandidateDecision: Sendable, Equatable {
     public var candidate: CandidatePost
@@ -38,6 +41,7 @@ public enum DecisionEngineLimits {
     public static let maxURLLength = 240
     public static let maxAuthorLength = 80
     public static let maxSummaryLength = 280
+    public static let maxLocalPosts = 200
     public static let defaultInstructions =
         "Keep posts that are substantive, original, and useful. Skip ads, ragebait, and low-effort content."
 }
@@ -51,8 +55,42 @@ public enum DecisionPromptBuilder {
         return truncated(trimmed, limit: DecisionEngineLimits.maxInstructionsLength)
     }
 
-    public static func boundedCandidates(_ candidates: [CandidatePost]) -> [CandidatePost] {
-        Array(candidates.prefix(DecisionEngineLimits.maxCandidatesPerRefresh))
+    public static func boundedCandidates(
+        _ candidates: [CandidatePost],
+        excludingCanonicalKeys existingKeys: Set<String> = []
+    ) -> [CandidatePost] {
+        let unseen = candidates.filter { candidate in
+            !existingKeys.contains(LocalPostID.canonicalKey(for: candidate.url))
+        }
+        return Array(interleavedBySource(unseen).prefix(DecisionEngineLimits.maxCandidatesPerRefresh))
+    }
+
+    public static func interleavedBySource(_ candidates: [CandidatePost]) -> [CandidatePost] {
+        var order: [UUID?] = []
+        var buckets: [UUID?: [CandidatePost]] = [:]
+        for candidate in candidates {
+            let key = candidate.sourceID
+            if buckets[key] == nil {
+                order.append(key)
+                buckets[key] = []
+            }
+            buckets[key, default: []].append(candidate)
+        }
+
+        var interleaved: [CandidatePost] = []
+        interleaved.reserveCapacity(candidates.count)
+        var index = 0
+        var appended = true
+        while appended {
+            appended = false
+            for key in order {
+                guard let bucket = buckets[key], index < bucket.count else { continue }
+                interleaved.append(bucket[index])
+                appended = true
+            }
+            index += 1
+        }
+        return interleaved
     }
 
     public static func truncatedTitle(_ title: String) -> String {
@@ -138,7 +176,53 @@ public enum LocalPostID {
     }
 
     static func sha256Hex(_ string: String) -> String {
-        SHA256Digest.hex(of: Data(string.utf8))
+        let data = Data(string.utf8)
+        #if canImport(CryptoKit)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        #else
+        // Linux package tests do not ship CryptoKit; keep a portable fallback there.
+        return SHA256Digest.hex(of: data)
+        #endif
+    }
+}
+
+public enum LocalPostMerge {
+    public static func merge(backend: [Post], local: [Post]) -> [Post] {
+        var seenIDs = Set(backend.map(\.id))
+        var seenKeys = Set(backend.map { LocalPostID.canonicalKey(for: $0.url) })
+        var extras: [Post] = []
+        for post in local {
+            let key = LocalPostID.canonicalKey(for: post.url)
+            if seenIDs.contains(post.id) || seenKeys.contains(key) {
+                continue
+            }
+            seenIDs.insert(post.id)
+            seenKeys.insert(key)
+            extras.append(post)
+        }
+        extras.sort { lhs, rhs in
+            if lhs.publishedAt != rhs.publishedAt {
+                return lhs.publishedAt > rhs.publishedAt
+            }
+            return lhs.id < rhs.id
+        }
+        return extras + backend
+    }
+
+    public static func appending(_ incoming: [Post], onto existing: [Post]) -> [Post] {
+        var seenIDs = Set(existing.map(\.id))
+        var seenKeys = Set(existing.map { LocalPostID.canonicalKey(for: $0.url) })
+        var merged = existing
+        for post in incoming {
+            let key = LocalPostID.canonicalKey(for: post.url)
+            if seenIDs.contains(post.id) || seenKeys.contains(key) {
+                continue
+            }
+            seenIDs.insert(post.id)
+            seenKeys.insert(key)
+            merged.append(post)
+        }
+        return merged
     }
 }
 
@@ -162,6 +246,7 @@ extension CandidatePost {
     }
 }
 
+#if !canImport(CryptoKit)
 enum SHA256Digest {
     static func hex(of data: Data) -> String {
         hash(data).map { String(format: "%02x", $0) }.joined()
@@ -261,3 +346,4 @@ enum SHA256Digest {
         (value >> amount) | (value << (32 - amount))
     }
 }
+#endif
