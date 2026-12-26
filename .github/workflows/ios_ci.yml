@@ -84,10 +84,15 @@ jobs:
           udid="${dest#id=}"
           xcrun simctl boot "${udid}" >/dev/null 2>&1 || true
           xcrun simctl bootstatus "${udid}" -b
+          # Simulator Keychain needs an ad-hoc signed host app; unsigned
+          # builds fail SecItemAdd with errSecMissingEntitlement (-34018).
           xcodebuild test \
             -project Sift.xcodeproj \
             -scheme Sift \
             -configuration Debug \
             -sdk iphonesimulator \
             -destination "platform=iOS Simulator,${dest}" \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM=""
