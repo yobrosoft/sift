@@ -40,7 +40,7 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.title = title
         self.summary = summary
         self.body = Self.normalizedBody(body)
-        self.thumbnailURL = thumbnailURL
+        self.thumbnailURL = thumbnailURL.flatMap(WebURL.httpURL(from:))
         self.authorAvatarURL = authorAvatarURL.flatMap(WebURL.httpURL(from:))
         self.mediaURLs = mediaURLs.compactMap(WebURL.httpURL(from:))
         self.tags = tags
@@ -75,8 +75,8 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         title = try container.decodeIfPresent(String.self, forKey: .title).flatMap { $0.isEmpty ? nil : $0 }
         summary = try container.decode(String.self, forKey: .summary)
         body = Self.normalizedBody(try container.decodeIfPresent(String.self, forKey: .body))
-        if let rawThumb = try container.decodeIfPresent(String.self, forKey: .thumbnailURL), !rawThumb.isEmpty {
-            thumbnailURL = URL(string: rawThumb)
+        if let rawThumb = try container.decodeIfPresent(String.self, forKey: .thumbnailURL) {
+            thumbnailURL = WebURL.httpURL(from: rawThumb)
         } else {
             thumbnailURL = nil
         }
@@ -135,18 +135,19 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         guard let body, !body.isEmpty else { return nil }
         let caption = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !caption.isEmpty else { return nil }
-        if Self.normalizedDisplayText(caption) == Self.normalizedDisplayText(body) {
+        if Self.displayTextsMatch(caption, body) {
             return nil
         }
         return caption
     }
 
     public var previewMediaURLs: [URL] {
-        if !mediaURLs.isEmpty {
-            return Array(mediaURLs.prefix(4))
+        let safeMedia = mediaURLs.compactMap(WebURL.httpURL(from:))
+        if !safeMedia.isEmpty {
+            return Array(safeMedia.prefix(4))
         }
-        if let thumbnailURL {
-            return [thumbnailURL]
+        if let thumbnailURL, let safeThumbnail = WebURL.httpURL(from: thumbnailURL) {
+            return [safeThumbnail]
         }
         return []
     }
@@ -178,10 +179,13 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         return String(platform.badgeLabel.prefix(2)).uppercased()
     }
 
-    public static func normalizedDisplayText(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .lowercased()
+    public static func displayTextsMatch(_ lhs: String, _ rhs: String) -> Bool {
+        let left = lhs.split(whereSeparator: \.isWhitespace)
+        let right = rhs.split(whereSeparator: \.isWhitespace)
+        guard left.count == right.count else { return false }
+        return zip(left, right).allSatisfy { leftToken, rightToken in
+            leftToken.caseInsensitiveCompare(rightToken) == .orderedSame
+        }
     }
 
     private static func normalizedBody(_ raw: String?) -> String? {

@@ -82,6 +82,7 @@ final class RichPostTests: XCTestCase {
           "author_handle": "@ada",
           "summary": "Takeaway.",
           "body": "   \\n\\t  ",
+          "thumbnail_url": "javascript:alert(1)",
           "author_avatar_url": "javascript:alert(1)",
           "media_urls": [
             "",
@@ -98,8 +99,81 @@ final class RichPostTests: XCTestCase {
 
         let post = try JSONDecoder.sift.decode(Post.self, from: json)
         XCTAssertNil(post.body)
+        XCTAssertNil(post.thumbnailURL)
         XCTAssertNil(post.authorAvatarURL)
         XCTAssertEqual(post.mediaURLs.map(\.absoluteString), ["https://cdn.example/ok.jpg"])
+        XCTAssertEqual(post.previewMediaURLs.map(\.absoluteString), ["https://cdn.example/ok.jpg"])
+    }
+
+    func testUnsafeThumbnailURLsDecodeAsNilAndStayOutOfPreviewMedia() throws {
+        let invalidThumbnails = [
+            "file:///tmp/thumb.jpg",
+            "javascript:alert(1)",
+            "data:image/png;base64,aaaa",
+            "https://user:secret@cdn.example/thumb.jpg",
+        ]
+
+        for raw in invalidThumbnails {
+            let json = """
+            {
+              "id": "thumb",
+              "platform": "web",
+              "url": "https://example.com/p/thumb",
+              "author_name": "Ada",
+              "author_handle": "ada",
+              "summary": "Takeaway.",
+              "thumbnail_url": "\(raw)",
+              "published_at": "2026-12-25T12:00:00Z",
+              "curated_at": "2026-12-26T02:20:00Z"
+            }
+            """.data(using: .utf8)!
+
+            let post = try JSONDecoder.sift.decode(Post.self, from: json)
+            XCTAssertNil(post.thumbnailURL, "expected nil thumbnail for \(raw)")
+            XCTAssertEqual(post.previewMediaURLs, [], "expected no preview media for \(raw)")
+        }
+    }
+
+    func testProgrammaticPostInitDropsUnsafeImageURLs() {
+        let published = Date(timeIntervalSince1970: 1_798_200_000)
+        let curated = Date(timeIntervalSince1970: 1_798_286_400)
+        let url = URL(string: "https://example.com/p/1")!
+        let unsafeThumb = URL(string: "file:///tmp/thumb.jpg")!
+        let credentialThumb = URL(string: "https://user:secret@cdn.example/thumb.jpg")!
+        let safeThumb = URL(string: "https://img.example/thumb.jpg")!
+        let unsafeMedia = URL(string: "data:image/png;base64,aaaa")!
+
+        let fileThumb = Post(
+            id: "file-thumb",
+            platform: .web,
+            url: url,
+            authorName: "Ada",
+            authorHandle: "ada",
+            summary: "Takeaway.",
+            thumbnailURL: unsafeThumb,
+            publishedAt: published,
+            curatedAt: curated
+        )
+        XCTAssertNil(fileThumb.thumbnailURL)
+        XCTAssertEqual(fileThumb.previewMediaURLs, [])
+
+        let credentialed = Post(
+            id: "cred-thumb",
+            platform: .web,
+            url: url,
+            authorName: "Ada",
+            authorHandle: "ada",
+            summary: "Takeaway.",
+            thumbnailURL: credentialThumb,
+            authorAvatarURL: URL(string: "https://user@cdn.example/avatar.jpg"),
+            mediaURLs: [unsafeMedia, safeThumb],
+            publishedAt: published,
+            curatedAt: curated
+        )
+        XCTAssertNil(credentialed.thumbnailURL)
+        XCTAssertNil(credentialed.authorAvatarURL)
+        XCTAssertEqual(credentialed.mediaURLs, [safeThumb])
+        XCTAssertEqual(credentialed.previewMediaURLs, [safeThumb])
     }
 
     func testOmittedRichFieldsRemainBackwardCompatible() throws {
