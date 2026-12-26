@@ -569,7 +569,10 @@ final class AppModelTests: XCTestCase {
             }
         }
         MockURLProtocol.setHandler { request in
-            if request.url?.host == "sift-a.test" {
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            if request.url?.host == "sift-a.test", request.url?.path == "/v1/feed" {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
@@ -607,7 +610,10 @@ final class AppModelTests: XCTestCase {
             }
         }
         MockURLProtocol.setHandler { request in
-            if request.url?.host == "sift-a.test" {
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            if request.url?.host == "sift-a.test", request.url?.path == "/v1/instructions" {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
