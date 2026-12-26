@@ -488,3 +488,214 @@ func TestRefreshUnconfiguredWebhook(t *testing.T) {
 		t.Fatal("expected clear error when webhook is unconfigured")
 	}
 }
+
+func TestPutInstructionsRequiresPresentNonNullField(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	saved := env.do(t, http.MethodPut, "/v1/instructions", map[string]any{
+		"instructions": "Keep this text.",
+	}, true)
+	if saved.StatusCode != http.StatusOK {
+		t.Fatalf("seed put status = %d", saved.StatusCode)
+	}
+
+	for _, body := range []any{
+		map[string]any{},
+		map[string]any{"instruction": "typo"},
+		map[string]any{"instructions": nil},
+	} {
+		resp := env.do(t, http.MethodPut, "/v1/instructions", body, true)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("put %#v status = %d, want 400", body, resp.StatusCode)
+		}
+	}
+
+	got := env.do(t, http.MethodGet, "/v1/instructions", nil, true)
+	var inst model.Instructions
+	decodeBody(t, got, &inst)
+	if inst.Instructions != "Keep this text." {
+		t.Fatalf("instructions = %q, want original text preserved", inst.Instructions)
+	}
+
+	cleared := env.do(t, http.MethodPut, "/v1/instructions", map[string]any{
+		"instructions": "",
+	}, true)
+	if cleared.StatusCode != http.StatusOK {
+		t.Fatalf("explicit empty instructions status = %d, want 200", cleared.StatusCode)
+	}
+}
+
+func TestUpsertRejectsMalformedQueryAndInvalidThumbnails(t *testing.T) {
+	env := newTestEnv(t, true)
+	curated := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+
+	seed := samplePost("https://example.com/p", "original post", curated)
+	resp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{seed},
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("seed status = %d", resp.StatusCode)
+	}
+
+	badQuery := samplePost("https://example.com/p?a=%ZZ", "should not overwrite", curated.Add(time.Minute))
+	rejected := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{badQuery},
+	}, true)
+	if rejected.StatusCode != http.StatusBadRequest {
+		t.Fatalf("malformed query status = %d, want 400", rejected.StatusCode)
+	}
+
+	semi := samplePost("https://example.com/p?a=1;b=2", "semicolon query post", curated.Add(2*time.Minute))
+	semiResp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{semi},
+	}, true)
+	if semiResp.StatusCode != http.StatusOK {
+		t.Fatalf("semicolon query status = %d, want 200", semiResp.StatusCode)
+	}
+
+	feed := env.do(t, http.MethodGet, "/v1/feed", nil, true)
+	var listed feedResponse
+	decodeBody(t, feed, &listed)
+	if len(listed.Posts) != 2 {
+		t.Fatalf("feed posts = %d, want original plus semicolon query post", len(listed.Posts))
+	}
+	foundOriginal := false
+	for _, post := range listed.Posts {
+		if post.Summary == "original post" && post.URL == "https://example.com/p" {
+			foundOriginal = true
+		}
+		if post.URL == "https://example.com/p" && post.Summary != "original post" {
+			t.Fatal("malformed or semicolon query overwrote the original post")
+		}
+	}
+	if !foundOriginal {
+		t.Fatal("original post missing after rejected malformed query")
+	}
+
+	for _, thumb := range []string{"javascript:alert(1)", "/relative/thumb.png", "https://"} {
+		post := samplePost("https://example.com/thumb-check", "thumb", curated)
+		post["thumbnail_url"] = thumb
+		bad := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+			"posts": []map[string]any{post},
+		}, true)
+		if bad.StatusCode != http.StatusBadRequest {
+			t.Fatalf("thumbnail %q status = %d, want 400", thumb, bad.StatusCode)
+		}
+	}
+
+	okPost := samplePost("https://example.com/thumb-ok", "thumb ok", curated)
+	okPost["thumbnail_url"] = "https://cdn.example.com/t.png"
+	ok := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{okPost},
+	}, true)
+	if ok.StatusCode != http.StatusOK {
+		t.Fatalf("valid thumbnail status = %d, want 200", ok.StatusCode)
+	}
+}
+
+func TestCooldownMetadataOnInstructionsAndRefresh(t *testing.T) {
+	env := newTestEnv(t, true)
+
+	empty := env.do(t, http.MethodGet, "/v1/instructions", nil, true)
+	var initial map[string]any
+	decodeBody(t, empty, &initial)
+	if initial["cooldown_seconds"] != float64(300) {
+		t.Fatalf("cooldown_seconds = %v, want 300", initial["cooldown_seconds"])
+	}
+	if initial["retry_at"] != nil {
+		t.Fatalf("retry_at = %v, want null when cooldown is inactive", initial["retry_at"])
+	}
+
+	saved := env.do(t, http.MethodPut, "/v1/instructions", map[string]any{
+		"instructions": "Show a countdown.",
+	}, true)
+	var putBody map[string]any
+	decodeBody(t, saved, &putBody)
+	if putBody["cooldown_seconds"] != float64(300) {
+		t.Fatalf("put cooldown_seconds = %v, want 300", putBody["cooldown_seconds"])
+	}
+	if putBody["retry_at"] != nil {
+		t.Fatalf("put retry_at = %v, want null before refresh", putBody["retry_at"])
+	}
+
+	first := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if first.StatusCode != http.StatusAccepted {
+		t.Fatalf("refresh status = %d, want 202", first.StatusCode)
+	}
+	var accepted map[string]any
+	decodeBody(t, first, &accepted)
+	wantRetryAt := env.clock.Now().Add(5 * time.Minute).UTC().Format(time.RFC3339)
+	if accepted["retry_at"] != wantRetryAt {
+		t.Fatalf("202 retry_at = %v, want %s", accepted["retry_at"], wantRetryAt)
+	}
+	if accepted["cooldown_seconds"] != float64(300) {
+		t.Fatalf("202 cooldown_seconds = %v, want 300", accepted["cooldown_seconds"])
+	}
+	if accepted["status"] != "refresh_requested" {
+		t.Fatalf("status = %v, want refresh_requested", accepted["status"])
+	}
+
+	got := env.do(t, http.MethodGet, "/v1/instructions", nil, true)
+	var during map[string]any
+	decodeBody(t, got, &during)
+	if during["retry_at"] != wantRetryAt {
+		t.Fatalf("get retry_at = %v, want %s", during["retry_at"], wantRetryAt)
+	}
+
+	second := env.do(t, http.MethodPost, "/v1/refresh", map[string]any{}, true)
+	if second.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second refresh status = %d, want 429", second.StatusCode)
+	}
+	var limited map[string]any
+	decodeBody(t, second, &limited)
+	if limited["retry_at"] != wantRetryAt {
+		t.Fatalf("429 retry_at = %v, want %s", limited["retry_at"], wantRetryAt)
+	}
+	if limited["cooldown_seconds"] != float64(300) {
+		t.Fatalf("429 cooldown_seconds = %v, want 300", limited["cooldown_seconds"])
+	}
+	if limited["retry_after_seconds"] == nil {
+		t.Fatal("expected backward-compatible retry_after_seconds")
+	}
+
+	putRefresh := env.do(t, http.MethodPut, "/v1/instructions", map[string]any{
+		"instructions":    "Still cooling down.",
+		"trigger_refresh": true,
+	}, true)
+	if putRefresh.StatusCode != http.StatusOK {
+		t.Fatalf("put+refresh status = %d, want 200", putRefresh.StatusCode)
+	}
+	var putRefreshBody struct {
+		RetryAt         *string `json:"retry_at"`
+		CooldownSeconds int     `json:"cooldown_seconds"`
+		Refresh         *struct {
+			Status          string  `json:"status"`
+			RetryAt         *string `json:"retry_at"`
+			CooldownSeconds int     `json:"cooldown_seconds"`
+		} `json:"refresh"`
+	}
+	decodeBody(t, putRefresh, &putRefreshBody)
+	if putRefreshBody.RetryAt == nil || *putRefreshBody.RetryAt != wantRetryAt {
+		t.Fatalf("put retry_at = %v, want %s", putRefreshBody.RetryAt, wantRetryAt)
+	}
+	if putRefreshBody.CooldownSeconds != 300 {
+		t.Fatalf("put cooldown_seconds = %d, want 300", putRefreshBody.CooldownSeconds)
+	}
+	if putRefreshBody.Refresh == nil || putRefreshBody.Refresh.Status != "cooldown" {
+		t.Fatalf("refresh = %+v, want cooldown", putRefreshBody.Refresh)
+	}
+	if putRefreshBody.Refresh.RetryAt == nil || *putRefreshBody.Refresh.RetryAt != wantRetryAt {
+		t.Fatalf("refresh.retry_at = %v, want %s", putRefreshBody.Refresh.RetryAt, wantRetryAt)
+	}
+	if putRefreshBody.Refresh.CooldownSeconds != 300 {
+		t.Fatalf("refresh.cooldown_seconds = %d, want 300", putRefreshBody.Refresh.CooldownSeconds)
+	}
+
+	env.clock.Advance(5 * time.Minute)
+	after := env.do(t, http.MethodGet, "/v1/instructions", nil, true)
+	var expired map[string]any
+	decodeBody(t, after, &expired)
+	if expired["retry_at"] != nil {
+		t.Fatalf("retry_at after cooldown = %v, want null", expired["retry_at"])
+	}
+}

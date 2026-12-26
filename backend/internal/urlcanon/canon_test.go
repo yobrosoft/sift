@@ -61,6 +61,31 @@ func TestCanonicalize(t *testing.T) {
 			in:      "ftp://example.com/file",
 			wantErr: true,
 		},
+		{
+			name: "parses semicolon-delimited query params",
+			in:   "https://example.com/p?a=1;b=2",
+			want: "https://example.com/p?a=1&b=2",
+		},
+		{
+			name:    "rejects invalid percent-encoded query",
+			in:      "https://example.com/p?a=%ZZ",
+			wantErr: true,
+		},
+		{
+			name: "preserves brackets on portless ipv6 hosts",
+			in:   "http://[::1]/",
+			want: "http://[::1]/",
+		},
+		{
+			name: "strips default port and keeps ipv6 brackets",
+			in:   "http://[::1]:80/path/",
+			want: "http://[::1]/path",
+		},
+		{
+			name: "keeps ipv6 host with non-default port",
+			in:   "http://[::1]:8080/",
+			want: "http://[::1]:8080/",
+		},
 	}
 
 	for _, tt := range tests {
@@ -102,5 +127,28 @@ func TestIDStableForEquivalentURLs(t *testing.T) {
 	}
 	if len(ID(a)) != 64 {
 		t.Fatalf("id length = %d, want 64", len(ID(a)))
+	}
+}
+
+func TestCanonicalizeDoesNotCollapseDistinctQueries(t *testing.T) {
+	t.Parallel()
+
+	plain, err := Canonicalize("https://example.com/p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	semi, err := Canonicalize("https://example.com/p?a=1;b=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain == semi {
+		t.Fatalf("semicolon query collapsed onto %q", plain)
+	}
+	amp, err := Canonicalize("https://example.com/p?a=1&b=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if semi != amp {
+		t.Fatalf("semicolon query = %q, want equivalent ampersand form %q", semi, amp)
 	}
 }
