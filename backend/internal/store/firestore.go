@@ -200,6 +200,19 @@ func (s *Firestore) AbortRefresh(ctx context.Context, userID string, claimedAt t
 	})
 }
 
+// Ping performs a lightweight Firestore read. A missing sentinel document still
+// means the backend is reachable; auth, network, and timeout errors fail closed.
+func (s *Firestore) Ping(ctx context.Context) error {
+	if s.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	_, err := s.client.Doc("users/_sift_readyz").Get(ctx)
+	if err != nil && status.Code(err) != codes.NotFound {
+		return fmt.Errorf("firestore ping: %w", err)
+	}
+	return nil
+}
+
 func (s *Firestore) Close() error {
 	if s.client == nil {
 		return nil

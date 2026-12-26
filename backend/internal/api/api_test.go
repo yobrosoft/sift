@@ -2,11 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -169,6 +172,114 @@ func TestHealthzUnauthenticated(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
+	var body map[string]string
+	decodeBody(t, resp, &body)
+	if body["status"] != "ok" {
+		t.Fatalf("status body = %q, want ok", body["status"])
+	}
+}
+
+func TestReadyzMemoryStore(t *testing.T) {
+	env := newTestEnv(t, true)
+	resp := env.do(t, http.MethodGet, "/readyz", nil, false)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body map[string]string
+	decodeBody(t, resp, &body)
+	if body["status"] != "ready" {
+		t.Fatalf("status body = %q, want ready", body["status"])
+	}
+}
+
+func TestReadyzUnavailableStore(t *testing.T) {
+	mem := store.NewMemory()
+	apiServer := NewServer(Options{
+		Store: failingPingStore{Store: mem, err: errors.New("firestore ping: rpc error: code = Unavailable desc = connection refused")},
+		Auth: auth.Middleware{
+			APIKey: testAPIKey,
+			UserID: "joel",
+		},
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReadyTimeout: 50 * time.Millisecond,
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	health, err := http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer health.Body.Close()
+	if health.StatusCode != http.StatusOK {
+		t.Fatalf("healthz status = %d, want 200 even when store is down", health.StatusCode)
+	}
+
+	resp, err := http.Get(srv.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status = %d, want 503", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "connection refused") || strings.Contains(string(raw), "firestore") {
+		t.Fatalf("readyz leaked store error: %s", raw)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["status"] != "not_ready" {
+		t.Fatalf("status body = %q, want not_ready", body["status"])
+	}
+}
+
+func TestReadyzTimesOutSlowStore(t *testing.T) {
+	mem := store.NewMemory()
+	apiServer := NewServer(Options{
+		Store: failingPingStore{
+			Store: mem,
+			ping: func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		},
+		Auth: auth.Middleware{
+			APIKey: testAPIKey,
+			UserID: "joel",
+		},
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReadyTimeout: 20 * time.Millisecond,
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	resp, err := http.Get(srv.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status = %d, want 503", resp.StatusCode)
+	}
+}
+
+type failingPingStore struct {
+	store.Store
+	err  error
+	ping func(context.Context) error
+}
+
+func (s failingPingStore) Ping(ctx context.Context) error {
+	if s.ping != nil {
+		return s.ping(ctx)
+	}
+	return s.err
 }
 
 func TestV1RequiresAuth(t *testing.T) {
