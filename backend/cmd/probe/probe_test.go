@@ -331,7 +331,8 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestVerifyHMAC(t *testing.T) {
 	body := []byte(`{"user_id":"sift-probe"}`)
-	sig := signHMAC("secret", body)
+	now := time.Unix(1798258800, 0).UTC()
+	sig := webhook.SignAt("secret", body, now)
 	if !verifyHMAC("secret", sig, body) {
 		t.Fatal("expected valid signature")
 	}
@@ -340,6 +341,27 @@ func TestVerifyHMAC(t *testing.T) {
 	}
 	if verifyHMAC("other", sig, body) {
 		t.Fatal("expected secret mismatch to fail")
+	}
+	tampered := strings.Replace(sig, "t=1798258800", "t=1798258801", 1)
+	if verifyHMAC("secret", tampered, body) {
+		t.Fatal("expected timestamp tampering to fail")
+	}
+	_, digest, ok := strings.Cut(sig, ",v1=")
+	if !ok {
+		t.Fatalf("signature %q missing v1", sig)
+	}
+	for _, header := range []string{
+		"v1=" + digest,
+		"t=1798258800",
+		"t=not-a-timestamp,v1=" + digest,
+		"sha256=" + digest,
+		sig + ",v0=" + digest,
+		"t=,v1=" + digest,
+		"t=1798258800,v1=",
+	} {
+		if verifyHMAC("secret", header, body) {
+			t.Fatalf("malformed header %q should not verify", header)
+		}
 	}
 }
 

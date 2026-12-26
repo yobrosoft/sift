@@ -581,6 +581,9 @@ func TestInstructionsGetPutAndOptionalRefresh(t *testing.T) {
 	if env.hook.count() != 1 {
 		t.Fatalf("webhook calls = %d, want 1", env.hook.count())
 	}
+	if !strings.HasPrefix(env.hook.sigs[0], "t=") || !strings.Contains(env.hook.sigs[0], ",v1=") {
+		t.Fatalf("instructions refresh signature %q is not Stripe-style t=,v1=", env.hook.sigs[0])
+	}
 	if !webhook.Verify(env.secret, env.hook.sigs[0], env.hook.bodies[0]) {
 		t.Fatal("instructions refresh webhook signature did not verify")
 	}
@@ -665,6 +668,12 @@ func TestRefreshCooldownAndHMACSignature(t *testing.T) {
 	}
 	if env.hook.count() != 1 {
 		t.Fatalf("webhook calls = %d, want 1", env.hook.count())
+	}
+	if !strings.HasPrefix(env.hook.sigs[0], "t=") || !strings.Contains(env.hook.sigs[0], ",v1=") {
+		t.Fatalf("refresh signature %q is not Stripe-style t=,v1=", env.hook.sigs[0])
+	}
+	if strings.HasPrefix(env.hook.sigs[0], "sha256=") {
+		t.Fatalf("refresh signature %q used the legacy sha256= format", env.hook.sigs[0])
 	}
 	if !webhook.Verify(env.secret, env.hook.sigs[0], env.hook.bodies[0]) {
 		t.Fatal("refresh webhook signature did not verify")
