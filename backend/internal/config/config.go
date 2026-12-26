@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yobrosoft/sift/backend/internal/auth"
 )
 
 const (
@@ -17,6 +19,8 @@ const (
 type Config struct {
 	Port              string
 	APIKey            string
+	CuratorAPIKey     string
+	ProbeAPIKey       string
 	UserID            string
 	Store             string
 	GCPProject        string
@@ -32,6 +36,8 @@ func Load() (Config, error) {
 	cfg := Config{
 		Port:              getenv("PORT", "8080"),
 		APIKey:            strings.TrimSpace(os.Getenv("SIFT_API_KEY")),
+		CuratorAPIKey:     strings.TrimSpace(os.Getenv("SIFT_CURATOR_API_KEY")),
+		ProbeAPIKey:       strings.TrimSpace(os.Getenv("SIFT_PROBE_API_KEY")),
 		UserID:            getenv("SIFT_USER_ID", "joel"),
 		GCPProject:        firstNonEmpty(os.Getenv("SIFT_GCP_PROJECT"), os.Getenv("GOOGLE_CLOUD_PROJECT")),
 		FirestoreDatabase: getenv("SIFT_FIRESTORE_DATABASE", "(default)"),
@@ -42,8 +48,8 @@ func Load() (Config, error) {
 		FeedMaxLimit:      100,
 	}
 
-	if cfg.APIKey == "" {
-		return Config{}, fmt.Errorf("SIFT_API_KEY is required")
+	if err := auth.ValidateKeys(cfg.APIKey, cfg.CuratorAPIKey, cfg.ProbeAPIKey); err != nil {
+		return Config{}, err
 	}
 	if cfg.UserID == "" {
 		return Config{}, fmt.Errorf("SIFT_USER_ID is required")

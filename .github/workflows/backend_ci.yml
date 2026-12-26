@@ -41,6 +41,7 @@ jobs:
           go build -o /tmp/sift-probe ./cmd/probe
 
           export SIFT_API_KEY=ci-probe-key
+          export SIFT_PROBE_API_KEY=ci-probe-readonly-key
           export SIFT_REFRESH_WEBHOOK_SECRET=ci-probe-webhook-secret
           export SIFT_USER_ID=sift-probe
 
@@ -82,6 +83,11 @@ jobs:
           done
 
           /tmp/sift-probe \
+            --base-url http://127.0.0.1:18080 \
+            --user-id sift-probe \
+            --read-only
+
+          SIFT_API_KEY= /tmp/sift-probe \
             --base-url http://127.0.0.1:18080 \
             --user-id sift-probe \
             --read-only

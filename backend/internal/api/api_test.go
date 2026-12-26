@@ -935,3 +935,160 @@ func TestCooldownMetadataOnInstructionsAndRefresh(t *testing.T) {
 		t.Fatalf("retry_at after cooldown = %v, want null", expired["retry_at"])
 	}
 }
+
+func TestRoleScopedKeysEndpointMatrix(t *testing.T) {
+	const (
+		userKey    = "matrix-user-key"
+		curatorKey = "matrix-curator-key"
+		probeKey   = "matrix-probe-key"
+	)
+
+	clock := &fakeClock{t: time.Date(2026, 12, 26, 2, 20, 0, 0, time.UTC)}
+	capture := &webhookCapture{}
+	hookSrv := httptest.NewServer(capture.handler())
+	t.Cleanup(hookSrv.Close)
+
+	apiServer := NewServer(Options{
+		Store: store.NewMemory(),
+		Auth: auth.Middleware{
+			APIKey:        userKey,
+			CuratorAPIKey: curatorKey,
+			ProbeAPIKey:   probeKey,
+			UserID:        "joel",
+		},
+		Webhook:          webhook.Client{URL: hookSrv.URL, Secret: "webhook-secret", HTTPClient: hookSrv.Client()},
+		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Clock:            clock,
+		RefreshCooldown:  5 * time.Minute,
+		FeedDefaultLimit: 20,
+		FeedMaxLimit:     100,
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	do := func(t *testing.T, method, path, token string, body any) *http.Response {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader = bytes.NewReader(raw)
+		}
+		req, err := http.NewRequest(method, srv.URL+path, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	for _, path := range []string{"/health", "/ready"} {
+		resp := do(t, http.MethodGet, path, "", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", path, resp.StatusCode)
+		}
+	}
+
+	type endpoint struct {
+		method string
+		path   string
+		body   any
+		ok     int
+	}
+	endpoints := []endpoint{
+		{http.MethodGet, "/v1/feed", nil, http.StatusOK},
+		{http.MethodPost, "/v1/posts", map[string]any{
+			"posts": []map[string]any{samplePost("https://example.com/matrix", "matrix", clock.Now())},
+		}, http.StatusOK},
+		{http.MethodGet, "/v1/instructions", nil, http.StatusOK},
+		{http.MethodPut, "/v1/instructions", map[string]any{"instructions": "matrix"}, http.StatusOK},
+		{http.MethodPost, "/v1/refresh", map[string]any{}, http.StatusAccepted},
+	}
+	allowed := map[string]map[string]bool{
+		userKey: {
+			"GET /v1/feed":         true,
+			"POST /v1/posts":       true,
+			"GET /v1/instructions": true,
+			"PUT /v1/instructions": true,
+			"POST /v1/refresh":     true,
+		},
+		curatorKey: {
+			"POST /v1/posts":       true,
+			"GET /v1/instructions": true,
+		},
+		probeKey: {
+			"GET /v1/feed": true,
+		},
+	}
+
+	for _, ep := range endpoints {
+		missing := do(t, ep.method, ep.path, "", ep.body)
+		if missing.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("missing token %s %s status = %d, want 401", ep.method, ep.path, missing.StatusCode)
+		}
+		wrong := do(t, ep.method, ep.path, "wrong-matrix-key", ep.body)
+		if wrong.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("wrong token %s %s status = %d, want 401", ep.method, ep.path, wrong.StatusCode)
+		}
+	}
+
+	routeKey := func(ep endpoint) string { return ep.method + " " + ep.path }
+	for _, token := range []string{userKey, curatorKey, probeKey} {
+		for _, ep := range endpoints {
+			resp := do(t, ep.method, ep.path, token, ep.body)
+			want := http.StatusForbidden
+			if allowed[token][routeKey(ep)] {
+				want = ep.ok
+			}
+			if resp.StatusCode != want {
+				t.Fatalf("%s status = %d, want %d", routeKey(ep), resp.StatusCode, want)
+			}
+			if want == http.StatusForbidden {
+				var body map[string]string
+				decodeBody(t, resp, &body)
+				if body["error"] != "forbidden" {
+					t.Fatalf("forbidden body = %#v", body)
+				}
+			}
+			if token == userKey && ep.path == "/v1/refresh" {
+				clock.Advance(5 * time.Minute)
+			}
+		}
+	}
+
+	unknown := do(t, http.MethodGet, "/v1/does-not-exist", "", nil)
+	if unknown.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated unknown path status = %d, want 401", unknown.StatusCode)
+	}
+	userUnknown := do(t, http.MethodGet, "/v1/does-not-exist", userKey, nil)
+	if userUnknown.StatusCode != http.StatusNotFound {
+		t.Fatalf("user unknown path status = %d, want 404", userUnknown.StatusCode)
+	}
+	for _, token := range []string{curatorKey, probeKey} {
+		resp := do(t, http.MethodGet, "/v1/does-not-exist", token, nil)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("restricted unknown path status = %d, want 403", resp.StatusCode)
+		}
+	}
+
+	userWrongMethod := do(t, http.MethodGet, "/v1/posts", userKey, nil)
+	if userWrongMethod.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("user wrong method status = %d, want 405", userWrongMethod.StatusCode)
+	}
+	curatorWrongMethod := do(t, http.MethodGet, "/v1/posts", curatorKey, nil)
+	if curatorWrongMethod.StatusCode != http.StatusForbidden {
+		t.Fatalf("curator wrong method status = %d, want 403", curatorWrongMethod.StatusCode)
+	}
+}

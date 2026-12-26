@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,8 +37,58 @@ func TestLoadDefaultsToMemoryWithoutProject(t *testing.T) {
 
 func TestLoadRequiresAPIKey(t *testing.T) {
 	t.Setenv("SIFT_API_KEY", "")
+	t.Setenv("SIFT_CURATOR_API_KEY", "")
+	t.Setenv("SIFT_PROBE_API_KEY", "")
 	if _, err := Load(); err == nil {
-		t.Fatal("expected error when SIFT_API_KEY is missing")
+		t.Fatal("expected error when no API keys are configured")
+	}
+}
+
+func TestLoadAcceptsRoleScopedKeysWithoutUserKey(t *testing.T) {
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("SIFT_API_KEY", "")
+	t.Setenv("SIFT_PROBE_API_KEY", "")
+	t.Setenv("SIFT_CURATOR_API_KEY", "curator-only")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CuratorAPIKey != "curator-only" || cfg.APIKey != "" {
+		t.Fatal("expected curator-only config to load without SIFT_API_KEY")
+	}
+
+	t.Setenv("SIFT_CURATOR_API_KEY", "")
+	t.Setenv("SIFT_PROBE_API_KEY", "probe-only")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ProbeAPIKey != "probe-only" || cfg.APIKey != "" {
+		t.Fatal("expected probe-only config to load without SIFT_API_KEY")
+	}
+}
+
+func TestLoadRejectsDuplicateRoleKeys(t *testing.T) {
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	secret := "duplicate-role-key"
+	pairs := [][3]string{
+		{secret, secret, ""},
+		{secret, "", secret},
+		{"", secret, secret},
+	}
+	for _, keys := range pairs {
+		t.Setenv("SIFT_API_KEY", keys[0])
+		t.Setenv("SIFT_CURATOR_API_KEY", keys[1])
+		t.Setenv("SIFT_PROBE_API_KEY", keys[2])
+		_, err := Load()
+		if err == nil {
+			t.Fatal("expected duplicate key error")
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatal("duplicate key error leaked a key value")
+		}
 	}
 }
 

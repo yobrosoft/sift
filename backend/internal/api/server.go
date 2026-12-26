@@ -99,12 +99,12 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("GET /ready", s.handleReady)
 
 	v1 := http.NewServeMux()
-	v1.HandleFunc("GET /v1/feed", s.handleFeed)
-	v1.HandleFunc("POST /v1/posts", s.handleUpsertPosts)
-	v1.HandleFunc("GET /v1/instructions", s.handleGetInstructions)
-	v1.HandleFunc("PUT /v1/instructions", s.handlePutInstructions)
-	v1.HandleFunc("POST /v1/refresh", s.handleRefresh)
-	mux.Handle("/v1/", s.auth.Wrap(v1))
+	v1.Handle("GET /v1/feed", auth.RequireRoles(auth.RoleUser, auth.RoleProbe)(http.HandlerFunc(s.handleFeed)))
+	v1.Handle("POST /v1/posts", auth.RequireRoles(auth.RoleUser, auth.RoleCurator)(http.HandlerFunc(s.handleUpsertPosts)))
+	v1.Handle("GET /v1/instructions", auth.RequireRoles(auth.RoleUser, auth.RoleCurator)(http.HandlerFunc(s.handleGetInstructions)))
+	v1.Handle("PUT /v1/instructions", auth.RequireRoles(auth.RoleUser)(http.HandlerFunc(s.handlePutInstructions)))
+	v1.Handle("POST /v1/refresh", auth.RequireRoles(auth.RoleUser)(http.HandlerFunc(s.handleRefresh)))
+	mux.Handle("/v1/", s.auth.Wrap(auth.RestrictRoles(v1)))
 
 	s.handler = s.logRequests(mux)
 	return s
