@@ -564,7 +564,7 @@ final class AppModelTests: XCTestCase {
         let hold = DispatchSemaphore(value: 0)
         let started = expectation(description: "first feed request started")
         MockURLProtocol.onRequestStarted = { request in
-            if request.url?.host == "sift-a.test" {
+            if request.url?.host == "sift-a.test", request.url?.path == "/v1/feed" {
                 started.fulfill()
             }
         }
