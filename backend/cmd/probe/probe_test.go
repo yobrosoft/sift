@@ -308,6 +308,121 @@ func newNonLocalReadOnlyStub() *nonLocalReadOnlyStub {
 	return stub
 }
 
+func TestProbeReadOnlyWithProbeAPIKey(t *testing.T) {
+	apiServer := api.NewServer(api.Options{
+		Store: store.NewMemory(),
+		Auth: auth.Middleware{
+			APIKey:        "probe-user-key",
+			ProbeAPIKey:   "probe-readonly-key",
+			CuratorAPIKey: "probe-curator-key",
+			UserID:        "sift-probe",
+		},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	var stdout bytes.Buffer
+	code := runProbe(probeConfig{
+		BaseURL:  srv.URL,
+		APIKey:   "probe-readonly-key",
+		UserID:   "sift-probe",
+		Timeout:  5 * time.Second,
+		ReadOnly: true,
+	}, &stdout)
+	if code != 0 {
+		t.Fatalf("probe exit %d\n%s", code, stdout.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"PASS  health",
+		"PASS  ready",
+		"PASS  auth missing token",
+		"PASS  auth wrong token",
+		"PASS  invalid cursor",
+		"5 passed, 0 failed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "probe-readonly-key") || strings.Contains(out, "probe-user-key") {
+		t.Fatal("probe output leaked a secret")
+	}
+}
+
+func TestResolveAPIKeyReadOnlyFallback(t *testing.T) {
+	t.Setenv("SIFT_API_KEY", "user-env-key")
+	t.Setenv("SIFT_PROBE_API_KEY", "probe-env-key")
+
+	if got := resolveAPIKey("flag-key", true); got != "flag-key" {
+		t.Fatalf("explicit --api-key = %q, want flag-key", got)
+	}
+	if got := resolveAPIKey("", true); got != "probe-env-key" {
+		t.Fatalf("read-only fallback = %q, want probe-env-key", got)
+	}
+
+	t.Setenv("SIFT_PROBE_API_KEY", "")
+	if got := resolveAPIKey("", true); got != "user-env-key" {
+		t.Fatalf("read-only fallback without probe key = %q, want user-env-key", got)
+	}
+	if got := resolveAPIKey("", false); got != "user-env-key" {
+		t.Fatalf("full probe key = %q, want user-env-key", got)
+	}
+
+	t.Setenv("SIFT_API_KEY", "")
+	t.Setenv("SIFT_PROBE_API_KEY", "probe-env-key")
+	if got := resolveAPIKey("", false); got != "" {
+		t.Fatalf("full probe must not fall back to SIFT_PROBE_API_KEY, got %q", got)
+	}
+}
+
+func TestRunReadOnlyUsesProbeAPIKeyFromEnv(t *testing.T) {
+	apiServer := api.NewServer(api.Options{
+		Store: store.NewMemory(),
+		Auth: auth.Middleware{
+			ProbeAPIKey: "env-probe-key",
+			UserID:      "sift-probe",
+		},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	t.Setenv("SIFT_API_KEY", "")
+	t.Setenv("SIFT_PROBE_API_KEY", "env-probe-key")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--base-url", srv.URL,
+		"--user-id", "sift-probe",
+		"--read-only",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run --read-only exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "5 passed, 0 failed") {
+		t.Fatalf("expected read-only probe success\n%s", stdout.String())
+	}
+}
+
+func TestRunFullProbeRequiresUserAPIKey(t *testing.T) {
+	t.Setenv("SIFT_API_KEY", "")
+	t.Setenv("SIFT_PROBE_API_KEY", "env-probe-key")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--base-url", "http://127.0.0.1:8080",
+		"--user-id", "sift-probe",
+	}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("exit = %d, want 2\nstderr:\n%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "SIFT_API_KEY or --api-key is required") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
 func TestLoopbackBaseURL(t *testing.T) {
 	for _, raw := range []string{
 		"http://localhost:8080",

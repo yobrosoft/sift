@@ -49,8 +49,10 @@ func run(logger *slog.Logger) error {
 	srv := api.NewServer(api.Options{
 		Store: st,
 		Auth: auth.Middleware{
-			APIKey: cfg.APIKey,
-			UserID: cfg.UserID,
+			APIKey:        cfg.APIKey,
+			CuratorAPIKey: cfg.CuratorAPIKey,
+			ProbeAPIKey:   cfg.ProbeAPIKey,
+			UserID:        cfg.UserID,
 		},
 		Webhook: webhook.Client{
 			URL:    cfg.WebhookURL,

@@ -18,7 +18,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 
 	baseURL := fs.String("base-url", getenv("SIFT_BASE_URL", "http://127.0.0.1:8080"), "Sift API base URL")
-	apiKey := fs.String("api-key", os.Getenv("SIFT_API_KEY"), "Bearer API key (prefer SIFT_API_KEY)")
+	apiKey := fs.String("api-key", "", "Bearer API key (prefer SIFT_API_KEY; --read-only also accepts SIFT_PROBE_API_KEY)")
 	userID := fs.String("user-id", firstNonEmpty(os.Getenv("SIFT_PROBE_USER_ID"), os.Getenv("SIFT_USER_ID"), "sift-probe"), "Probe user scope label; pair with a dedicated SIFT_USER_ID on the server")
 	timeout := fs.Duration("timeout", 10*time.Second, "Per-request timeout")
 	testRefresh := fs.Bool("test-refresh", false, "Exercise POST /v1/refresh against a local mock webhook")
@@ -47,7 +47,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	cfg := probeConfig{
 		BaseURL:           strings.TrimRight(strings.TrimSpace(*baseURL), "/"),
-		APIKey:            strings.TrimSpace(*apiKey),
+		APIKey:            resolveAPIKey(*apiKey, *readOnly),
 		UserID:            strings.TrimSpace(*userID),
 		Timeout:           *timeout,
 		TestRefresh:       *testRefresh,
@@ -61,7 +61,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if cfg.APIKey == "" {
-		fmt.Fprintln(stderr, "SIFT_API_KEY or --api-key is required")
+		if cfg.ReadOnly {
+			fmt.Fprintln(stderr, "SIFT_PROBE_API_KEY, SIFT_API_KEY, or --api-key is required")
+		} else {
+			fmt.Fprintln(stderr, "SIFT_API_KEY or --api-key is required")
+		}
 		return 2
 	}
 	if cfg.UserID == "" {
@@ -84,6 +88,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return runProbe(cfg, stdout)
+}
+
+func resolveAPIKey(flagValue string, readOnly bool) string {
+	if v := strings.TrimSpace(flagValue); v != "" {
+		return v
+	}
+	if readOnly {
+		return firstNonEmpty(os.Getenv("SIFT_PROBE_API_KEY"), os.Getenv("SIFT_API_KEY"))
+	}
+	return strings.TrimSpace(os.Getenv("SIFT_API_KEY"))
 }
 
 func getenv(key, fallback string) string {
