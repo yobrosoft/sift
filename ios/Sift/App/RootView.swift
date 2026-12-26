@@ -40,7 +40,7 @@ struct RootView: View {
                     }
                 }
                 .safeAreaInset(edge: .bottom) {
-                    if let label = model.cooldownLabel ?? model.refreshStatus {
+                    if let label = model.bottomBarText {
                         Text(label)
                             .font(.footnote)
                             .foregroundStyle(.secondary)

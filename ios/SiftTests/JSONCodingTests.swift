@@ -166,4 +166,27 @@ final class JSONCodingTests: XCTestCase {
         )
         XCTAssertEqual(RefreshCooldown.remainingSeconds(from: snapshot, now: now), 90)
     }
+
+    func testRetryAfterOnlyCooldownStaysFixedUntilAnchored() {
+        let now = RFC3339.parse("2026-12-26T02:22:00Z")!
+        let later = now.addingTimeInterval(5)
+        let snapshot = CooldownSnapshot(retryAfterSeconds: 20)
+
+        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: snapshot, now: now), 20)
+        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: snapshot, now: later), 20)
+
+        let anchored = RefreshCooldown.anchored(snapshot, now: now)
+        XCTAssertEqual(anchored.retryAt, now.addingTimeInterval(20))
+        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: anchored, now: now), 20)
+        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: anchored, now: later), 15)
+        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: anchored, now: now.addingTimeInterval(20)), 0)
+    }
+
+    func testAnchoredCooldownLeavesExistingRetryAtUnchanged() {
+        let now = RFC3339.parse("2026-12-26T02:22:00Z")!
+        let retryAt = RFC3339.parse("2026-12-26T02:23:30Z")!
+        let snapshot = CooldownSnapshot(retryAt: retryAt, retryAfterSeconds: 20)
+        let anchored = RefreshCooldown.anchored(snapshot, now: now)
+        XCTAssertEqual(anchored.retryAt, retryAt)
+    }
 }

@@ -28,6 +28,17 @@ public enum RefreshCooldown {
     /// Matches the backend default `SIFT_REFRESH_COOLDOWN=5m` when the server omits duration fields.
     public static let fallbackSeconds = 300
 
+    /// Convert a relative `retry_after_seconds` value into an absolute `retryAt`
+    /// so later countdown ticks measure against a fixed target instead of `now`.
+    public static func anchored(_ snapshot: CooldownSnapshot, now: Date = Date()) -> CooldownSnapshot {
+        var next = snapshot
+        guard next.retryAt == nil, let retryAfter = next.retryAfterSeconds, retryAfter > 0 else {
+            return next
+        }
+        next.retryAt = now.addingTimeInterval(TimeInterval(retryAfter))
+        return next
+    }
+
     public static func retryDate(from snapshot: CooldownSnapshot, now: Date = Date()) -> Date? {
         if let retryAt = snapshot.retryAt {
             return retryAt
