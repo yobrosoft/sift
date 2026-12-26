@@ -3,7 +3,7 @@ import Foundation
 public struct AppSettings: Equatable, Sendable {
     public var baseURLString: String
 
-    public init(baseURLString: String = "") {
+    public init(baseURLString: String = SiftAPIConfiguration.defaultBaseURLString) {
         self.baseURLString = baseURLString
     }
 
@@ -54,10 +54,15 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func load() throws -> AppSettings {
-        AppSettings(baseURLString: persistence.baseURLString)
+        AppSettings(baseURLString: SiftAPIConfiguration.resolvedBaseURLString(persistence.baseURLString))
     }
 
     public func save(_ settings: AppSettings) throws {
-        persistence.baseURLString = settings.baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = settings.baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || SiftAPIConfiguration.isDefaultBaseURL(trimmed) {
+            persistence.baseURLString = ""
+        } else {
+            persistence.baseURLString = trimmed
+        }
     }
 }

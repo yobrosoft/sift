@@ -206,6 +206,16 @@ final class SiftAPIClientTests: XCTestCase {
         XCTAssertEqual(http.baseURL.host, "localhost")
     }
 
+    func testConfigurationNormalizesTrailingSlashAndWhitespace() throws {
+        let parsed = try SiftAPIConfiguration.parse(baseURLString: "  https://sift.example.com/  ")
+        XCTAssertEqual(SiftAPIConfiguration.normalizedBaseURLString("https://sift.example.com/"), "https://sift.example.com")
+        XCTAssertEqual(parsed.baseURL.host, "sift.example.com")
+        XCTAssertEqual(
+            SiftAPIConfiguration.defaultBaseURLString,
+            "https://sift-api-151782966477.asia-southeast1.run.app"
+        )
+    }
+
     func testConfigurationRejectsNonWebSchemes() {
         XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "javascript:alert(1)"))
         XCTAssertThrowsError(try SiftAPIConfiguration.parse(baseURLString: "file:///tmp/sift"))

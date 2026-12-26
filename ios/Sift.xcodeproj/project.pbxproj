@@ -39,6 +39,8 @@
 		C0FFEE000000000000000001 /* AuthModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthModels.swift; sourceTree = "<group>"; };
 		C0FFEE000000000000000002 /* AuthSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionManager.swift; sourceTree = "<group>"; };
 		C0FFEE000000000000000003 /* SignInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInView.swift; sourceTree = "<group>"; };
+		D0A1B2C3D4E5F60718293A01 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
+		D0A1B2C3D4E5F60718293A03 /* OnboardingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingTests.swift; sourceTree = "<group>"; };
 		C0FFEE000000000000000004 /* Sift.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Sift.entitlements; sourceTree = "<group>"; };
 		C0FFEE000000000000000005 /* AuthSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionTests.swift; sourceTree = "<group>"; };
 		B9C33CFCB22C810D1D92D03B /* libSiftCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libSiftCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -54,6 +56,8 @@
 		C0FFEE000000000000000011 /* AuthModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000001 /* AuthModels.swift */; };
 		C0FFEE000000000000000012 /* AuthSessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000002 /* AuthSessionManager.swift */; };
 		C0FFEE000000000000000013 /* SignInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000003 /* SignInView.swift */; };
+		D0A1B2C3D4E5F60718293A02 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A1B2C3D4E5F60718293A01 /* OnboardingView.swift */; };
+		D0A1B2C3D4E5F60718293A04 /* OnboardingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A1B2C3D4E5F60718293A03 /* OnboardingTests.swift */; };
 		C0FFEE000000000000000015 /* AuthSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000005 /* AuthSessionTests.swift */; };
 		D484E3BF14FD0B9A9153546B /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 347B8521B5724C0001A83456 /* KeychainSecretStore.swift */; };
 		EA09181FF44AEAE504B46326 /* SecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9962881C58FA8346CE1127 /* SecretStore.swift */; };
@@ -177,6 +181,14 @@
 			path = Instructions;
 			sourceTree = "<group>";
 		};
+		D0A1B2C3D4E5F60718293A05 /* Onboarding */ = {
+			isa = PBXGroup;
+			children = (
+				D0A1B2C3D4E5F60718293A01 /* OnboardingView.swift */,
+			);
+			path = Onboarding;
+			sourceTree = "<group>";
+		};
 		C7202B8445C93E82961A2C66 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
@@ -192,6 +204,7 @@
 				C0FFEE000000000000000022 /* Auth */,
 				DBB814A55684489E53BEE189 /* Feed */,
 				4F9A02DFFBD697388EF0FF30 /* Instructions */,
+				D0A1B2C3D4E5F60718293A05 /* Onboarding */,
 				C7202B8445C93E82961A2C66 /* Settings */,
 				5FD0B01D8179FC0824F5C6C2 /* SiftApp.swift */,
 				3DF5DC81C3957F5E124A6795 /* Assets.xcassets */,
@@ -211,6 +224,7 @@
 				A1B2C3D4E5F60718293A4B5D /* WebURLTests.swift */,
 				A1B2C3D4E5F60718293A4B5E /* AppModelTests.swift */,
 				C0FFEE000000000000000005 /* AuthSessionTests.swift */,
+				D0A1B2C3D4E5F60718293A03 /* OnboardingTests.swift */,
 			);
 			path = SiftTests;
 			sourceTree = "<group>";
@@ -271,6 +285,7 @@
 				72FCCBC617F98CFB6948B37A /* InstructionsView.swift in Sources */,
 				6E8EEBDDAC0226A1BE03174C /* SettingsView.swift in Sources */,
 				C0FFEE000000000000000013 /* SignInView.swift in Sources */,
+				D0A1B2C3D4E5F60718293A02 /* OnboardingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -285,6 +300,7 @@
 				A1B2C3D4E5F60718293A4B60 /* WebURLTests.swift in Sources */,
 				A1B2C3D4E5F60718293A4B61 /* AppModelTests.swift in Sources */,
 				C0FFEE000000000000000015 /* AuthSessionTests.swift in Sources */,
+				D0A1B2C3D4E5F60718293A04 /* OnboardingTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -528,6 +544,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Sift/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Sift;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.news";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -561,6 +578,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Sift/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Sift;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.news";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

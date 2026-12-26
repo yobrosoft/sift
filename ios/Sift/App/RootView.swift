@@ -12,6 +12,11 @@ struct RootView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !model.isSignedIn {
                 SignInView()
+            } else if model.isCheckingOnboarding && model.instructions == nil && model.posts.isEmpty {
+                ProgressView("Loading…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.needsOnboarding {
+                OnboardingView()
             } else {
                 authenticatedFeed
             }
