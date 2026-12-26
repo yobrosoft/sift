@@ -7,6 +7,14 @@ import (
 	"github.com/yobrosoft/sift/backend/internal/model"
 )
 
+func TestMemoryPingReady(t *testing.T) {
+	t.Parallel()
+
+	if err := NewMemory().Ping(t.Context()); err != nil {
+		t.Fatalf("memory ping: %v", err)
+	}
+}
+
 func TestMemoryRefreshCooldown(t *testing.T) {
 	t.Parallel()
 

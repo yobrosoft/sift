@@ -1,5 +1,7 @@
 # Binaries
 /backend/sift-server
+/backend/sift-probe
+/backend/probe
 *.exe
 *.test
 *.out

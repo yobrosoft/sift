@@ -33,3 +33,56 @@ jobs:
 
       - name: Build Docker image
         run: docker build -t sift-backend:ci .
+
+      - name: Synthetic probe suite
+        run: |
+          set -euo pipefail
+          go build -o /tmp/sift-server ./cmd/sift-server
+          go build -o /tmp/sift-probe ./cmd/probe
+
+          export SIFT_API_KEY=ci-probe-key
+          export SIFT_REFRESH_WEBHOOK_SECRET=ci-probe-webhook-secret
+          export SIFT_USER_ID=sift-probe
+
+          /tmp/sift-probe --webhook-server --listen 127.0.0.1:18081 --webhook-secret "$SIFT_REFRESH_WEBHOOK_SECRET" &
+          hook_pid=$!
+          server_pid=""
+          cleanup() {
+            if [ -n "${server_pid}" ]; then kill "$server_pid" 2>/dev/null || true; fi
+            kill "$hook_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          for i in $(seq 1 50); do
+            if curl -sf http://127.0.0.1:18081/healthz >/dev/null; then
+              break
+            fi
+            if [ "$i" -eq 50 ]; then
+              echo "webhook mock did not become ready"
+              exit 1
+            fi
+            sleep 0.1
+          done
+
+          SIFT_STORE=memory \
+          SIFT_REFRESH_WEBHOOK_URL=http://127.0.0.1:18081/ \
+          PORT=18080 \
+          /tmp/sift-server &
+          server_pid=$!
+
+          for i in $(seq 1 50); do
+            if curl -sf http://127.0.0.1:18080/healthz >/dev/null; then
+              break
+            fi
+            if [ "$i" -eq 50 ]; then
+              echo "sift-server did not become ready"
+              exit 1
+            fi
+            sleep 0.1
+          done
+
+          /tmp/sift-probe \
+            --base-url http://127.0.0.1:18080 \
+            --user-id sift-probe \
+            --test-refresh \
+            --webhook-capture-url http://127.0.0.1:18081

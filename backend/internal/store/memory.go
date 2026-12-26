@@ -141,6 +141,8 @@ func (m *Memory) AbortRefresh(_ context.Context, userID string, claimedAt time.T
 	return nil
 }
 
+func (m *Memory) Ping(context.Context) error { return nil }
+
 func (m *Memory) Close() error { return nil }
 
 func clonePost(p model.Post) model.Post {

@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/yobrosoft/sift/backend/internal/auth"
@@ -35,6 +37,8 @@ type Options struct {
 	RefreshCooldown  time.Duration
 	FeedDefaultLimit int
 	FeedMaxLimit     int
+	ReadyTimeout     time.Duration
+	ReadyCacheTTL    time.Duration
 }
 
 // Server is the Sift REST API.
@@ -47,6 +51,10 @@ type Server struct {
 	refreshCooldown  time.Duration
 	feedDefaultLimit int
 	feedMaxLimit     int
+	readyTimeout     time.Duration
+	readyCacheTTL    time.Duration
+	readyMu          sync.Mutex
+	readyOKUntil     time.Time
 	handler          http.Handler
 }
 
@@ -66,6 +74,12 @@ func NewServer(opts Options) *Server {
 	if opts.FeedMaxLimit <= 0 {
 		opts.FeedMaxLimit = 100
 	}
+	if opts.ReadyTimeout <= 0 {
+		opts.ReadyTimeout = 2 * time.Second
+	}
+	if opts.ReadyCacheTTL <= 0 {
+		opts.ReadyCacheTTL = 5 * time.Second
+	}
 
 	s := &Server{
 		store:            opts.Store,
@@ -76,10 +90,13 @@ func NewServer(opts Options) *Server {
 		refreshCooldown:  opts.RefreshCooldown,
 		feedDefaultLimit: opts.FeedDefaultLimit,
 		feedMaxLimit:     opts.FeedMaxLimit,
+		readyTimeout:     opts.ReadyTimeout,
+		readyCacheTTL:    opts.ReadyCacheTTL,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /readyz", s.handleReady)
 
 	v1 := http.NewServeMux()
 	v1.HandleFunc("GET /v1/feed", s.handleFeed)
@@ -99,6 +116,41 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	if s.readyCacheHit() {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), s.readyTimeout)
+	defer cancel()
+
+	if s.store == nil {
+		s.logger.Error("readiness check failed", "reason", "store is not configured")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
+		return
+	}
+	if err := s.store.Ping(ctx); err != nil {
+		s.logger.Error("readiness check failed")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
+		return
+	}
+	s.markReady()
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}
+
+func (s *Server) readyCacheHit() bool {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	return !s.readyOKUntil.IsZero() && s.clock.Now().Before(s.readyOKUntil)
+}
+
+func (s *Server) markReady() {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	s.readyOKUntil = s.clock.Now().Add(s.readyCacheTTL)
 }
 
 func (s *Server) userID(r *http.Request) (string, bool) {

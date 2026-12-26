@@ -2,11 +2,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -168,6 +171,230 @@ func TestHealthzUnauthenticated(t *testing.T) {
 	resp := env.do(t, http.MethodGet, "/healthz", nil, false)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body map[string]string
+	decodeBody(t, resp, &body)
+	if body["status"] != "ok" {
+		t.Fatalf("status body = %q, want ok", body["status"])
+	}
+}
+
+func TestReadyzMemoryStore(t *testing.T) {
+	env := newTestEnv(t, true)
+	resp := env.do(t, http.MethodGet, "/readyz", nil, false)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body map[string]string
+	decodeBody(t, resp, &body)
+	if body["status"] != "ready" {
+		t.Fatalf("status body = %q, want ready", body["status"])
+	}
+}
+
+func TestReadyzUnavailableStore(t *testing.T) {
+	mem := store.NewMemory()
+	apiServer := NewServer(Options{
+		Store: failingPingStore{Store: mem, err: errors.New("firestore ping: rpc error: code = Unavailable desc = connection refused")},
+		Auth: auth.Middleware{
+			APIKey: testAPIKey,
+			UserID: "joel",
+		},
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReadyTimeout: 50 * time.Millisecond,
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	health, err := http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer health.Body.Close()
+	if health.StatusCode != http.StatusOK {
+		t.Fatalf("healthz status = %d, want 200 even when store is down", health.StatusCode)
+	}
+
+	resp, err := http.Get(srv.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status = %d, want 503", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "connection refused") || strings.Contains(string(raw), "firestore") {
+		t.Fatalf("readyz leaked store error: %s", raw)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["status"] != "not_ready" {
+		t.Fatalf("status body = %q, want not_ready", body["status"])
+	}
+}
+
+func TestReadyzTimesOutSlowStore(t *testing.T) {
+	mem := store.NewMemory()
+	apiServer := NewServer(Options{
+		Store: failingPingStore{
+			Store: mem,
+			ping: func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		},
+		Auth: auth.Middleware{
+			APIKey: testAPIKey,
+			UserID: "joel",
+		},
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReadyTimeout: 20 * time.Millisecond,
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	resp, err := http.Get(srv.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status = %d, want 503", resp.StatusCode)
+	}
+}
+
+type failingPingStore struct {
+	store.Store
+	err  error
+	ping func(context.Context) error
+}
+
+func (s failingPingStore) Ping(ctx context.Context) error {
+	if s.ping != nil {
+		return s.ping(ctx)
+	}
+	return s.err
+}
+
+type countingPingStore struct {
+	store.Store
+	mu    sync.Mutex
+	pings int
+	err   error
+}
+
+func (s *countingPingStore) Ping(ctx context.Context) error {
+	s.mu.Lock()
+	s.pings++
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.Store.Ping(ctx)
+}
+
+func (s *countingPingStore) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pings
+}
+
+func TestReadyzCachesSuccessfulPing(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 26, 3, 0, 0, 0, time.UTC)}
+	counted := &countingPingStore{Store: store.NewMemory()}
+	apiServer := NewServer(Options{
+		Store: counted,
+		Auth: auth.Middleware{
+			APIKey: testAPIKey,
+			UserID: "joel",
+		},
+		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Clock:         clock,
+		ReadyCacheTTL: 5 * time.Second,
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	for i := 0; i < 3; i++ {
+		resp, err := http.Get(srv.URL + "/readyz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("readyz status = %d, want 200", resp.StatusCode)
+		}
+	}
+	if counted.count() != 1 {
+		t.Fatalf("pings = %d, want 1 within TTL", counted.count())
+	}
+
+	clock.Advance(5 * time.Second)
+	resp, err := http.Get(srv.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("readyz after TTL status = %d, want 200", resp.StatusCode)
+	}
+	if counted.count() != 2 {
+		t.Fatalf("pings = %d, want 2 after TTL expiry", counted.count())
+	}
+}
+
+func TestReadyzDoesNotCacheFailures(t *testing.T) {
+	counted := &countingPingStore{
+		Store: store.NewMemory(),
+		err:   errors.New("store unavailable"),
+	}
+	apiServer := NewServer(Options{
+		Store: counted,
+		Auth: auth.Middleware{
+			APIKey: testAPIKey,
+			UserID: "joel",
+		},
+		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReadyCacheTTL: 5 * time.Second,
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	for i := 0; i < 2; i++ {
+		resp, err := http.Get(srv.URL + "/readyz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("readyz status = %d, want 503", resp.StatusCode)
+		}
+	}
+	if counted.count() != 2 {
+		t.Fatalf("pings = %d, want 2 because failures are not cached", counted.count())
+	}
+
+	counted.mu.Lock()
+	counted.err = nil
+	counted.mu.Unlock()
+
+	resp, err := http.Get(srv.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("readyz after recovery status = %d, want 200", resp.StatusCode)
+	}
+	if counted.count() != 3 {
+		t.Fatalf("pings = %d, want 3 after recovery ping", counted.count())
 	}
 }
 
