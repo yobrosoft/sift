@@ -6,36 +6,41 @@ import (
 )
 
 const (
-	PlatformX         = "x"
-	PlatformYouTube   = "youtube"
-	PlatformRSS       = "rss"
-	PlatformInstagram = "instagram"
-	PlatformTikTok    = "tiktok"
-	PlatformWeb       = "web"
+	PlatformX          = "x"
+	PlatformYouTube    = "youtube"
+	PlatformRSS        = "rss"
+	PlatformInstagram  = "instagram"
+	PlatformTikTok     = "tiktok"
+	PlatformWeb        = "web"
+	PlatformHackerNews = "hackernews"
 )
 
 var AllowedPlatforms = map[string]struct{}{
-	PlatformX:         {},
-	PlatformYouTube:   {},
-	PlatformRSS:       {},
-	PlatformInstagram: {},
-	PlatformTikTok:    {},
-	PlatformWeb:       {},
+	PlatformX:          {},
+	PlatformYouTube:    {},
+	PlatformRSS:        {},
+	PlatformInstagram:  {},
+	PlatformTikTok:     {},
+	PlatformWeb:        {},
+	PlatformHackerNews: {},
 }
 
 // Post is a curator-approved item stored at users/{user_id}/posts/{url_sha256}.
 type Post struct {
-	ID           string    `json:"id" firestore:"id"`
-	Platform     string    `json:"platform" firestore:"platform"`
-	URL          string    `json:"url" firestore:"url"`
-	AuthorName   string    `json:"author_name" firestore:"author_name"`
-	AuthorHandle string    `json:"author_handle" firestore:"author_handle"`
-	Title        string    `json:"title,omitempty" firestore:"title,omitempty"`
-	Summary      string    `json:"summary" firestore:"summary"`
-	ThumbnailURL string    `json:"thumbnail_url,omitempty" firestore:"thumbnail_url,omitempty"`
-	Tags         []string  `json:"tags" firestore:"tags"`
-	PublishedAt  time.Time `json:"published_at" firestore:"published_at"`
-	CuratedAt    time.Time `json:"curated_at" firestore:"curated_at"`
+	ID              string    `json:"id" firestore:"id"`
+	Platform        string    `json:"platform" firestore:"platform"`
+	URL             string    `json:"url" firestore:"url"`
+	AuthorName      string    `json:"author_name" firestore:"author_name"`
+	AuthorHandle    string    `json:"author_handle" firestore:"author_handle"`
+	Title           string    `json:"title,omitempty" firestore:"title,omitempty"`
+	Summary         string    `json:"summary" firestore:"summary"`
+	Body            string    `json:"body,omitempty" firestore:"body,omitempty"`
+	ThumbnailURL    string    `json:"thumbnail_url,omitempty" firestore:"thumbnail_url,omitempty"`
+	AuthorAvatarURL string    `json:"author_avatar_url,omitempty" firestore:"author_avatar_url,omitempty"`
+	MediaURLs       []string  `json:"media_urls,omitempty" firestore:"media_urls,omitempty"`
+	Tags            []string  `json:"tags" firestore:"tags"`
+	PublishedAt     time.Time `json:"published_at" firestore:"published_at"`
+	CuratedAt       time.Time `json:"curated_at" firestore:"curated_at"`
 }
 
 func (p Post) MarshalJSON() ([]byte, error) {

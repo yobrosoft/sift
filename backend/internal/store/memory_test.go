@@ -202,6 +202,65 @@ func TestMemoryRefreshLogoutAndExpiry(t *testing.T) {
 	}
 }
 
+func TestMemoryPersistsRichPostContent(t *testing.T) {
+	t.Parallel()
+
+	mem := NewMemory()
+	ts := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+	media := []string{"https://cdn.example.com/a.png"}
+	post := model.Post{
+		ID:              "hn1",
+		Platform:        model.PlatformHackerNews,
+		URL:             "https://news.ycombinator.com/item?id=1",
+		AuthorName:      "Ada",
+		AuthorHandle:    "ada",
+		Summary:         "takeaway",
+		Body:            "full post text",
+		AuthorAvatarURL: "https://cdn.example.com/ada.png",
+		MediaURLs:       media,
+		Tags:            []string{"hn"},
+		PublishedAt:     ts,
+		CuratedAt:       ts,
+	}
+	if err := mem.UpsertPosts(t.Context(), "joel", []model.Post{post}); err != nil {
+		t.Fatal(err)
+	}
+
+	media[0] = "https://cdn.example.com/mutated.png"
+	page, _, err := mem.ListPosts(t.Context(), "joel", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 1 {
+		t.Fatalf("posts = %d, want 1", len(page))
+	}
+	got := page[0]
+	if got.Platform != model.PlatformHackerNews || got.Body != "full post text" {
+		t.Fatalf("stored post = %+v", got)
+	}
+	if got.AuthorAvatarURL != "https://cdn.example.com/ada.png" {
+		t.Fatalf("author_avatar_url = %q", got.AuthorAvatarURL)
+	}
+	if len(got.MediaURLs) != 1 || got.MediaURLs[0] != "https://cdn.example.com/a.png" {
+		t.Fatalf("media_urls = %#v", got.MediaURLs)
+	}
+
+	legacy := model.Post{ID: "legacy", Summary: "old post", CuratedAt: ts.Add(time.Minute), Tags: []string{}}
+	if err := mem.UpsertPosts(t.Context(), "joel", []model.Post{legacy}); err != nil {
+		t.Fatal(err)
+	}
+	page, _, err = mem.ListPosts(t.Context(), "joel", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 2 {
+		t.Fatalf("posts = %d, want 2", len(page))
+	}
+	if page[0].ID != "legacy" || page[0].Body != "" || page[0].AuthorAvatarURL != "" || page[0].MediaURLs != nil {
+		t.Fatalf("legacy post = %+v", page[0])
+	}
+}
+
 func TestMemoryListPostsStableTieBreak(t *testing.T) {
 	t.Parallel()
 

@@ -6,28 +6,40 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yobrosoft/sift/backend/internal/model"
 	"github.com/yobrosoft/sift/backend/internal/urlcanon"
 )
 
-const maxBatchSize = 100
+const (
+	maxBatchSize = 100
+	// maxBodyRunes caps post body at 10,000 characters. Worst-case UTF-8 is about
+	// 40 KB per post, which stays within the 1 MiB request cap (maxBodyBytes) and
+	// Firestore's 1 MiB document limit even when a batch includes other fields.
+	maxBodyRunes = 10000
+	maxMediaURLs = 4
+	maxURLLength = 2048
+)
 
 type upsertPostsRequest struct {
 	Posts []postInput `json:"posts"`
 }
 
 type postInput struct {
-	Platform     string     `json:"platform"`
-	URL          string     `json:"url"`
-	AuthorName   string     `json:"author_name"`
-	AuthorHandle string     `json:"author_handle"`
-	Title        string     `json:"title"`
-	Summary      string     `json:"summary"`
-	ThumbnailURL string     `json:"thumbnail_url"`
-	Tags         []string   `json:"tags"`
-	PublishedAt  *time.Time `json:"published_at"`
-	CuratedAt    *time.Time `json:"curated_at"`
+	Platform        string     `json:"platform"`
+	URL             string     `json:"url"`
+	AuthorName      string     `json:"author_name"`
+	AuthorHandle    string     `json:"author_handle"`
+	Title           string     `json:"title"`
+	Summary         string     `json:"summary"`
+	Body            string     `json:"body"`
+	ThumbnailURL    string     `json:"thumbnail_url"`
+	AuthorAvatarURL string     `json:"author_avatar_url"`
+	MediaURLs       []string   `json:"media_urls"`
+	Tags            []string   `json:"tags"`
+	PublishedAt     *time.Time `json:"published_at"`
+	CuratedAt       *time.Time `json:"curated_at"`
 }
 
 type upsertPostsResponse struct {
@@ -88,7 +100,7 @@ func (s *Server) handleUpsertPosts(w http.ResponseWriter, r *http.Request) {
 func normalizePost(in postInput, now time.Time) (model.Post, error) {
 	platform := strings.ToLower(strings.TrimSpace(in.Platform))
 	if _, ok := model.AllowedPlatforms[platform]; !ok {
-		return model.Post{}, fmt.Errorf("platform must be one of x, youtube, rss, instagram, tiktok, web")
+		return model.Post{}, fmt.Errorf("platform must be one of x, youtube, rss, instagram, tiktok, web, hackernews")
 	}
 
 	canonical, err := urlcanon.Canonicalize(in.URL)
@@ -122,37 +134,82 @@ func normalizePost(in postInput, now time.Time) (model.Post, error) {
 		tags = []string{}
 	}
 
+	body := strings.TrimSpace(in.Body)
+	if utf8.RuneCountInString(body) > maxBodyRunes {
+		return model.Post{}, fmt.Errorf("body cannot exceed %d characters", maxBodyRunes)
+	}
+
 	thumbnailURL := strings.TrimSpace(in.ThumbnailURL)
-	if err := validateThumbnailURL(thumbnailURL); err != nil {
+	if err := validateOptionalHTTPURL(thumbnailURL, "thumbnail_url"); err != nil {
+		return model.Post{}, err
+	}
+
+	authorAvatarURL := strings.TrimSpace(in.AuthorAvatarURL)
+	if err := validateOptionalHTTPURL(authorAvatarURL, "author_avatar_url"); err != nil {
+		return model.Post{}, err
+	}
+
+	mediaURLs, err := normalizeMediaURLs(in.MediaURLs)
+	if err != nil {
 		return model.Post{}, err
 	}
 
 	return model.Post{
-		ID:           urlcanon.ID(canonical),
-		Platform:     platform,
-		URL:          canonical,
-		AuthorName:   authorName,
-		AuthorHandle: authorHandle,
-		Title:        strings.TrimSpace(in.Title),
-		Summary:      summary,
-		ThumbnailURL: thumbnailURL,
-		Tags:         tags,
-		PublishedAt:  in.PublishedAt.UTC(),
-		CuratedAt:    curatedAt,
+		ID:              urlcanon.ID(canonical),
+		Platform:        platform,
+		URL:             canonical,
+		AuthorName:      authorName,
+		AuthorHandle:    authorHandle,
+		Title:           strings.TrimSpace(in.Title),
+		Summary:         summary,
+		Body:            body,
+		ThumbnailURL:    thumbnailURL,
+		AuthorAvatarURL: authorAvatarURL,
+		MediaURLs:       mediaURLs,
+		Tags:            tags,
+		PublishedAt:     in.PublishedAt.UTC(),
+		CuratedAt:       curatedAt,
 	}, nil
 }
 
-func validateThumbnailURL(raw string) error {
+func normalizeMediaURLs(in []string) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	if len(in) > maxMediaURLs {
+		return nil, fmt.Errorf("media_urls cannot exceed %d items", maxMediaURLs)
+	}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		mediaURL := strings.TrimSpace(raw)
+		if mediaURL == "" {
+			return nil, fmt.Errorf("media_urls entries must be non-empty absolute http or https URLs with a host")
+		}
+		if err := validateOptionalHTTPURL(mediaURL, "media_urls"); err != nil {
+			return nil, err
+		}
+		out = append(out, mediaURL)
+	}
+	return out, nil
+}
+
+func validateOptionalHTTPURL(raw, field string) error {
 	if raw == "" {
 		return nil
 	}
+	if len(raw) > maxURLLength {
+		return fmt.Errorf("%s cannot exceed %d bytes", field, maxURLLength)
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("thumbnail_url must be an absolute http or https URL with a host")
+		return fmt.Errorf("%s must be an absolute http or https URL with a host", field)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if (scheme != "http" && scheme != "https") || u.Hostname() == "" {
-		return fmt.Errorf("thumbnail_url must be an absolute http or https URL with a host")
+		return fmt.Errorf("%s must be an absolute http or https URL with a host", field)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%s must not include credentials", field)
 	}
 	return nil
 }
