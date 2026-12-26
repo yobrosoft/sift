@@ -217,17 +217,33 @@ public enum LocalPostMerge {
         }.map(\.element)
     }
 
+    /// Appends newly fetched posts onto an already-rendered feed without
+    /// reordering existing rows. Duplicate `id`s and canonical URLs are
+    /// skipped, except a backend post replaces a matching `local-` post
+    /// in place.
     public static func appending(_ incoming: [Post], onto existing: [Post]) -> [Post] {
-        var seenIDs = Set(existing.map(\.id))
-        var seenKeys = Set(existing.map { LocalPostID.canonicalKey(for: $0.url) })
         var merged = existing
+        var indexByID: [String: Int] = [:]
+        var indexByKey: [String: Int] = [:]
+        for (index, post) in merged.enumerated() {
+            indexByID[post.id] = index
+            indexByKey[LocalPostID.canonicalKey(for: post.url)] = index
+        }
         for post in incoming {
             let key = LocalPostID.canonicalKey(for: post.url)
-            if seenIDs.contains(post.id) || seenKeys.contains(key) {
+            if let existingIndex = indexByID[post.id] ?? indexByKey[key] {
+                let current = merged[existingIndex]
+                if current.id.hasPrefix(LocalPostID.prefix), !post.id.hasPrefix(LocalPostID.prefix) {
+                    indexByID.removeValue(forKey: current.id)
+                    merged[existingIndex] = post
+                    indexByID[post.id] = existingIndex
+                    indexByKey[LocalPostID.canonicalKey(for: post.url)] = existingIndex
+                }
                 continue
             }
-            seenIDs.insert(post.id)
-            seenKeys.insert(key)
+            let newIndex = merged.count
+            indexByID[post.id] = newIndex
+            indexByKey[key] = newIndex
             merged.append(post)
         }
         return merged

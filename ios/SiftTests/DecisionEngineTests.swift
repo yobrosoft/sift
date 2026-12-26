@@ -505,6 +505,37 @@ final class LocalPostMergeTests: XCTestCase {
         )
     }
 
+    func testAppendingReplacesMatchingLocalPostInPlaceWithoutReordering() {
+        let kept = Self.post(
+            id: "kept",
+            url: "https://example.com/kept",
+            publishedAt: Self.t(200),
+            curatedAt: Self.t(210)
+        )
+        let local = Self.post(
+            id: "local-story",
+            url: "https://example.com/local",
+            publishedAt: Self.t(100),
+            curatedAt: Self.t(400)
+        )
+        let backendMatch = Self.post(
+            id: "backend-local",
+            url: "https://example.com/local/?utm_source=feed",
+            publishedAt: Self.t(50),
+            curatedAt: Self.t(500)
+        )
+        let newerPage = Self.post(
+            id: "page-2-newer",
+            url: "https://example.com/page-2-newer",
+            publishedAt: Self.t(900),
+            curatedAt: Self.t(220)
+        )
+
+        let appended = LocalPostMerge.appending([backendMatch, newerPage], onto: [kept, local])
+        XCTAssertEqual(appended.map(\.id), ["kept", "backend-local", "page-2-newer"])
+        XCTAssertEqual(appended[1].url, backendMatch.url)
+    }
+
     private static func t(_ offset: TimeInterval) -> Date {
         Date(timeIntervalSince1970: 1_798_200_000 + offset)
     }
