@@ -187,10 +187,16 @@ public enum LocalPostID {
 }
 
 public enum LocalPostMerge {
+    /// Combines backend and on-device posts, dropping local duplicates of a
+    /// backend `id` or canonical URL. The merged list is newest first by
+    /// `publishedAt`, then `curatedAt`, then original relative order.
+    ///
+    /// `Post.publishedAt` is a required `Date`. Candidates that arrive without
+    /// a publish time store `publishedAt == curatedAt` before they reach merge.
     public static func merge(backend: [Post], local: [Post]) -> [Post] {
         var seenIDs = Set(backend.map(\.id))
         var seenKeys = Set(backend.map { LocalPostID.canonicalKey(for: $0.url) })
-        var extras: [Post] = []
+        var merged = backend
         for post in local {
             let key = LocalPostID.canonicalKey(for: post.url)
             if seenIDs.contains(post.id) || seenKeys.contains(key) {
@@ -198,15 +204,17 @@ public enum LocalPostMerge {
             }
             seenIDs.insert(post.id)
             seenKeys.insert(key)
-            extras.append(post)
+            merged.append(post)
         }
-        extras.sort { lhs, rhs in
-            if lhs.publishedAt != rhs.publishedAt {
-                return lhs.publishedAt > rhs.publishedAt
+        return merged.enumerated().sorted { lhs, rhs in
+            if lhs.element.publishedAt != rhs.element.publishedAt {
+                return lhs.element.publishedAt > rhs.element.publishedAt
             }
-            return lhs.id < rhs.id
-        }
-        return extras + backend
+            if lhs.element.curatedAt != rhs.element.curatedAt {
+                return lhs.element.curatedAt > rhs.element.curatedAt
+            }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
     }
 
     public static func appending(_ incoming: [Post], onto existing: [Post]) -> [Post] {
