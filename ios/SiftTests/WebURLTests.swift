@@ -36,4 +36,16 @@ final class WebURLTests: XCTestCase {
             XCTAssertNil(WebURL.safariURL(from: hostless))
         }
     }
+
+    func testHTTPURLRejectsCredentialsAndNonWebSchemes() {
+        XCTAssertEqual(
+            WebURL.httpURL(from: "https://cdn.example/avatar.jpg")?.absoluteString,
+            "https://cdn.example/avatar.jpg"
+        )
+        XCTAssertNil(WebURL.httpURL(from: "https://user:secret@cdn.example/avatar.jpg"))
+        XCTAssertNil(WebURL.httpURL(from: "https://user@cdn.example/avatar.jpg"))
+        XCTAssertNil(WebURL.httpURL(from: "javascript:alert(1)"))
+        XCTAssertNil(WebURL.httpURL(from: "https://"))
+        XCTAssertNil(WebURL.httpURL(from: "  "))
+    }
 }

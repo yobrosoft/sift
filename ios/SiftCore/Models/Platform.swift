@@ -7,6 +7,7 @@ public enum Platform: String, Codable, CaseIterable, Sendable, Hashable {
     case instagram
     case tiktok
     case web
+    case hackernews
 
     public var badgeLabel: String {
         switch self {
@@ -16,6 +17,7 @@ public enum Platform: String, Codable, CaseIterable, Sendable, Hashable {
         case .instagram: return "Instagram"
         case .tiktok: return "TikTok"
         case .web: return "Web"
+        case .hackernews: return "HN"
         }
     }
 
