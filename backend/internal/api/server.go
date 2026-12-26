@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/yobrosoft/sift/backend/internal/auth"
@@ -37,6 +38,7 @@ type Options struct {
 	FeedDefaultLimit int
 	FeedMaxLimit     int
 	ReadyTimeout     time.Duration
+	ReadyCacheTTL    time.Duration
 }
 
 // Server is the Sift REST API.
@@ -50,6 +52,9 @@ type Server struct {
 	feedDefaultLimit int
 	feedMaxLimit     int
 	readyTimeout     time.Duration
+	readyCacheTTL    time.Duration
+	readyMu          sync.Mutex
+	readyOKUntil     time.Time
 	handler          http.Handler
 }
 
@@ -72,6 +77,9 @@ func NewServer(opts Options) *Server {
 	if opts.ReadyTimeout <= 0 {
 		opts.ReadyTimeout = 2 * time.Second
 	}
+	if opts.ReadyCacheTTL <= 0 {
+		opts.ReadyCacheTTL = 5 * time.Second
+	}
 
 	s := &Server{
 		store:            opts.Store,
@@ -83,6 +91,7 @@ func NewServer(opts Options) *Server {
 		feedDefaultLimit: opts.FeedDefaultLimit,
 		feedMaxLimit:     opts.FeedMaxLimit,
 		readyTimeout:     opts.ReadyTimeout,
+		readyCacheTTL:    opts.ReadyCacheTTL,
 	}
 
 	mux := http.NewServeMux()
@@ -110,6 +119,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	if s.readyCacheHit() {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), s.readyTimeout)
 	defer cancel()
 
@@ -123,7 +137,20 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
 		return
 	}
+	s.markReady()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}
+
+func (s *Server) readyCacheHit() bool {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	return !s.readyOKUntil.IsZero() && s.clock.Now().Before(s.readyOKUntil)
+}
+
+func (s *Server) markReady() {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	s.readyOKUntil = s.clock.Now().Add(s.readyCacheTTL)
 }
 
 func (s *Server) userID(r *http.Request) (string, bool) {

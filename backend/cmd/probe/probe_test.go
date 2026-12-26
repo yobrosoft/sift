@@ -105,6 +105,84 @@ func TestProbeRefreshSkippedByDefault(t *testing.T) {
 	}
 }
 
+func TestProbeRefusesWritesToNonLocalURL(t *testing.T) {
+	var mutating int
+	var requests int
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.Method == http.MethodPost || req.Method == http.MethodPut {
+			mutating++
+		}
+		rec := httptest.NewRecorder()
+		switch {
+		case req.URL.Path == "/healthz":
+			rec.Header().Set("Content-Type", "application/json")
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.Write([]byte(`{"status":"ok"}`))
+		case req.URL.Path == "/readyz":
+			rec.Header().Set("Content-Type", "application/json")
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.Write([]byte(`{"status":"ready"}`))
+		case req.URL.Path == "/v1/feed" && req.Header.Get("Authorization") == "":
+			rec.Header().Set("WWW-Authenticate", `Bearer realm="sift"`)
+			rec.WriteHeader(http.StatusUnauthorized)
+			_, _ = rec.Write([]byte(`{"error":"unauthorized"}`))
+		case req.URL.Path == "/v1/feed" && req.Header.Get("Authorization") == "Bearer wrong-probe-token":
+			rec.Header().Set("WWW-Authenticate", `Bearer realm="sift"`)
+			rec.WriteHeader(http.StatusUnauthorized)
+			_, _ = rec.Write([]byte(`{"error":"unauthorized"}`))
+		case req.URL.Path == "/v1/feed":
+			rec.WriteHeader(http.StatusBadRequest)
+			_, _ = rec.Write([]byte(`{"error":"invalid cursor"}`))
+		default:
+			rec.WriteHeader(http.StatusInternalServerError)
+		}
+		return rec.Result(), nil
+	})}
+
+	var stdout bytes.Buffer
+	code := runProbe(probeConfig{
+		BaseURL:    "https://sift.example",
+		APIKey:     "probe-api-key",
+		UserID:     "sift-probe",
+		Timeout:    5 * time.Second,
+		HTTPClient: client,
+	}, &stdout)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit for non-local writes\n%s", stdout.String())
+	}
+	if mutating != 0 {
+		t.Fatalf("mutating requests = %d, want 0", mutating)
+	}
+	if requests == 0 {
+		t.Fatal("expected read-only checks to run before refusing writes")
+	}
+	if !strings.Contains(stdout.String(), "non-loopback target requires --allow-writes") {
+		t.Fatalf("missing write-guard failure\n%s", stdout.String())
+	}
+}
+
+func TestLoopbackBaseURL(t *testing.T) {
+	for _, raw := range []string{
+		"http://localhost:8080",
+		"http://127.0.0.1:8080",
+		"http://[::1]:8080",
+	} {
+		if !isLoopbackBaseURL(raw) {
+			t.Fatalf("%s should be loopback", raw)
+		}
+	}
+	if isLoopbackBaseURL("https://sift.example") {
+		t.Fatal("non-local host should not be treated as loopback")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 func TestVerifyHMAC(t *testing.T) {
 	body := []byte(`{"user_id":"sift-probe"}`)
 	sig := signHMAC("secret", body)

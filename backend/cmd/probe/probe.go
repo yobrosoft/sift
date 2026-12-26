@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -18,6 +20,8 @@ type probeConfig struct {
 	TestRefresh       bool
 	WebhookSecret     string
 	WebhookCaptureURL string
+	AllowWrites       bool
+	HTTPClient        *http.Client
 }
 
 type checkResult struct {
@@ -42,12 +46,14 @@ type httpResult struct {
 }
 
 func runProbe(cfg probeConfig, stdout io.Writer) int {
+	client := cfg.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: cfg.Timeout}
+	}
 	p := &probeClient{
-		cfg: cfg,
-		client: &http.Client{
-			Timeout: cfg.Timeout,
-		},
-		runID: fmt.Sprintf("%d", time.Now().UTC().UnixNano()),
+		cfg:    cfg,
+		client: client,
+		runID:  fmt.Sprintf("%d", time.Now().UTC().UnixNano()),
 	}
 
 	fmt.Fprintf(stdout, "sift-probe  base=%s  user_id=%s\n", cfg.BaseURL, cfg.UserID)
@@ -57,16 +63,26 @@ func runProbe(cfg probeConfig, stdout io.Writer) int {
 		p.checkReadyz(),
 		p.checkAuthMissing(),
 		p.checkAuthWrong(),
-		p.checkCanonicalDedupe(),
-		p.checkFeedPagination(),
 		p.checkInvalidCursor(),
-		p.checkInstructionsRoundTrip(),
-		p.checkInstructionsMissingField(),
 	}
-	if cfg.TestRefresh {
-		results = append(results, p.checkRefresh()...)
+	if !p.writesPermitted() {
+		results = append(results, checkResult{
+			Name:     "write guard",
+			Endpoint: "mutating checks",
+			Err:      "non-loopback target requires --allow-writes",
+		})
 	} else {
-		fmt.Fprintln(stdout, "SKIP  refresh                 POST /v1/refresh                      --   --     (--test-refresh not set)")
+		results = append(results,
+			p.checkCanonicalDedupe(),
+			p.checkFeedPagination(),
+			p.checkInstructionsRoundTrip(),
+			p.checkInstructionsMissingField(),
+		)
+		if cfg.TestRefresh {
+			results = append(results, p.checkRefresh()...)
+		} else {
+			fmt.Fprintln(stdout, "SKIP  refresh                 POST /v1/refresh                      --   --     (--test-refresh not set)")
+		}
 	}
 
 	failed := 0
@@ -83,6 +99,23 @@ func runProbe(cfg probeConfig, stdout io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func (p *probeClient) writesPermitted() bool {
+	return p.cfg.AllowWrites || isLoopbackBaseURL(p.cfg.BaseURL)
+}
+
+func isLoopbackBaseURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func printResult(stdout io.Writer, result checkResult) {

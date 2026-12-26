@@ -29,11 +29,10 @@ export SIFT_STORE=memory
 go run ./cmd/sift-server
 ```
 
-The server listens on `PORT` (default `8080`). `GET /healthz` is an unauthenticated liveness probe. `GET /readyz` is an unauthenticated readiness probe that checks the store.
+The server listens on `PORT` (default `8080`). `GET /healthz` is unauthenticated for Cloud Run probes.
 
 ```bash
 curl -s localhost:8080/healthz
-curl -s localhost:8080/readyz
 curl -s -H "Authorization: Bearer $SIFT_API_KEY" localhost:8080/v1/feed
 ```
 
@@ -61,11 +60,7 @@ curl -s -H "Authorization: Bearer $SIFT_API_KEY" localhost:8080/v1/feed
 
 ### `GET /healthz`
 
-Unauthenticated liveness probe. Returns `200 {"status":"ok"}` without touching the store.
-
-### `GET /readyz`
-
-Unauthenticated readiness probe. The in-memory store is immediately ready. Firestore readiness is a lightweight document read with a short timeout. Returns `200 {"status":"ready"}` when the store is reachable and `503 {"status":"not_ready"}` when it is not. The error body does not include credentials or raw store errors.
+Unauthenticated liveness probe. Returns `{"status":"ok"}`.
 
 ### `GET /v1/feed`
 
@@ -171,7 +166,7 @@ users/{user_id}/config/instructions
   instructions, updated_at, last_refresh_requested_at?
 ```
 
-The feed query orders by `curated_at` descending and document id descending. Create this composite index before serving production traffic. The same definition is committed in [`../firestore.indexes.json`](../firestore.indexes.json):
+The feed query orders by `curated_at` descending and document id descending. Create this composite index before serving production traffic:
 
 ```bash
 gcloud firestore indexes composite create \
@@ -179,12 +174,6 @@ gcloud firestore indexes composite create \
   --query-scope=COLLECTION \
   --field-config field-path=curated_at,order=descending \
   --field-config field-path=__name__,order=descending
-```
-
-Or deploy the committed file with the Firebase CLI from the repo root:
-
-```bash
-firebase deploy --only firestore:indexes
 ```
 
 ## Tests
@@ -198,55 +187,17 @@ go build ./...
 
 Unit and `httptest` coverage uses the in-memory store, so CI does not need GCP credentials.
 
-## Synthetic probe
-
-`backend/cmd/probe` is a stdlib-only black-box checker. Point it at any running Sift API:
-
-```bash
-export SIFT_BASE_URL=http://127.0.0.1:8080
-export SIFT_API_KEY=dev-secret
-go run ./cmd/probe --user-id sift-probe
-```
-
-`--user-id` labels the probe run and is used in isolated probe post URLs. v1 still maps one API key to the server's `SIFT_USER_ID`, so live probes should target a dedicated probe user (for example `SIFT_USER_ID=sift-probe`) rather than a real feed. The instructions check restores the previous text after the round-trip.
-
-Refresh checks are opt-in so staging and production probes do not call a live curator webhook or burn a cooldown:
-
-```bash
-# terminal 1: local mock receiver
-go run ./cmd/probe --webhook-server --listen 127.0.0.1:18081 --webhook-secret "$SIFT_REFRESH_WEBHOOK_SECRET"
-
-# terminal 2: API configured with SIFT_REFRESH_WEBHOOK_URL=http://127.0.0.1:18081/
-go run ./cmd/probe --user-id sift-probe --test-refresh --webhook-capture-url http://127.0.0.1:18081
-```
-
-The suite asserts `/healthz`, `/readyz`, auth rejection, canonical URL dedupe, feed pagination, instructions, and (when `--test-refresh` is set) `202` + HMAC-SHA256 `X-Sift-Signature` + `429` with `Retry-After`. It prints one PASS/FAIL line per check and exits non-zero on any failure.
-
 ## Cloud Run
 
-Build and deploy the multi-stage image in `backend/Dockerfile` (distroless, CA certs included). Keep these flags on manual and future deploys so a personal instance stays inside the Cloud Run free tier: scale to zero when idle, cap runaway instances, and use request-based CPU.
-
-| Flag | Suggested value | Why |
-| --- | --- | --- |
-| `--min-instances=0` | `0` | Scale to zero; idle min instances are billed |
-| `--max-instances` | `2` | Hard cap so a traffic spike cannot fan out |
-| `--concurrency` | `80` | Default; share one instance across concurrent requests |
-| `--memory` | `512Mi` | Enough for the Go API + Firestore client without over-allocating GiB-seconds |
-| `--cpu` | `1` | One vCPU with CPU throttling (request-based billing) |
+Build and deploy the multi-stage image in `backend/Dockerfile` (distroless, CA certs included):
 
 ```bash
 gcloud run deploy sift-api \
   --source backend \
   --region us-central1 \
   --allow-unauthenticated \
-  --min-instances=0 \
-  --max-instances=2 \
-  --concurrency=80 \
-  --memory=512Mi \
-  --cpu=1 \
-  --cpu-throttling \
   --set-env-vars SIFT_STORE=firestore,SIFT_GCP_PROJECT=PROJECT_ID,SIFT_USER_ID=joel \
   --set-secrets SIFT_API_KEY=sift-api-key:latest,SIFT_REFRESH_WEBHOOK_SECRET=sift-refresh-webhook-secret:latest
 ```
 
-`--allow-unauthenticated` is for Cloud Run IAM; application auth still requires the bearer API key. Use `/healthz` as the liveness probe and `/readyz` as the startup or readiness probe. Grant the Cloud Run service account Firestore access. The process shuts down cleanly on `SIGINT`/`SIGTERM` and logs JSON via `log/slog`.
+`--allow-unauthenticated` is for Cloud Run IAM; application auth still requires the bearer API key. Grant the Cloud Run service account Firestore access. The process shuts down cleanly on `SIGINT`/`SIGTERM` and logs JSON via `log/slog`.

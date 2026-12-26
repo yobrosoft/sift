@@ -26,6 +26,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	webhookCapture := fs.String("webhook-capture-url", os.Getenv("SIFT_PROBE_WEBHOOK_CAPTURE_URL"), "Base URL of the local mock webhook receiver")
 	webhookServer := fs.Bool("webhook-server", false, "Run the local mock webhook receiver and exit only on error")
 	listen := fs.String("listen", getenv("SIFT_PROBE_WEBHOOK_LISTEN", "127.0.0.1:18081"), "Listen address for --webhook-server")
+	allowWrites := fs.Bool("allow-writes", false, "Allow mutating checks against non-loopback base URLs")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -51,6 +52,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		TestRefresh:       *testRefresh,
 		WebhookSecret:     strings.TrimSpace(*webhookSecret),
 		WebhookCaptureURL: strings.TrimRight(strings.TrimSpace(*webhookCapture), "/"),
+		AllowWrites:       *allowWrites,
 	}
 	if cfg.BaseURL == "" {
 		fmt.Fprintln(stderr, "SIFT_BASE_URL or --base-url is required")
