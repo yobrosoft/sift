@@ -54,6 +54,20 @@ struct SignInView: View {
                         .foregroundStyle(.red)
                         .multilineTextAlignment(.center)
                 }
+
+                if model.isUsingCustomServerURL {
+                    VStack(spacing: 6) {
+                        Text(model.settings.baseURLString)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button("Reset to default server") {
+                            Task { await model.resetServerURLToDefault() }
+                        }
+                        .font(.footnote)
+                    }
+                    .padding(.top, 4)
+                }
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 32)

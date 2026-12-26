@@ -205,6 +205,8 @@ final class OnboardingTests: XCTestCase {
         XCTAssertTrue(model.isSignedIn)
         XCTAssertFalse(model.needsOnboarding)
         XCTAssertEqual(model.posts.map(\.id), ["cached"])
+        XCTAssertNotNil(model.bannerError)
+        XCTAssertEqual(model.instructionsState, .failed(model.bannerError ?? ""))
     }
 
     func testOnboardingSavePutsInstructionsRefreshesAndOpensFeed() async throws {
@@ -266,6 +268,7 @@ final class OnboardingTests: XCTestCase {
         XCTAssertTrue(model.posts.isEmpty)
         XCTAssertTrue(model.awaitingFirstCuration)
         XCTAssertEqual(model.feedState, .loaded)
+        XCTAssertNil(model.bannerError)
     }
 
     func testOnboardingSaveStillOpensFeedWhenRefreshIsCoolingDown() async throws {
@@ -326,7 +329,86 @@ final class OnboardingTests: XCTestCase {
         XCTAssertFalse(model.needsOnboarding)
         XCTAssertTrue(model.isSignedIn)
         XCTAssertEqual(model.feedState, .loaded)
-        XCTAssertTrue(model.awaitingFirstCuration)
+        XCTAssertFalse(model.awaitingFirstCuration)
+        XCTAssertNotNil(model.bannerError)
+    }
+
+    func testCustomServerURLCanResetToDefaultFromSignedOutState() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            return .init(status: 500, headers: [:], body: Data())
+        }
+
+        let model = makeModel()
+        XCTAssertFalse(model.isUsingCustomServerURL)
+
+        try await model.saveSettings(baseURLString: "https://sift.test")
+        XCTAssertTrue(model.isUsingCustomServerURL)
+        XCTAssertEqual(model.settings.baseURLString, "https://sift.test")
+
+        model.signInError = "Could not reach the custom server."
+        await model.resetServerURLToDefault()
+
+        XCTAssertFalse(model.isUsingCustomServerURL)
+        XCTAssertEqual(model.settings.baseURLString, SiftAPIConfiguration.defaultBaseURLString)
+        XCTAssertNil(model.signInError)
+        XCTAssertFalse(model.isSignedIn)
+    }
+
+    func testPullToRefreshRechecksInstructionsAfterInitialFetchFailure() async throws {
+        var instructionsShouldFail = true
+        MockURLProtocol.setHandler { request in
+            switch request.url?.path {
+            case "/v1/auth/refresh":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"access_token":"access-2","token_type":"Bearer","expires_in":900,"refresh_token":"refresh-2","user_id":"joel"}"#.utf8)
+                )
+            case "/v1/instructions":
+                if instructionsShouldFail {
+                    throw URLError(.notConnectedToInternet)
+                }
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"instructions":"","updated_at":null,"last_refresh_requested_at":null}"#.utf8)
+                )
+            case "/v1/feed":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+                )
+            default:
+                return .init(status: 500, headers: [:], body: Data())
+            }
+        }
+
+        let secrets = InMemorySecretStore()
+        try secrets.set("refresh-1", for: AuthSessionManager.refreshTokenAccount)
+        let model = AppModel(
+            settingsStore: SettingsStore(
+                secrets: secrets,
+                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test")
+            ),
+            secrets: secrets,
+            session: MockURLProtocol.makeSession()
+        )
+
+        await model.bootstrap()
+        XCTAssertTrue(model.isSignedIn)
+        XCTAssertFalse(model.needsOnboarding)
+        XCTAssertNil(model.instructions)
+        XCTAssertNotNil(model.bannerError)
+
+        instructionsShouldFail = false
+        await model.refreshFeedFromPull()
+
+        XCTAssertTrue(model.needsOnboarding)
+        XCTAssertEqual(model.instructions?.instructions, "")
     }
 
     func testSignOutResetsOnboardingSoNextSignInRechecksInstructions() async throws {
@@ -427,6 +509,13 @@ final class OnboardingTests: XCTestCase {
         XCTAssertTrue(model.isSignedIn)
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
         XCTAssertEqual(model.feedState, .loaded)
+        XCTAssertFalse(model.awaitingFirstCuration)
+        if refreshStatus == 429 {
+            XCTAssertTrue(model.isCoolingDown)
+            XCTAssertEqual(model.bottomBarText, model.cooldownLabel ?? model.bannerError)
+        } else {
+            XCTAssertEqual(model.bannerError, "refresh webhook is not configured")
+        }
         modelCoolingDown = model.isCoolingDown
     }
 

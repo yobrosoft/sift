@@ -75,6 +75,10 @@ final class AppModel {
 
     var isConfigured: Bool { hasBackendURL && isSignedIn }
 
+    var isUsingCustomServerURL: Bool {
+        !SiftAPIConfiguration.isDefaultBaseURL(settings.baseURLString)
+    }
+
     var remainingCooldownSeconds: Int {
         RefreshCooldown.remainingSeconds(from: cooldown, now: now)
     }
@@ -148,6 +152,16 @@ final class AppModel {
         await configureAuthSession()
     }
 
+    func resetServerURLToDefault() async {
+        do {
+            try await saveSettings(baseURLString: "")
+            signInError = nil
+            sessionMessage = nil
+        } catch {
+            signInError = error.localizedDescription
+        }
+    }
+
     func signInWithApple(identityToken: String) async {
         signInError = nil
         guard hasBackendURL else {
@@ -200,7 +214,7 @@ final class AppModel {
         await loadAuthenticatedContent()
     }
 
-    func loadFeed(reset: Bool) async {
+    func loadFeed(reset: Bool, preserveBannerError: Bool = false) async {
         guard isConfigured else {
             feedState = .idle
             posts = []
@@ -210,6 +224,7 @@ final class AppModel {
 
         let session = settingsGeneration
         let feedToken: Int
+        let preservedBannerError = preserveBannerError ? bannerError : nil
         if reset {
             feedGeneration += 1
             feedToken = feedGeneration
@@ -236,7 +251,7 @@ final class AppModel {
             }
             nextCursor = page.nextCursor
             feedState = .loaded
-            bannerError = nil
+            bannerError = preserveBannerError ? preservedBannerError : nil
             if !posts.isEmpty {
                 awaitingFirstCuration = false
             }
@@ -328,13 +343,13 @@ final class AppModel {
             return
         }
 
-        awaitingFirstCuration = true
-        await requestOnboardingRefresh()
+        let refreshSucceeded = await performRefresh(session: session, reloadFeed: false)
         guard session == settingsGeneration, isSignedIn else { return }
+        awaitingFirstCuration = refreshSucceeded
         needsOnboarding = false
         onboardingDraft = ""
         onboardingError = nil
-        await loadFeed(reset: true)
+        await loadFeed(reset: true, preserveBannerError: true)
     }
 
     func saveInstructions() async {
@@ -390,41 +405,18 @@ final class AppModel {
         }
 
         let session = settingsGeneration
-        isRefreshing = true
         refreshStatus = nil
         bannerError = nil
-        defer {
-            if session == settingsGeneration {
-                isRefreshing = false
-            }
-        }
+        _ = await performRefresh(session: session, reloadFeed: true)
+    }
 
-        do {
-            let response = try await makeClient().refresh()
-            guard session == settingsGeneration else { return }
-            applyCooldown(response.cooldown)
-            if cooldownLabel == nil {
-                refreshStatus = "Refresh requested."
-            }
-            await loadFeed(reset: true)
-        } catch let error as SiftAPIError {
-            guard session == settingsGeneration else { return }
-            if isSessionExpired(error) {
-                applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
-                return
-            }
-            if case .cooldown(let snapshot, let message) = error {
-                applyCooldown(snapshot)
-                if cooldownLabel == nil {
-                    bannerError = message
-                }
-            } else {
-                bannerError = error.localizedDescription
-            }
-        } catch {
-            guard session == settingsGeneration else { return }
-            bannerError = error.localizedDescription
+    func refreshFeedFromPull() async {
+        if instructions == nil, isConfigured {
+            await loadAuthenticatedContent()
+            return
         }
+        await loadFeed(reset: true)
+        await loadInstructions()
     }
 
     func applyCooldown(_ snapshot: CooldownSnapshot) {
@@ -529,11 +521,11 @@ final class AppModel {
             bannerError = error.localizedDescription
         }
 
-        await loadFeed(reset: true)
+        await loadFeed(reset: true, preserveBannerError: true)
     }
 
-    private func requestOnboardingRefresh() async {
-        let session = settingsGeneration
+    @discardableResult
+    private func performRefresh(session: Int, reloadFeed: Bool) async -> Bool {
         isRefreshing = true
         defer {
             if session == settingsGeneration {
@@ -543,16 +535,20 @@ final class AppModel {
 
         do {
             let response = try await makeClient().refresh()
-            guard session == settingsGeneration else { return }
+            guard session == settingsGeneration else { return false }
             applyCooldown(response.cooldown)
             if cooldownLabel == nil {
                 refreshStatus = "Refresh requested."
             }
+            if reloadFeed {
+                await loadFeed(reset: true)
+            }
+            return true
         } catch let error as SiftAPIError {
-            guard session == settingsGeneration else { return }
+            guard session == settingsGeneration else { return false }
             if isSessionExpired(error) {
                 applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
-                return
+                return false
             }
             if case .cooldown(let snapshot, let message) = error {
                 applyCooldown(snapshot)
@@ -562,9 +558,11 @@ final class AppModel {
             } else {
                 bannerError = error.localizedDescription
             }
+            return false
         } catch {
-            guard session == settingsGeneration else { return }
+            guard session == settingsGeneration else { return false }
             bannerError = error.localizedDescription
+            return false
         }
     }
 

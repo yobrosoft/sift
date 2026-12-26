@@ -87,8 +87,7 @@ struct FeedView: View {
             }
         }
         .refreshable {
-            await model.loadFeed(reset: true)
-            await model.loadInstructions()
+            await model.refreshFeedFromPull()
         }
     }
 
