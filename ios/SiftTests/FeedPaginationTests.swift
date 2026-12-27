@@ -143,6 +143,113 @@ final class FeedPaginationTests: XCTestCase {
         XCTAssertEqual(requests, FeedPagination.maxEmptyPageAdvances + 1)
     }
 
+    func testJackFilterAdvancesUntilMatchingPostAppearsOnLaterPage() async throws {
+        MockURLProtocol.setHandler { request in
+            let cursor = Self.cursor(from: request)
+            switch cursor {
+            case "page-2":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["hn-2"], platform: "hackernews", nextCursor: "page-3").utf8)
+                )
+            case "page-3":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["jack-3"], platform: "jack", nextCursor: nil).utf8)
+                )
+            default:
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["hn-1"], platform: "hackernews", nextCursor: "page-2").utf8)
+                )
+            }
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.posts.map(\.id), ["hn-1"])
+
+        model.setFeedFilter(.platform(.jack))
+        XCTAssertTrue(model.visiblePosts.isEmpty)
+
+        await model.ensureVisiblePostsForActiveFilter()
+
+        XCTAssertEqual(model.visiblePosts.map(\.id), ["jack-3"])
+        XCTAssertEqual(model.posts.map(\.id), ["hn-1", "hn-2", "jack-3"])
+        XCTAssertFalse(model.hasMorePages)
+        XCTAssertFalse(model.feedPagingPaused)
+    }
+
+    func testJackFilterKeepsAdvancingWhenNextPageHasOnlyNonMatchingPosts() async throws {
+        MockURLProtocol.setHandler { request in
+            let cursor = Self.cursor(from: request)
+            switch cursor {
+            case "page-2":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["hn-2"], platform: "hackernews", nextCursor: "page-3").utf8)
+                )
+            case "page-3":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["jack-3"], platform: "jack", nextCursor: nil).utf8)
+                )
+            default:
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["jack-1"], platform: "jack", nextCursor: "page-2").utf8)
+                )
+            }
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        model.setFeedFilter(.platform(.jack))
+        XCTAssertEqual(model.visiblePosts.map(\.id), ["jack-1"])
+
+        await model.loadMoreIfNeeded(current: model.visiblePosts[0])
+
+        XCTAssertEqual(model.visiblePosts.map(\.id), ["jack-1", "jack-3"])
+        XCTAssertEqual(model.posts.map(\.id), ["jack-1", "hn-2", "jack-3"])
+        XCTAssertFalse(model.hasMorePages)
+    }
+
+    func testFilteredPaginationStopsAtCapWhenNoMatchingPostsAppear() async throws {
+        var requests = 0
+        MockURLProtocol.setHandler { request in
+            requests += 1
+            let cursor = Self.cursor(from: request)
+            let next = cursor == nil ? "page-2" : "\(cursor!)-next"
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(ids: ["hn-\(requests)"], platform: "hackernews", nextCursor: next).utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        model.setFeedFilter(.platform(.jack))
+        XCTAssertTrue(model.visiblePosts.isEmpty)
+
+        let requestsAfterFirstPage = requests
+        await model.ensureVisiblePostsForActiveFilter()
+
+        XCTAssertTrue(model.visiblePosts.isEmpty)
+        XCTAssertTrue(model.hasMorePages)
+        XCTAssertTrue(model.feedPagingPaused)
+        XCTAssertEqual(requests - requestsAfterFirstPage, FeedPagination.maxEmptyPageAdvances)
+    }
+
     func testPullToRefreshReloadsFeedAndRequestsCurationWhenUnlocked() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/refresh" {
@@ -170,10 +277,11 @@ final class FeedPaginationTests: XCTestCase {
         try await signIn(model)
         await model.loadInstructions()
         await model.refreshFeedFromPull()
+        await waitUntil { MockURLProtocol.requestCount(path: "/v1/refresh") == 1 }
 
         XCTAssertEqual(model.posts.map(\.id), ["jack-cached"])
         XCTAssertEqual(model.posts.first?.platform, .jack)
-        XCTAssertGreaterThanOrEqual(MockURLProtocol.requestCount(path: "/v1/feed"), 1)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/feed"), 1)
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
         XCTAssertTrue(model.isRefreshLocked)
     }
@@ -234,6 +342,18 @@ final class FeedPaginationTests: XCTestCase {
             accessToken: "test-access-token",
             refreshToken: "test-refresh-token"
         )
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 2,
+        _ condition: @escaping () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            await Task.yield()
+        }
+        XCTAssertTrue(condition())
     }
 
     private static func cursor(from request: URLRequest) -> String? {

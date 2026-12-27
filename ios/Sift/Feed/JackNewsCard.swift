@@ -36,7 +36,7 @@ struct JackNewsCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(jackAccent.opacity(0.08))
+                .fill(Color.indigo.opacity(0.10))
         )
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -64,7 +64,6 @@ struct JackNewsCard: View {
             }
 
             Spacer(minLength: 8)
-            PlatformBadge(platform: .jack)
         }
     }
 
@@ -121,6 +120,6 @@ struct JackNewsCard: View {
     }
 
     private var jackAccent: Color {
-        Color(red: 0.33, green: 0.29, blue: 0.72)
+        .indigo
     }
 }

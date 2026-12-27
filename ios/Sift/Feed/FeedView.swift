@@ -26,6 +26,9 @@ struct FeedView: View {
                 .accessibilityLabel("Settings")
             }
         }
+        .task(id: model.feedFilter) {
+            await model.ensureVisiblePostsForActiveFilter()
+        }
     }
 
     @ViewBuilder
@@ -92,18 +95,19 @@ struct FeedView: View {
                 }
             }
         } else if model.visiblePosts.isEmpty {
-            refreshablePlaceholder {
-                ContentUnavailableView {
-                    Label("No \(model.feedFilter.title) posts", systemImage: model.feedFilter.symbolName)
-                } description: {
-                    Text(model.hasMorePages
-                         ? "Keep scrolling or pull to refresh to look further back in the feed."
-                         : "Nothing from this source is in the current feed.")
-                }
-            }
-            .task {
-                if model.shouldAutoAdvanceFeed {
-                    await model.loadMoreIfFeedHasCursor()
+            if model.hasMorePages && !model.feedPagingPaused {
+                ProgressView("Loading \(model.feedFilter.title) posts…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .task {
+                        await model.ensureVisiblePostsForActiveFilter()
+                    }
+            } else {
+                refreshablePlaceholder {
+                    ContentUnavailableView {
+                        Label("No \(model.feedFilter.title) posts", systemImage: model.feedFilter.symbolName)
+                    } description: {
+                        Text("Nothing from this source is in the current feed.")
+                    }
                 }
             }
         } else {
@@ -122,7 +126,7 @@ struct FeedView: View {
                         await model.loadMoreIfNeeded(current: post)
                     }
                 }
-                if model.isLoadingMore || (model.hasMorePages && model.visiblePosts.isEmpty) {
+                if model.isLoadingMore {
                     HStack {
                         Spacer()
                         ProgressView()

@@ -12,16 +12,6 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if model.isSignedIn {
-                    Section {
-                        Button("Sign Out", role: .destructive) {
-                            Task { await model.signOut() }
-                        }
-                    } footer: {
-                        Text("Signs out on this device even if the backend cannot be reached.")
-                    }
-                }
-
                 Section {
                     Picker("Decision Model", selection: decisionModelBinding) {
                         ForEach(DecisionModelMode.allCases, id: \.rawValue) { mode in
@@ -80,6 +70,16 @@ struct SettingsView: View {
                     Section {
                         Text(savedMessage)
                             .foregroundStyle(.secondary)
+                    }
+                }
+
+                if model.isSignedIn {
+                    Section {
+                        Button("Sign Out", role: .destructive) {
+                            Task { await model.signOut() }
+                        }
+                    } footer: {
+                        Text("Signs out on this device even if the backend cannot be reached.")
                     }
                 }
             }

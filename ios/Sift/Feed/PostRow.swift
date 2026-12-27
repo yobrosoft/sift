@@ -236,7 +236,7 @@ struct PlatformBadge: View {
         case .tiktok: return .cyan
         case .web: return .blue
         case .hackernews: return Color(red: 1.0, green: 0.40, blue: 0.0)
-        case .jack: return Color(red: 0.33, green: 0.29, blue: 0.72)
+        case .jack: return .indigo
         }
     }
 }

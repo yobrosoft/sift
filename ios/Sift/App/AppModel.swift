@@ -91,6 +91,7 @@ final class AppModel {
     /// that do not support `isolated deinit`.
     nonisolated private let refreshPollTaskBox = RefreshPollTaskBox()
     nonisolated private let onDeviceRefreshTaskBox = RefreshPollTaskBox()
+    nonisolated private let pullRefreshTaskBox = RefreshPollTaskBox()
     private var refreshSnapshot: RefreshFeedSnapshot?
     private var localPosts: [Post] = []
 
@@ -125,6 +126,7 @@ final class AppModel {
     deinit {
         refreshPollTaskBox.cancel()
         onDeviceRefreshTaskBox.cancel()
+        pullRefreshTaskBox.cancel()
     }
 
     var hasBackendURL: Bool { settings.isConfigured }
@@ -213,6 +215,12 @@ final class AppModel {
 
     func setFeedFilter(_ filter: FeedFilter) {
         feedFilter = filter
+    }
+
+    /// Advances pages while the active source filter has no visible posts.
+    func ensureVisiblePostsForActiveFilter() async {
+        guard feedFilter != .all, visiblePosts.isEmpty else { return }
+        await advanceFeedUntilVisiblePostsGrow(from: 0)
     }
 
     func makeClient() throws -> SiftAPIClient {
@@ -386,12 +394,32 @@ final class AppModel {
 
     func loadMoreIfNeeded(current post: Post) async {
         guard post.id == visiblePosts.last?.id else { return }
-        await loadFeed(reset: false)
+        await advanceFeedUntilVisiblePostsGrow(from: visiblePosts.count)
     }
 
     func loadMoreIfFeedHasCursor() async {
         guard hasMorePages, !feedPagingPaused else { return }
         await loadFeed(reset: false)
+    }
+
+    /// Fetches more pages until `visiblePosts` grows, the cursor is exhausted, or the scan bound is hit.
+    func advanceFeedUntilVisiblePostsGrow(from visibleBefore: Int) async {
+        var advances = 0
+        while hasMorePages, !feedPagingPaused, advances < FeedPagination.maxEmptyPageAdvances {
+            let cursorBefore = nextCursor
+            let countBefore = posts.count
+            await loadFeed(reset: false)
+            advances += 1
+            if visiblePosts.count > visibleBefore {
+                return
+            }
+            if nextCursor == cursorBefore, posts.count == countBefore {
+                break
+            }
+        }
+        if hasMorePages, visiblePosts.count == visibleBefore {
+            feedPagingPaused = true
+        }
     }
 
     var shouldAutoAdvanceFeed: Bool {
@@ -516,7 +544,7 @@ final class AppModel {
         }
     }
 
-    func requestRefresh() async {
+    func requestRefresh(reloadFeed: Bool = true) async {
         guard isConfigured else {
             bannerError = SiftAPIError.notConfigured.localizedDescription
             showSettings = true
@@ -543,10 +571,19 @@ final class AppModel {
         let session = settingsGeneration
         refreshStatus = nil
         bannerError = nil
-        _ = await performRefresh(session: session, reloadFeed: true)
+        _ = await performRefresh(session: session, reloadFeed: reloadFeed)
     }
 
     func refreshFeedFromPull() async {
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performPullRefreshWork()
+        }
+        pullRefreshTaskBox.replace(with: task)
+        await task.value
+    }
+
+    private func performPullRefreshWork() async {
         if instructions == nil, isConfigured {
             await loadAuthenticatedContent()
             return
@@ -554,9 +591,15 @@ final class AppModel {
         let refreshAlreadyLocked = isRefreshLocked
         await loadFeed(reset: true)
         await loadInstructions()
-        // Reload cached backend posts first, then curate unless a refresh is already running.
+        // Finish the pull gesture after the cached feed reload; curate in the background.
         if !refreshAlreadyLocked, !isRefreshLocked {
-            await requestRefresh()
+            startBackgroundRefreshAfterPull()
+        }
+    }
+
+    private func startBackgroundRefreshAfterPull() {
+        Task { [weak self] in
+            await self?.requestRefresh(reloadFeed: false)
         }
     }
 
@@ -1069,6 +1112,7 @@ final class AppModel {
     }
 
     private func resetLoadedContent() {
+        pullRefreshTaskBox.cancel()
         cancelOnDeviceRefresh(clearStatus: true)
         cancelRefreshPollingAndClearLock()
         clearFeedSources()
