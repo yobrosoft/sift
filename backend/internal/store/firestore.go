@@ -17,6 +17,7 @@ import (
 // Firestore is the production Store backed by Cloud Firestore.
 type Firestore struct {
 	client *firestore.Client
+	now    func() time.Time
 }
 
 func NewFirestore(ctx context.Context, projectID, databaseID string) (*Firestore, error) {
@@ -35,7 +36,16 @@ func NewFirestore(ctx context.Context, projectID, databaseID string) (*Firestore
 	if err != nil {
 		return nil, fmt.Errorf("create firestore client: %w", err)
 	}
-	return &Firestore{client: client}, nil
+	return &Firestore{client: client, now: time.Now}, nil
+}
+
+// SetNow overrides the clock used to hide expired posts.
+func (s *Firestore) SetNow(now func() time.Time) {
+	if now == nil {
+		s.now = time.Now
+		return
+	}
+	s.now = now
 }
 
 func (s *Firestore) posts(userID string) *firestore.CollectionRef {
@@ -59,10 +69,17 @@ func (s *Firestore) appleClaimDoc(userID string) *firestore.DocumentRef {
 }
 
 func (s *Firestore) ListPosts(ctx context.Context, userID string, limit int, cursor *FeedCursor) ([]model.Post, *FeedCursor, error) {
+	now := clockNow(s.now)
+	return collectVisibleFeedPage(limit, now, cursor, func(scan *FeedCursor, n int) ([]model.Post, error) {
+		return s.listPostsBatch(ctx, userID, n, scan)
+	})
+}
+
+func (s *Firestore) listPostsBatch(ctx context.Context, userID string, limit int, cursor *FeedCursor) ([]model.Post, error) {
 	q := s.posts(userID).
 		OrderBy("curated_at", firestore.Desc).
 		OrderBy(firestore.DocumentID, firestore.Desc).
-		Limit(limit + 1)
+		Limit(limit)
 	if cursor != nil {
 		q = q.StartAfter(cursor.CuratedAt, cursor.ID)
 	}
@@ -70,18 +87,18 @@ func (s *Firestore) ListPosts(ctx context.Context, userID string, limit int, cur
 	iter := q.Documents(ctx)
 	defer iter.Stop()
 
-	posts := make([]model.Post, 0, limit+1)
+	posts := make([]model.Post, 0, limit)
 	for {
 		snap, err := iter.Next()
 		if err == iterator.Done {
 			break
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("list posts: %w", err)
+			return nil, fmt.Errorf("list posts: %w", err)
 		}
 		var p model.Post
 		if err := snap.DataTo(&p); err != nil {
-			return nil, nil, fmt.Errorf("decode post %s: %w", snap.Ref.ID, err)
+			return nil, fmt.Errorf("decode post %s: %w", snap.Ref.ID, err)
 		}
 		if p.ID == "" {
 			p.ID = snap.Ref.ID
@@ -91,14 +108,7 @@ func (s *Firestore) ListPosts(ctx context.Context, userID string, limit int, cur
 		}
 		posts = append(posts, p)
 	}
-
-	var next *FeedCursor
-	if len(posts) > limit {
-		posts = posts[:limit]
-		last := posts[len(posts)-1]
-		next = &FeedCursor{CuratedAt: last.CuratedAt, ID: last.ID}
-	}
-	return posts, next, nil
+	return posts, nil
 }
 
 func (s *Firestore) UpsertPosts(ctx context.Context, userID string, posts []model.Post) error {

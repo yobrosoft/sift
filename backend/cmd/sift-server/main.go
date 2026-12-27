@@ -73,6 +73,7 @@ func run(logger *slog.Logger) error {
 		},
 		Logger:           logger,
 		RefreshCooldown:  cfg.RefreshCooldown,
+		PostTTL:          cfg.PostTTL,
 		FeedDefaultLimit: cfg.FeedDefaultLimit,
 		FeedMaxLimit:     cfg.FeedMaxLimit,
 	})

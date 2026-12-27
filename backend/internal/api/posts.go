@@ -72,7 +72,7 @@ func (s *Server) handleUpsertPosts(w http.ResponseWriter, r *http.Request) {
 	order := make([]string, 0, len(req.Posts))
 
 	for i, in := range req.Posts {
-		post, err := normalizePost(in, now)
+		post, err := normalizePost(in, now, s.postTTL)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("posts[%d]: %s", i, err.Error()))
 			return
@@ -97,10 +97,10 @@ func (s *Server) handleUpsertPosts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, upsertPostsResponse{Upserted: len(posts), Posts: posts})
 }
 
-func normalizePost(in postInput, now time.Time) (model.Post, error) {
+func normalizePost(in postInput, now time.Time, postTTL time.Duration) (model.Post, error) {
 	platform := strings.ToLower(strings.TrimSpace(in.Platform))
 	if _, ok := model.AllowedPlatforms[platform]; !ok {
-		return model.Post{}, fmt.Errorf("platform must be one of x, youtube, rss, instagram, tiktok, web, hackernews")
+		return model.Post{}, fmt.Errorf("platform must be one of x, youtube, rss, instagram, tiktok, web, hackernews, jack")
 	}
 
 	canonical, err := urlcanon.Canonicalize(in.URL)
@@ -154,6 +154,7 @@ func normalizePost(in postInput, now time.Time) (model.Post, error) {
 		return model.Post{}, err
 	}
 
+	expiresAt := curatedAt.Add(postTTL).UTC()
 	return model.Post{
 		ID:              urlcanon.ID(canonical),
 		Platform:        platform,
@@ -169,6 +170,7 @@ func normalizePost(in postInput, now time.Time) (model.Post, error) {
 		Tags:            tags,
 		PublishedAt:     in.PublishedAt.UTC(),
 		CuratedAt:       curatedAt,
+		ExpiresAt:       model.TimePtr(expiresAt),
 	}, nil
 }
 

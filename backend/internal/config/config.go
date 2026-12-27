@@ -28,6 +28,7 @@ type Config struct {
 	WebhookURL           string
 	WebhookSecret        string
 	RefreshCooldown      time.Duration
+	PostTTL              time.Duration
 	FeedDefaultLimit     int
 	FeedMaxLimit         int
 	JWTSigningKey        string
@@ -49,6 +50,7 @@ func Load() (Config, error) {
 		WebhookURL:        strings.TrimSpace(os.Getenv("SIFT_REFRESH_WEBHOOK_URL")),
 		WebhookSecret:     strings.TrimSpace(os.Getenv("SIFT_REFRESH_WEBHOOK_SECRET")),
 		RefreshCooldown:   5 * time.Minute,
+		PostTTL:           168 * time.Hour,
 		FeedDefaultLimit:  20,
 		FeedMaxLimit:      100,
 		JWTSigningKey:     strings.TrimSpace(os.Getenv("SIFT_JWT_SIGNING_KEY")),
@@ -132,6 +134,17 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("SIFT_REFRESH_COOLDOWN must be positive")
 		}
 		cfg.RefreshCooldown = d
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("SIFT_POST_TTL")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("SIFT_POST_TTL: %w", err)
+		}
+		if d <= 0 {
+			return Config{}, fmt.Errorf("SIFT_POST_TTL must be positive")
+		}
+		cfg.PostTTL = d
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("SIFT_FEED_DEFAULT_LIMIT")); raw != "" {

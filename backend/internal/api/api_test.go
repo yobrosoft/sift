@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -82,6 +83,7 @@ func newTestEnv(t *testing.T, webhookConfigured bool) *testEnv {
 
 	clock := &fakeClock{t: time.Date(2026, 12, 26, 2, 20, 0, 0, time.UTC)}
 	mem := store.NewMemory()
+	mem.SetNow(clock.Now)
 	capture := &webhookCapture{}
 	hookSrv := httptest.NewServer(capture.handler())
 	t.Cleanup(hookSrv.Close)
@@ -1369,5 +1371,159 @@ func TestRoleScopedKeysEndpointMatrix(t *testing.T) {
 	curatorWrongMethod := do(t, http.MethodGet, "/v1/posts", curatorKey, nil)
 	if curatorWrongMethod.StatusCode != http.StatusForbidden {
 		t.Fatalf("curator wrong method status = %d, want 403", curatorWrongMethod.StatusCode)
+	}
+}
+
+func TestUpsertAcceptsJackAndExistingPlatforms(t *testing.T) {
+	env := newTestEnv(t, true)
+	curated := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+
+	for i, platform := range []string{"jack", " JACK ", "x", "youtube", "rss", "instagram", "tiktok", "web", "hackernews"} {
+		post := samplePost(fmt.Sprintf("https://example.com/platform-%d", i), "platform takeaway", curated)
+		post["platform"] = platform
+		resp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+			"posts": []map[string]any{post},
+		}, true)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("platform %q status = %d, want 200", platform, resp.StatusCode)
+		}
+		var out upsertPostsResponse
+		decodeBody(t, resp, &out)
+		want := strings.ToLower(strings.TrimSpace(platform))
+		if len(out.Posts) != 1 || out.Posts[0].Platform != want {
+			t.Fatalf("platform %q normalized = %+v, want %q", platform, out.Posts, want)
+		}
+	}
+}
+
+func TestUpsertPersistsExpiresAtFromPostTTL(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 26, 2, 20, 0, 0, time.UTC)}
+	mem := store.NewMemory()
+	mem.SetNow(clock.Now)
+	apiServer := NewServer(Options{
+		Store: mem,
+		Auth: auth.Middleware{
+			APIKey: testAPIKey,
+			UserID: "joel",
+		},
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Clock:   clock,
+		PostTTL: 24 * time.Hour,
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	curated := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+	raw, err := json.Marshal(map[string]any{
+		"posts": []map[string]any{samplePost("https://example.com/ttl", "ttl takeaway", curated)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/posts", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testAPIKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	var out upsertPostsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Posts) != 1 || out.Posts[0].ExpiresAt == nil {
+		t.Fatalf("upsert posts = %+v, want expires_at", out.Posts)
+	}
+	want := curated.Add(24 * time.Hour)
+	if !out.Posts[0].ExpiresAt.Equal(want) {
+		t.Fatalf("expires_at = %s, want %s", out.Posts[0].ExpiresAt, want)
+	}
+
+	stored, _, err := mem.ListPosts(t.Context(), "joel", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 1 || stored[0].ExpiresAt == nil || !stored[0].ExpiresAt.Equal(want) {
+		t.Fatalf("stored post = %+v, want expires_at %s", stored, want)
+	}
+}
+
+func TestFeedHidesExpiredPostsAndKeepsLegacy(t *testing.T) {
+	env := newTestEnv(t, true)
+	now := env.clock.Now()
+	liveExpiry := now.Add(time.Hour)
+	expiredAt := now
+	posts := []model.Post{
+		{ID: "live", Summary: "live", CuratedAt: now, PublishedAt: now, Tags: []string{}, ExpiresAt: &liveExpiry},
+		{ID: "expired", Summary: "expired", CuratedAt: now.Add(-time.Minute), PublishedAt: now, Tags: []string{}, ExpiresAt: &expiredAt},
+		{ID: "legacy", Summary: "legacy", CuratedAt: now.Add(-2 * time.Minute), PublishedAt: now, Tags: []string{}},
+	}
+	if err := env.store.UpsertPosts(t.Context(), "joel", posts); err != nil {
+		t.Fatal(err)
+	}
+
+	feed := env.do(t, http.MethodGet, "/v1/feed", nil, true)
+	var listed feedResponse
+	decodeBody(t, feed, &listed)
+	if len(listed.Posts) != 2 {
+		t.Fatalf("feed posts = %+v, want live and legacy", listed.Posts)
+	}
+	if listed.Posts[0].ID != "live" || listed.Posts[1].ID != "legacy" {
+		t.Fatalf("feed order = [%s, %s], want live then legacy", listed.Posts[0].ID, listed.Posts[1].ID)
+	}
+
+	env.clock.Advance(time.Hour)
+	after := env.do(t, http.MethodGet, "/v1/feed", nil, true)
+	decodeBody(t, after, &listed)
+	if len(listed.Posts) != 1 || listed.Posts[0].ID != "legacy" {
+		t.Fatalf("feed after ttl = %+v, want legacy only", listed.Posts)
+	}
+}
+
+func TestFeedPaginationSkipsExpiredPostsAcrossPages(t *testing.T) {
+	env := newTestEnv(t, true)
+	base := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+	now := env.clock.Now()
+	live := now.Add(24 * time.Hour)
+	expired := now.Add(-time.Minute)
+
+	posts := []model.Post{
+		{ID: "p6", Summary: "live-newest", CuratedAt: base.Add(5 * time.Minute), PublishedAt: base, Tags: []string{}, ExpiresAt: &live},
+		{ID: "p5", Summary: "expired-a", CuratedAt: base.Add(4 * time.Minute), PublishedAt: base, Tags: []string{}, ExpiresAt: &expired},
+		{ID: "p4", Summary: "live-mid", CuratedAt: base.Add(3 * time.Minute), PublishedAt: base, Tags: []string{}, ExpiresAt: &live},
+		{ID: "p3", Summary: "expired-b", CuratedAt: base.Add(2 * time.Minute), PublishedAt: base, Tags: []string{}, ExpiresAt: &expired},
+		{ID: "p2", Summary: "live-older", CuratedAt: base.Add(time.Minute), PublishedAt: base, Tags: []string{}, ExpiresAt: &live},
+		{ID: "p1", Summary: "legacy-oldest", CuratedAt: base, PublishedAt: base, Tags: []string{}},
+	}
+	if err := env.store.UpsertPosts(t.Context(), "joel", posts); err != nil {
+		t.Fatal(err)
+	}
+
+	page1 := env.do(t, http.MethodGet, "/v1/feed?limit=2", nil, true)
+	var first feedResponse
+	decodeBody(t, page1, &first)
+	if len(first.Posts) != 2 || first.Posts[0].Summary != "live-newest" || first.Posts[1].Summary != "live-mid" {
+		t.Fatalf("page1 = %+v, want live-newest then live-mid", first.Posts)
+	}
+	if first.NextCursor == nil || *first.NextCursor == "" {
+		t.Fatal("expected next_cursor on first page")
+	}
+
+	page2 := env.do(t, http.MethodGet, "/v1/feed?limit=2&cursor="+*first.NextCursor, nil, true)
+	var second feedResponse
+	decodeBody(t, page2, &second)
+	if len(second.Posts) != 2 || second.Posts[0].Summary != "live-older" || second.Posts[1].Summary != "legacy-oldest" {
+		t.Fatalf("page2 = %+v, want live-older then legacy-oldest", second.Posts)
+	}
+	if second.NextCursor != nil {
+		t.Fatalf("next_cursor = %v, want null", second.NextCursor)
 	}
 }
