@@ -1,0 +1,13 @@
+# Golden request/expect pairs for engagement-oracle.
+{"request":{"op":"reset"},"expect":{"ok":true}}
+{"request":{"op":"decay","weight":1000000,"elapsed_ns":0},"expect":{"ok":true,"weight":1000000,"pruned":false}}
+{"request":{"op":"decay","weight":1000000,"elapsed_ns":259200000000000},"expect":{"ok":true,"weight":500000,"pruned":false}}
+{"request":{"op":"decay","weight":1000000,"elapsed_ns":518400000000000},"expect":{"ok":true,"weight":250000,"pruned":false}}
+{"request":{"op":"reengage","weight":400000,"boost":100000},"expect":{"ok":true,"weight":500000}}
+{"request":{"op":"reengage","weight":980000,"boost":50000},"expect":{"ok":true,"weight":1000000}}
+{"request":{"op":"upsert_lead","id":"github:yobrosoft/sift","weight":700000,"status":"active","last_engaged_at_ns":0,"metered":false},"expect":{"ok":true,"found":true}}
+{"request":{"op":"hard_dismiss","id":"github:yobrosoft/sift","now_ns":1},"expect":{"ok":true,"found":true}}
+{"request":{"op":"passive_engage","id":"github:yobrosoft/sift","boost":200000,"now_ns":2},"expect":{"ok":true,"found":true}}
+{"request":{"op":"snapshot_lead","id":"github:yobrosoft/sift","now_ns":2},"expect":{"ok":true,"found":true}}
+{"request":{"op":"allocate","n":10,"core":["hn","yt","jack","blog"],"free_leads":["rss-a","rss-b","gh-a","gh-b"],"metered_leads":["x-a","x-b"]},"expect":{"ok":true,"total":7,"lead_cap":3,"metered_cap":1,"core_floor":7}}
+{"request":{"op":"merge_pending","cap":3,"visible":[{"canonical_url":"https://ex/a","timestamp_ns":1,"pinned":true},{"canonical_url":"https://ex/b","timestamp_ns":2,"pinned":false}],"pending":[{"canonical_url":"https://ex/b","timestamp_ns":3,"pinned":false},{"canonical_url":"https://ex/c","timestamp_ns":4,"pinned":false},{"canonical_url":"https://ex/d","timestamp_ns":0,"pinned":false}]},"expect":{"ok":true,"length":3,"unique":true,"cap":3}}

@@ -1,0 +1,50 @@
+name: Engagement Formal CI
+
+on:
+  pull_request:
+    paths:
+      - 'formal/engagement/**'
+      - '.github/workflows/engagement_formal.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/engagement/**'
+      - '.github/workflows/engagement_formal.yml'
+
+jobs:
+  engagement-formal:
+    name: lean proofs, oracle, self-contained tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install elan
+        run: |
+          set -euo pipefail
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build Lean model, proofs, and oracle
+        working-directory: formal/engagement
+        run: |
+          set -euo pipefail
+          lake build
+          lake build engagement-oracle
+          test -x .lake/build/bin/engagement-oracle
+
+      - name: Verify zero sorry, axiom, and native_decide
+        run: |
+          set -euo pipefail
+          if grep -R --include='*.lean' -nE '\b(sorry|axiom|native_decide)\b' formal/engagement --exclude-dir=.lake; then
+            echo "Lean sources must contain zero sorry/axiom/native_decide"
+            exit 1
+          fi
+
+      - name: Run engagement oracle test suite
+        working-directory: formal/engagement
+        env:
+          SIFT_ENGAGEMENT_ORACLE: ${{ github.workspace }}/formal/engagement/.lake/build/bin/engagement-oracle
+        run: |
+          set -euo pipefail
+          python3 tests/run_oracle_tests.py
