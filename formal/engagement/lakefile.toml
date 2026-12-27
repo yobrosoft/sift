@@ -1,0 +1,10 @@
+name = "engagement"
+version = "0.1.0"
+defaultTargets = ["Engagement", "engagement-oracle"]
+
+[[lean_lib]]
+name = "Engagement"
+
+[[lean_exe]]
+name = "engagement-oracle"
+root = "Main"
