@@ -154,7 +154,11 @@ func normalizePost(in postInput, now time.Time, postTTL time.Duration) (model.Po
 		return model.Post{}, err
 	}
 
-	expiresAt := curatedAt.Add(postTTL).UTC()
+	ttlBase := curatedAt
+	if curatedAt.Before(now) {
+		ttlBase = now
+	}
+	expiresAt := ttlBase.Add(postTTL).UTC()
 	return model.Post{
 		ID:              urlcanon.ID(canonical),
 		Platform:        platform,

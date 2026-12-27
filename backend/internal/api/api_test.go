@@ -1442,7 +1442,7 @@ func TestUpsertPersistsExpiresAtFromPostTTL(t *testing.T) {
 	if len(out.Posts) != 1 || out.Posts[0].ExpiresAt == nil {
 		t.Fatalf("upsert posts = %+v, want expires_at", out.Posts)
 	}
-	want := curated.Add(24 * time.Hour)
+	want := clock.Now().Add(24 * time.Hour)
 	if !out.Posts[0].ExpiresAt.Equal(want) {
 		t.Fatalf("expires_at = %s, want %s", out.Posts[0].ExpiresAt, want)
 	}
@@ -1453,6 +1453,76 @@ func TestUpsertPersistsExpiresAtFromPostTTL(t *testing.T) {
 	}
 	if len(stored) != 1 || stored[0].ExpiresAt == nil || !stored[0].ExpiresAt.Equal(want) {
 		t.Fatalf("stored post = %+v, want expires_at %s", stored, want)
+	}
+}
+
+func TestUpsertBackdatedCuratedAtRemainsVisible(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 26, 2, 20, 0, 0, time.UTC)}
+	mem := store.NewMemory()
+	mem.SetNow(clock.Now)
+	apiServer := NewServer(Options{
+		Store: mem,
+		Auth: auth.Middleware{
+			APIKey: testAPIKey,
+			UserID: "joel",
+		},
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Clock:   clock,
+		PostTTL: 24 * time.Hour,
+	})
+	srv := httptest.NewServer(apiServer)
+	t.Cleanup(srv.Close)
+
+	stale := clock.Now().Add(-48 * time.Hour)
+	raw, err := json.Marshal(map[string]any{
+		"posts": []map[string]any{samplePost("https://example.com/backdated", "backdated takeaway", stale)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/posts", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testAPIKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	var out upsertPostsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	wantExpiry := clock.Now().Add(24 * time.Hour)
+	if len(out.Posts) != 1 || out.Posts[0].ExpiresAt == nil || !out.Posts[0].ExpiresAt.Equal(wantExpiry) {
+		t.Fatalf("expires_at = %+v, want %s", out.Posts, wantExpiry)
+	}
+	if !out.Posts[0].CuratedAt.Equal(stale) {
+		t.Fatalf("curated_at = %s, want caller-supplied %s", out.Posts[0].CuratedAt, stale)
+	}
+
+	feedReq, err := http.NewRequest(http.MethodGet, srv.URL+"/v1/feed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	feedReq.Header.Set("Authorization", "Bearer "+testAPIKey)
+	feed, err := http.DefaultClient.Do(feedReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer feed.Body.Close()
+	var listed feedResponse
+	if err := json.NewDecoder(feed.Body).Decode(&listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Posts) != 1 || listed.Posts[0].Summary != "backdated takeaway" {
+		t.Fatalf("feed = %+v, want backdated post still visible", listed.Posts)
 	}
 }
 

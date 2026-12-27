@@ -6,6 +6,10 @@ import (
 	"github.com/yobrosoft/sift/backend/internal/model"
 )
 
+// maxFeedScanBatches caps serial store reads per ListPosts call so a long
+// expired tail cannot scan the rest of the collection.
+const maxFeedScanBatches = 10
+
 func clockNow(now func() time.Time) time.Time {
 	if now == nil {
 		return time.Now()
@@ -31,9 +35,15 @@ func feedPage(posts []model.Post, limit int) ([]model.Post, *FeedCursor) {
 	return posts, nil
 }
 
+func postCursor(p model.Post) *FeedCursor {
+	return &FeedCursor{CuratedAt: p.CuratedAt, ID: p.ID}
+}
+
 // collectVisibleFeedPage scans ordered posts in bounded batches, skipping expired
-// items, until limit+1 visible posts are collected or the source is exhausted.
-// next_cursor is derived from the last returned visible post.
+// items, until limit+1 visible posts are collected, the source is exhausted, or
+// maxFeedScanBatches is reached. next_cursor is the last returned visible post
+// when a full page is found, or the last scanned doc when the batch cap stops
+// the scan while more documents may remain.
 func collectVisibleFeedPage(limit int, now time.Time, start *FeedCursor, fetch func(cursor *FeedCursor, n int) ([]model.Post, error)) ([]model.Post, *FeedCursor, error) {
 	if limit <= 0 {
 		return []model.Post{}, nil, nil
@@ -41,7 +51,10 @@ func collectVisibleFeedPage(limit int, now time.Time, start *FeedCursor, fetch f
 	batchSize := limit + 1
 	visible := make([]model.Post, 0, batchSize)
 	cursor := start
-	for {
+	var lastScanned *FeedCursor
+	lastBatchFull := false
+
+	for batches := 0; batches < maxFeedScanBatches; batches++ {
 		batch, err := fetch(cursor, batchSize)
 		if err != nil {
 			return nil, nil, err
@@ -56,11 +69,19 @@ func collectVisibleFeedPage(limit int, now time.Time, start *FeedCursor, fetch f
 				return page, next, nil
 			}
 		}
-		if len(batch) < batchSize {
-			page, next := feedPage(visible, limit)
-			return page, next, nil
+		if len(batch) == 0 {
+			return visible, nil, nil
 		}
-		last := batch[len(batch)-1]
-		cursor = &FeedCursor{CuratedAt: last.CuratedAt, ID: last.ID}
+		lastScanned = postCursor(batch[len(batch)-1])
+		cursor = lastScanned
+		lastBatchFull = len(batch) == batchSize
+		if !lastBatchFull {
+			return visible, nil, nil
+		}
 	}
+
+	if lastBatchFull && lastScanned != nil {
+		return visible, lastScanned, nil
+	}
+	return visible, nil, nil
 }
