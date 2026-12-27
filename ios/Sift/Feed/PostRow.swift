@@ -5,6 +5,14 @@ struct PostRow: View {
     let post: Post
 
     var body: some View {
+        if post.platform == .jack {
+            JackNewsCard(post: post)
+        } else {
+            standardCard
+        }
+    }
+
+    private var standardCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
             content
@@ -205,12 +213,18 @@ struct PlatformBadge: View {
     let platform: Platform
 
     var body: some View {
-        Text(platform.badgeLabel)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.16), in: Capsule())
-            .foregroundStyle(color)
+        HStack(spacing: 4) {
+            if platform == .jack {
+                Image(systemName: platform.symbolName)
+                    .font(.caption2.weight(.semibold))
+            }
+            Text(platform.badgeLabel)
+                .font(.caption2.weight(.semibold))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.16), in: Capsule())
+        .foregroundStyle(color)
     }
 
     private var color: Color {
@@ -222,6 +236,7 @@ struct PlatformBadge: View {
         case .tiktok: return .cyan
         case .web: return .blue
         case .hackernews: return Color(red: 1.0, green: 0.40, blue: 0.0)
+        case .jack: return Color(red: 0.33, green: 0.29, blue: 0.72)
         }
     }
 }

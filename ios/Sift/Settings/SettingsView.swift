@@ -45,8 +45,13 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    NavigationLink {
+                        InstructionsView()
+                    } label: {
+                        Text("Instructions")
+                    }
                 } footer: {
-                    Text("Enabled sources over the total saved. Add X, Hacker News, and YouTube handles or topics.")
+                    Text("Enabled sources over the total saved. Add X, Hacker News, and YouTube handles or topics. Instructions tell the curator what to keep.")
                 }
 
                 Section {

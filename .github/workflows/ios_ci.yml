@@ -84,8 +84,12 @@ jobs:
           udid="${dest#id=}"
           xcrun simctl boot "${udid}" >/dev/null 2>&1 || true
           xcrun simctl bootstatus "${udid}" -b
+          mkdir -p "${GITHUB_WORKSPACE}/ios-ui-screenshots"
           # Simulator Keychain needs an ad-hoc signed host app; unsigned
           # builds fail SecItemAdd with errSecMissingEntitlement (-34018).
+          # TEST_RUNNER_* is forwarded to the XCTest process with the prefix stripped,
+          # so the snapshot test reads SIFT_SNAPSHOT_DIR.
+          TEST_RUNNER_SIFT_SNAPSHOT_DIR="${GITHUB_WORKSPACE}/ios-ui-screenshots" \
           xcodebuild test \
             -project Sift.xcodeproj \
             -scheme Sift \
@@ -96,3 +100,11 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="-" \
             DEVELOPMENT_TEAM=""
+
+      - name: Upload iOS UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-screenshots
+          path: ${{ github.workspace }}/ios-ui-screenshots
+          if-no-files-found: error

@@ -30,37 +30,6 @@ struct RootView: View {
         @Bindable var model = model
         return NavigationStack {
             FeedView()
-                .navigationTitle("Sift")
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            model.showSettings = true
-                        } label: {
-                            Image(systemName: "gearshape")
-                        }
-                        .accessibilityLabel("Settings")
-                    }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button {
-                            model.showInstructions = true
-                        } label: {
-                            Image(systemName: "text.alignleft")
-                        }
-                        .accessibilityLabel("Instructions")
-
-                        Button {
-                            Task { await model.requestRefresh() }
-                        } label: {
-                            if model.isRefreshLocked {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                        }
-                        .disabled(model.isRefreshLocked || !model.isConfigured)
-                        .accessibilityLabel(model.isRefreshLocked ? "Refreshing…" : "Refresh")
-                    }
-                }
                 .safeAreaInset(edge: .bottom) {
                     if let label = model.bottomBarText {
                         Text(label)
@@ -74,9 +43,6 @@ struct RootView: View {
         }
         .sheet(isPresented: $model.showSettings) {
             SettingsView()
-        }
-        .sheet(isPresented: $model.showInstructions) {
-            InstructionsView()
         }
         .sheet(item: Binding(
             get: { model.safariURL.flatMap(WebURL.safariURL(from:)).map(SafariPage.init) },

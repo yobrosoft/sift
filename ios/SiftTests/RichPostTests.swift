@@ -3,6 +3,19 @@ import XCTest
 @testable import SiftCore
 
 final class RichPostTests: XCTestCase {
+    func testJackPlatformDecodesAndUsesJackDisplayName() throws {
+        let json = Data(#""jack""#.utf8)
+        let platform = try JSONDecoder.sift.decode(Platform.self, from: json)
+        XCTAssertEqual(platform, .jack)
+        XCTAssertEqual(platform.rawValue, "jack")
+        XCTAssertEqual(platform.displayName, "Jack")
+        XCTAssertEqual(platform.badgeLabel, "Jack")
+        XCTAssertEqual(platform.symbolName, "newspaper.fill")
+
+        let mixedCase = try JSONDecoder.sift.decode(Platform.self, from: Data(#"" Jack ""#.utf8))
+        XCTAssertEqual(mixedCase, .jack)
+    }
+
     func testHackerNewsPlatformDecodesAndUsesHNBadge() throws {
         let json = Data(#""hackernews""#.utf8)
         let platform = try JSONDecoder.sift.decode(Platform.self, from: json)

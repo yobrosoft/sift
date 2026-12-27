@@ -45,8 +45,11 @@ final class AppModel {
     var feedSources: [FeedSource]
     var posts: [Post] = []
     var nextCursor: String?
+    var feedFilter: FeedFilter = .all
     var feedState: LoadState = .idle
     var isLoadingMore = false
+    /// Set when a scan-cap page returns no new posts but still has a cursor, so the UI does not spin forever.
+    var feedPagingPaused = false
     var instructions: InstructionsDocument?
     var instructionsDraft = ""
     var triggerRefreshOnSave = false
@@ -56,7 +59,6 @@ final class AppModel {
     var bannerError: String?
     var isRefreshing = false
     var showSettings = false
-    var showInstructions = false
     var safariURL: URL?
     var isSignedIn = false
     var isSigningIn = false
@@ -197,6 +199,22 @@ final class AppModel {
         instructionsDraft != (instructions?.instructions ?? "")
     }
 
+    var visiblePosts: [Post] {
+        FeedFiltering.posts(posts, matching: feedFilter)
+    }
+
+    var feedFilters: [FeedFilter] {
+        FeedFiltering.filters(for: posts)
+    }
+
+    var hasMorePages: Bool {
+        FeedPagination.hasMore(nextCursor: nextCursor)
+    }
+
+    func setFeedFilter(_ filter: FeedFilter) {
+        feedFilter = filter
+    }
+
     func makeClient() throws -> SiftAPIClient {
         let configuration = try SiftAPIConfiguration.parse(baseURLString: settings.baseURLString)
         return SiftAPIClient(configuration: configuration, tokenProvider: authSession, session: session)
@@ -268,7 +286,6 @@ final class AppModel {
         await authSession.logout()
         applySignedOutState(message: nil)
         showSettings = false
-        showInstructions = false
     }
 
     func bootstrap() async {
@@ -300,6 +317,8 @@ final class AppModel {
             feedState = .idle
             posts = []
             nextCursor = nil
+            feedFilter = .all
+            feedPagingPaused = false
             return
         }
 
@@ -311,6 +330,7 @@ final class AppModel {
             feedToken = feedGeneration
             feedState = .loading
             isLoadingMore = false
+            feedPagingPaused = false
         } else {
             guard nextCursor != nil, !isLoadingMore, feedState != .loading else { return }
             feedToken = feedGeneration
@@ -319,18 +339,25 @@ final class AppModel {
 
         do {
             let client = try makeClient()
-            let page = try await client.fetchFeed(
-                limit: SiftAPIClient.defaultFeedLimit,
-                cursor: reset ? nil : nextCursor
-            )
-            guard session == settingsGeneration, feedToken == feedGeneration else { return }
+            let previousCount = posts.count
+            guard let page = try await fetchFeedSkippingEmptyPages(
+                client: client,
+                cursor: reset ? nil : nextCursor,
+                session: session,
+                feedToken: feedToken
+            ) else { return }
             if reset {
                 posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
             } else {
                 posts = LocalPostMerge.appending(page.posts, onto: posts)
                 posts = LocalPostMerge.appending(localPosts, onto: posts)
             }
-            nextCursor = page.nextCursor
+            nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
+            if reset {
+                feedPagingPaused = posts.isEmpty && hasMorePages
+            } else {
+                feedPagingPaused = posts.count == previousCount && hasMorePages
+            }
             feedState = .loaded
             bannerError = preserveBannerError ? preservedBannerError : nil
             if !posts.isEmpty {
@@ -358,8 +385,17 @@ final class AppModel {
     }
 
     func loadMoreIfNeeded(current post: Post) async {
-        guard post.id == posts.last?.id else { return }
+        guard post.id == visiblePosts.last?.id else { return }
         await loadFeed(reset: false)
+    }
+
+    func loadMoreIfFeedHasCursor() async {
+        guard hasMorePages, !feedPagingPaused else { return }
+        await loadFeed(reset: false)
+    }
+
+    var shouldAutoAdvanceFeed: Bool {
+        hasMorePages && !feedPagingPaused && !isLoadingMore
     }
 
     func loadInstructions() async {
@@ -515,8 +551,13 @@ final class AppModel {
             await loadAuthenticatedContent()
             return
         }
+        let refreshAlreadyLocked = isRefreshLocked
         await loadFeed(reset: true)
         await loadInstructions()
+        // Reload cached backend posts first, then curate unless a refresh is already running.
+        if !refreshAlreadyLocked, !isRefreshLocked {
+            await requestRefresh()
+        }
     }
 
     func applyAuthenticatedSessionForTesting(
@@ -925,7 +966,7 @@ final class AppModel {
                 feedGeneration += 1
                 isLoadingMore = false
                 posts = page.posts
-                nextCursor = page.nextCursor
+                nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
                 feedState = .loaded
                 if !posts.isEmpty {
                     awaitingFirstCuration = false
@@ -1034,6 +1075,8 @@ final class AppModel {
         localPosts = []
         posts = []
         nextCursor = nil
+        feedFilter = .all
+        feedPagingPaused = false
         instructions = nil
         instructionsDraft = ""
         refreshStatus = nil
@@ -1049,6 +1092,30 @@ final class AppModel {
         onboardingError = nil
         isSavingOnboarding = false
         awaitingFirstCuration = false
+    }
+
+    /// Advances through empty scan-cap pages while `next_cursor` remains set, up to a bound.
+    private func fetchFeedSkippingEmptyPages(
+        client: SiftAPIClient,
+        cursor: String?,
+        session: Int,
+        feedToken: Int
+    ) async throws -> FeedPage? {
+        var currentCursor = FeedPagination.normalizedCursor(cursor)
+        var advances = 0
+        while true {
+            let page = try await client.fetchFeed(
+                limit: SiftAPIClient.defaultFeedLimit,
+                cursor: currentCursor
+            )
+            guard session == settingsGeneration, feedToken == feedGeneration else { return nil }
+            let next = FeedPagination.normalizedCursor(page.nextCursor)
+            if !page.posts.isEmpty || next == nil || advances >= FeedPagination.maxEmptyPageAdvances {
+                return FeedPage(posts: page.posts, nextCursor: next)
+            }
+            currentCursor = next
+            advances += 1
+        }
     }
 
     private func isSessionExpired(_ error: Error) -> Bool {
