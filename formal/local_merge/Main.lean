@@ -42,6 +42,17 @@ def optNatJson : Option Nat → Json
   | none => Json.null
   | some n => toJson n
 
+def optStrJson : Option String → Json
+  | none => Json.null
+  | some s => Json.str s
+
+def parseOptStr (j : Json) (key : String) : Option String :=
+  match j.getObjVal? key with
+  | .error _ => none
+  | .ok v =>
+    if v.isNull then none
+    else v.getStr?.toOption
+
 def postJson (p : Post) : Json :=
   Json.mkObj [
     ("id", Json.str p.id),
@@ -66,6 +77,22 @@ def parsePost (j : Json) : Except String Post := do
 def parsePosts (j : Json) (key : String) : Except String (List Post) := do
   let arr ← (← j.getObjVal? key).getArr?
   arr.toList.mapM parsePost
+
+def parseBackendPage (j : Json) : Except String BackendPage := do
+  let posts ← parsePosts j "posts"
+  pure { posts := posts, nextCursor := parseOptStr j "next_cursor" }
+
+def parseBackendPages (j : Json) : Except String (List BackendPage) := do
+  let arr ← (← j.getObjVal? "pages").getArr?
+  arr.toList.mapM parseBackendPage
+
+def loadedFeedJson (feed : LoadedFeed) : List (String × Json) :=
+  [ ("posts", postsJson feed.posts),
+    ("visible", postsJson (visiblePosts feed)),
+    ("next_cursor", optStrJson feed.nextCursor),
+    ("has_more", Json.bool (feedHasMore feed.nextCursor)),
+    ("paging_paused", Json.bool feed.pagingPaused),
+    ("visible_count", toJson (visiblePosts feed).length) ]
 
 def parseFilterField (j : Json) : FeedFilter :=
   parseFilter (optStr j "filter" "all")
@@ -127,6 +154,69 @@ def handle (j : Json) : Json :=
       | .ok posts =>
         let filtered := filterPosts posts (parseFilterField j)
         okObj (("posts", postsJson filtered) :: uniqueFlags filtered)
+      | .error e => errObj e
+    | "normalize_cursor" =>
+      let cursor := parseOptStr j "cursor"
+      okObj [
+        ("cursor", optStrJson (normalizedCursor cursor)),
+        ("has_more", Json.bool (feedHasMore cursor))
+      ]
+    | "visible_posts" =>
+      match parsePosts j "posts" with
+      | .ok posts =>
+        let feed : LoadedFeed :=
+          { posts := posts
+            nextCursor := parseOptStr j "next_cursor"
+            filter := parseFilterField j
+            pagingPaused := false }
+        okObj (loadedFeedJson feed)
+      | .error e => errObj e
+    | "apply_page" =>
+      match parsePosts j "posts", parseBackendPage j with
+      | .ok posts, .ok page =>
+        let locals :=
+          match parsePosts j "local" with
+          | .ok ls => ls
+          | .error _ => []
+        let feed : LoadedFeed :=
+          { posts := posts
+            nextCursor := parseOptStr j "cursor"
+            filter := parseFilterField j
+            pagingPaused := false }
+        okObj (loadedFeedJson (applyBackendPage feed page locals))
+      | _, _ =>
+        errObj "apply_page requires posts and a backend page"
+    | "advance_feed" =>
+      match parsePosts j "posts", parseBackendPages j with
+      | .ok posts, .ok pages =>
+        let locals :=
+          match parsePosts j "local" with
+          | .ok ls => ls
+          | .error _ => []
+        let feed : LoadedFeed :=
+          { posts := posts
+            nextCursor := parseOptStr j "cursor"
+            filter := parseFilterField j
+            pagingPaused := false }
+        let visibleBefore := optNat j "visible_before" (visiblePosts feed).length
+        let result := advanceFeedUntilVisiblePostsGrow feed pages locals visibleBefore
+        okObj (loadedFeedJson result.1 ++
+          [ ("advances", toJson result.2),
+            ("max_empty_page_advances", toJson maxEmptyPageAdvances) ])
+      | _, _ =>
+        errObj "advance_feed requires posts and pages"
+    | "skip_empty_pages" =>
+      match parseBackendPages j with
+      | .ok pages =>
+        match skipEmptyPages maxEmptyPageAdvances pages with
+        | none =>
+          okObj [("page", Json.null), ("max_empty_page_advances", toJson maxEmptyPageAdvances)]
+        | some page =>
+          okObj [
+            ("posts", postsJson page.posts),
+            ("next_cursor", optStrJson page.nextCursor),
+            ("max_empty_page_advances", toJson maxEmptyPageAdvances)
+          ]
       | .error e => errObj e
     | "paginate" =>
       match parsePosts j "posts" with

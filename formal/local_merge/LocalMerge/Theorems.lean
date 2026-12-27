@@ -590,4 +590,103 @@ theorem capLocal_drops_suffix
     capLocal posts cap ++ posts.drop cap = posts :=
   List.take_append_drop cap posts
 
+/-! ### Appending lookup -/
+
+theorem findAppendIndex_prefers_id
+    (posts : List Post) (id : PostId) (key : String) (idx : Nat)
+    (h : lastIndexById posts id = some idx) :
+    findAppendIndex posts id key = some idx := by
+  simp [findAppendIndex, h]
+
+theorem findAppendIndex_falls_back_to_key
+    (posts : List Post) (id : PostId) (key : String)
+    (h : lastIndexById posts id = none) :
+    findAppendIndex posts id key = lastIndexByKey posts key := by
+  simp [findAppendIndex, h]
+
+/-! ### iOS cursor pagination -/
+
+theorem maxEmptyPageAdvances_eq : maxEmptyPageAdvances = 10 :=
+  rfl
+
+theorem normalizedCursor_none : normalizedCursor none = none :=
+  rfl
+
+theorem trimCursor_empty : trimCursor "" = "" := by
+  simp [trimCursor, dropLeadingWhitespaceFuel]
+
+theorem normalizedCursor_empty : normalizedCursor (some "") = none := by
+  simp [normalizedCursor, trimCursor_empty]
+
+theorem feedHasMore_iff (cursor : Option String) :
+    feedHasMore cursor = true ↔ (normalizedCursor cursor).isSome = true := by
+  simp [feedHasMore]
+
+theorem feedHasMore_none : feedHasMore none = false :=
+  rfl
+
+theorem feedHasMore_empty : feedHasMore (some "") = false := by
+  simp [feedHasMore, normalizedCursor_empty]
+
+theorem visiblePosts_eq_filter (feed : LoadedFeed) :
+    visiblePosts feed = filterPosts feed.posts feed.filter :=
+  rfl
+
+theorem visiblePosts_sublist (feed : LoadedFeed) :
+    (visiblePosts feed).Sublist feed.posts :=
+  filterPosts_sublist feed.posts feed.filter
+
+theorem visiblePosts_preserves_order
+    (feed : LoadedFeed)
+    (h : feed.posts.Pairwise (fun a b => chronoLe a b = true)) :
+    (visiblePosts feed).Pairwise (fun a b => chronoLe a b = true) :=
+  filterPosts_chrono feed.posts feed.filter h
+
+theorem applyBackendPage_filter_preserved
+    (feed : LoadedFeed) (page : BackendPage) (locals : List Post) :
+    (applyBackendPage feed page locals).filter = feed.filter :=
+  rfl
+
+theorem applyBackendPage_cursor_normalized
+    (feed : LoadedFeed) (page : BackendPage) (locals : List Post) :
+    (applyBackendPage feed page locals).nextCursor =
+      normalizedCursor page.nextCursor :=
+  rfl
+
+theorem skipEmptyPages_nil (fuel : Nat) :
+    skipEmptyPages fuel [] = none := by
+  cases fuel <;> rfl
+
+theorem advanceLoop_advances_le
+    (locals : List Post) (visibleBefore fuel : Nat) (feed : LoadedFeed)
+    (pages : List BackendPage) (advances : Nat) :
+    (advanceLoop locals visibleBefore fuel feed pages advances).2 ≤
+      advances + fuel := by
+  induction fuel generalizing feed pages advances with
+  | zero =>
+    simp [advanceLoop]
+  | succ fuel ih =>
+    simp [advanceLoop]
+    split
+    · omega
+    · match pages with
+      | [] =>
+        simp
+      | page :: rest =>
+        simp
+        split
+        · omega
+        · split
+          · omega
+          · have := ih (applyBackendPage feed page locals) rest (advances + 1)
+            omega
+
+theorem advanceFeed_advances_le
+    (feed : LoadedFeed) (pages : List BackendPage) (locals : List Post)
+    (visibleBefore : Nat) :
+    (advanceFeedUntilVisiblePostsGrow feed pages locals visibleBefore).2 ≤
+      maxEmptyPageAdvances := by
+  simpa [advanceFeedUntilVisiblePostsGrow] using
+    advanceLoop_advances_le locals visibleBefore maxEmptyPageAdvances feed pages 0
+
 end LocalMerge

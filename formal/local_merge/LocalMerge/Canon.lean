@@ -2,15 +2,18 @@
 URL canonicalization matching iOS `CanonicalURL.key` and
 `LocalPostID.canonicalKey`.
 
-Rules mirrored from `ios/SiftCore/Support/CanonicalURL.swift`:
+Rules mirrored from `ios/SiftCore/Support/CanonicalURL.swift`, including
+`URLComponents` decoding and re-encoding:
 - only `http` / `https` with a non-empty host succeed
 - scheme and host are lowercased; trailing host dots are stripped
 - userinfo and fragment are dropped
-- default ports 80/443 are stripped
+- default ports 80/443 are stripped; an empty port is treated as absent
+- path and query items are percent-decoded, then re-encoded on output
+- valueless query items (`?flag`) stay distinct from empty values (`?flag=`)
 - X/Twitter hosts fold to `x.com` and drop `s`/`t` query params
 - `youtu.be/<id>` and `/shorts/<id>` rewrite to `youtube.com/watch?v=<id>`
 - trailing slash is removed when path length > 1; empty path becomes `/`
-- `utm_*` and known tracking params are dropped
+- `utm_*` and known tracking params are dropped after decoding names
 - remaining query items are sorted by name, then value
 
 `canonicalKey` falls back to the original URL string when canonicalization
@@ -55,6 +58,59 @@ def splitFirst (s : String) (pred : Char → Bool) : String × String :=
         go (c :: acc) cs
   go [] s.toList
 
+def hexValue (c : Char) : Option Nat :=
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
+def hexChar (n : Nat) : Char :=
+  if n < 10 then Char.ofNat ('0'.toNat + n)
+  else Char.ofNat ('A'.toNat + (n - 10))
+
+/-- Percent-decode `%HH` sequences. Incomplete or invalid escapes stay literal. -/
+def percentDecodeChars : List Char → List Char
+  | '%' :: a :: b :: rest =>
+    match hexValue a, hexValue b with
+    | some ha, some hb => Char.ofNat (ha * 16 + hb) :: percentDecodeChars rest
+    | _, _ => '%' :: percentDecodeChars (a :: b :: rest)
+  | c :: rest => c :: percentDecodeChars rest
+  | [] => []
+
+def percentDecode (s : String) : String :=
+  String.ofList (percentDecodeChars s.toList)
+
+def isUnreserved (c : Char) : Bool :=
+  ('A' ≤ c && c ≤ 'Z') ||
+  ('a' ≤ c && c ≤ 'z') ||
+  ('0' ≤ c && c ≤ '9') ||
+  c == '-' || c == '.' || c == '_' || c == '~'
+
+def isPathSafe (c : Char) : Bool :=
+  isUnreserved c || c == '/' || c == ':' || c == '@' ||
+    c == '!' || c == '$' || c == '&' || c == '\'' ||
+    c == '(' || c == ')' || c == '*' || c == '+' ||
+    c == ',' || c == ';' || c == '='
+
+def isQuerySafe (c : Char) : Bool :=
+  isUnreserved c
+
+def encodeChar (safe : Char → Bool) (c : Char) : List Char :=
+  if safe c then
+    [c]
+  else
+    let n := c.toNat
+    ['%', hexChar (n / 16), hexChar (n % 16)]
+
+def percentEncode (safe : Char → Bool) (s : String) : String :=
+  String.ofList (s.toList.flatMap (encodeChar safe))
+
+def encodePath (s : String) : String :=
+  percentEncode isPathSafe s
+
+def encodeQueryComponent (s : String) : String :=
+  percentEncode isQuerySafe s
+
 def parsePort (raw : String) : Option Nat :=
   if raw.isEmpty then
     none
@@ -70,6 +126,7 @@ def parsePort (raw : String) : Option Nat :=
             none)
       (some 0)
 
+/-- Empty ports such as `example.com:` are treated as absent, matching `URLComponents.port`. -/
 def parseHostPort (authority : String) : Option (String × Option Nat) :=
   let hostPort :=
     match authority.splitOn "@" with
@@ -83,44 +140,58 @@ def parseHostPort (authority : String) : Option (String × Option Nat) :=
       if host.isEmpty then none else some (host, none)
     | [host, port] =>
       if host.isEmpty then none
+      else if port.isEmpty then some (host, none)
       else
         match parsePort port with
         | some n => some (host, some n)
         | none => none
     | _ => none
 
-def parseQueryPair (raw : String) : String × String :=
-  match raw.splitOn "=" with
-  | [] => ("", "")
-  | name :: rest =>
-    if rest.isEmpty then (name, "")
-    else (name, String.intercalate "=" rest)
+structure QueryItem where
+  name : String
+  value : Option String
+  deriving DecidableEq, Repr, Inhabited
 
-def parseQuery (raw : String) : List (String × String) :=
+def queryValue (item : QueryItem) : String :=
+  item.value.getD ""
+
+def parseQueryPair (raw : String) : QueryItem :=
+  match splitOnce raw "=" with
+  | none => { name := percentDecode raw, value := none }
+  | some (name, value) =>
+    { name := percentDecode name, value := some (percentDecode value) }
+
+def parseQuery (raw : String) : List QueryItem :=
   if raw.isEmpty then
     []
   else
     (raw.splitOn "&").filter (fun item => !item.isEmpty) |>.map parseQueryPair
 
-def encodeQuery (items : List (String × String)) : String :=
-  String.intercalate "&" (items.map fun item => item.1 ++ "=" ++ item.2)
+def encodeQueryItem (item : QueryItem) : String :=
+  match item.value with
+  | none => encodeQueryComponent item.name
+  | some value => encodeQueryComponent item.name ++ "=" ++ encodeQueryComponent value
 
-def queryLe (a b : String × String) : Bool :=
-  if a.1 != b.1 then decide (a.1 < b.1) else decide (a.2 ≤ b.2)
+def encodeQuery (items : List QueryItem) : String :=
+  String.intercalate "&" (items.map encodeQueryItem)
 
-def sortQuery (items : List (String × String)) : List (String × String) :=
+def queryLe (a b : QueryItem) : Bool :=
+  if a.name != b.name then decide (a.name < b.name)
+  else decide (queryValue a ≤ queryValue b)
+
+def sortQuery (items : List QueryItem) : List QueryItem :=
   items.mergeSort queryLe
 
 def isTrackingName (name : String) : Bool :=
   let lower := name.toLower
   lower.startsWith "utm_" || trackingParams.contains lower
 
-def stripTracking (items : List (String × String)) : List (String × String) :=
-  items.filter (fun item => !isTrackingName item.1)
+def stripTracking (items : List QueryItem) : List QueryItem :=
+  items.filter (fun item => !isTrackingName item.name)
 
-def dropShareParams (items : List (String × String)) : List (String × String) :=
+def dropShareParams (items : List QueryItem) : List QueryItem :=
   items.filter (fun item =>
-    let lower := item.1.toLower
+    let lower := item.name.toLower
     lower != "s" && lower != "t")
 
 def dropStartSlashesFuel : Nat → String → String
@@ -139,8 +210,8 @@ def trimSlashes (s : String) : String :=
 def containsSlash (s : String) : Bool :=
   s.contains '/'
 
-def rewritePlatform (host path : String) (items : List (String × String)) :
-    String × String × List (String × String) :=
+def rewritePlatform (host path : String) (items : List QueryItem) :
+    String × String × List QueryItem :=
   match host with
   | "x.com" | "twitter.com" | "www.twitter.com" | "mobile.twitter.com"
   | "www.x.com" | "mobile.x.com" =>
@@ -149,7 +220,7 @@ def rewritePlatform (host path : String) (items : List (String × String)) :
     let id := trimSlashes path
     if !id.isEmpty && !containsSlash id then
       ("youtube.com", "/watch",
-        (items.filter (fun item => item.1 != "v")) ++ [("v", id)])
+        (items.filter (fun item => item.name != "v")) ++ [{ name := "v", value := some id }])
     else
       (host, path, items)
   | "www.youtube.com" | "m.youtube.com" | "youtube.com" =>
@@ -157,7 +228,7 @@ def rewritePlatform (host path : String) (items : List (String × String)) :
       let id := trimSlashes (dropPrefix path "/shorts/")
       if !id.isEmpty && !containsSlash id then
         ("youtube.com", "/watch",
-          (items.filter (fun item => item.1 != "v")) ++ [("v", id)])
+          (items.filter (fun item => item.name != "v")) ++ [{ name := "v", value := some id }])
       else
         ("youtube.com", path, items)
     else
@@ -205,14 +276,14 @@ def canonicalize (raw : String) : Option String :=
       match parseHostPort authority with
       | none => none
       | some (hostRaw, port) =>
-        let host1 := dropTrailingDots hostRaw.toLower
+        let host1 := dropTrailingDots (percentDecode hostRaw).toLower
         if host1.isEmpty then
           none
         else
           let items0 := parseQuery queryRaw
-          let rewritten := rewritePlatform host1 path0 items0
+          let rewritten := rewritePlatform host1 (percentDecode path0) items0
           let host := rewritten.1
-          let path := normalizePath rewritten.2.1
+          let path := encodePath (normalizePath rewritten.2.1)
           let items := sortQuery (stripTracking rewritten.2.2)
           let query := if items.isEmpty then "" else "?" ++ encodeQuery items
           some (scheme ++ "://" ++ host ++ renderPort scheme port ++ path ++ query)

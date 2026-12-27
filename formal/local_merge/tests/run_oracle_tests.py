@@ -166,6 +166,17 @@ def check_swift_merge_cases(oracle: Oracle) -> None:
     })
     expect(ids_of(appended["posts"]) == ["kept", "backend-local", "page-2-newer"], f"append replace: {appended}")
 
+    id_first = oracle.call({
+        "op": "appending",
+        "existing": [
+            post("local-k", "https://example.com/k", 1, 1),
+            post("bid", "https://example.com/other", 1, 1),
+        ],
+        "incoming": [post("bid", "https://example.com/k", 2, 2)],
+    })
+    expect(ids_of(id_first["posts"]) == ["local-k", "bid"], f"id lookup must win over key lookup: {id_first}")
+    expect(id_first["posts"][1]["url"] == "https://example.com/other", f"id match must not replace the key row: {id_first}")
+
 
 def check_canon_properties(oracle: Oracle) -> None:
     watch = oracle.call({"op": "canonical_key", "url": "https://youtube.com/watch?v=abc123"})
@@ -178,6 +189,33 @@ def check_canon_properties(oracle: Oracle) -> None:
         expect(got["canonical_key"] == watch["canonical_key"], f"youtube fold {url}: {got}")
     fallback = oracle.call({"op": "canonical_key", "url": "not-a-url"})
     expect(fallback["canonical_key"] == "not-a-url", f"canonical fallback: {fallback}")
+
+    cases = {
+        "https://example.com/a%2Fb": "https://example.com/a/b",
+        "https://example.com/?q=%41": "https://example.com/?q=A",
+        "https://example.com/?%75tm_source=x&a=1": "https://example.com/?a=1",
+        "https://example.com/?flag": "https://example.com/?flag",
+        "https://example.com/?flag=": "https://example.com/?flag=",
+        "https://example.com:": "https://example.com/",
+        "https://example.com:/x": "https://example.com/x",
+    }
+    for url, expected in cases.items():
+        got = oracle.call({"op": "canonical_key", "url": url})
+        expect(got["canonical_key"] == expected, f"URLComponents case {url}: {got}")
+
+    encoded = oracle.call({
+        "op": "merge",
+        "backend": [post("backend", "https://example.com/a/b", 2, 2)],
+        "local": [post("local-enc", "https://example.com/a%2Fb", 3, 3)],
+    })
+    expect(ids_of(encoded["posts"]) == ["backend"], f"percent-encoded path must dedupe: {encoded}")
+
+    flags = oracle.call({
+        "op": "merge",
+        "backend": [post("backend", "https://example.com/?flag", 2, 2)],
+        "local": [post("local-empty", "https://example.com/?flag=", 3, 3)],
+    })
+    expect(ids_of(flags["posts"]) == ["local-empty", "backend"], f"valueless vs empty query must stay distinct: {flags}")
 
 
 def random_posts(rng: random.Random, n: int, prefix: str) -> list[dict]:
@@ -234,6 +272,72 @@ def check_dedup_sort_properties(oracle: Oracle) -> None:
     expect(sorted_posts["posts"][0]["id"] == "a" and sorted_posts["posts"][1]["id"] == "b", f"sort newest: {sorted_posts}")
     again = oracle.call({"op": "sort", "posts": posts})
     expect(ids_of(again["posts"]) == ids_of(sorted_posts["posts"]), "sort must be deterministic")
+
+
+def check_cursor_pagination_properties(oracle: Oracle) -> None:
+    expect(oracle.call({"op": "normalize_cursor", "cursor": None})["has_more"] is False, "nil cursor exhausted")
+    expect(oracle.call({"op": "normalize_cursor", "cursor": ""})["has_more"] is False, "empty cursor exhausted")
+    expect(oracle.call({"op": "normalize_cursor", "cursor": "   "})["has_more"] is False, "whitespace cursor exhausted")
+    trimmed = oracle.call({"op": "normalize_cursor", "cursor": "  scan-2  "})
+    expect(trimmed["has_more"] is True and trimmed["cursor"] == "scan-2", f"cursor trim: {trimmed}")
+
+    loaded = [
+        post("yt", "https://example.com/yt", 5, 5, "youtube"),
+        post("hn-old", "https://example.com/hn-old", 1, 1, "hackernews"),
+    ]
+    visible = oracle.call({
+        "op": "visible_posts",
+        "posts": loaded,
+        "filter": "hackernews",
+        "next_cursor": "c0",
+    })
+    expect(ids_of(visible["visible"]) == ["hn-old"], f"visiblePosts filters loaded posts: {visible}")
+    expect(visible["has_more"] is True, f"non-empty cursor has more: {visible}")
+
+    skipped = oracle.call({
+        "op": "skip_empty_pages",
+        "pages": [
+            {"posts": [], "next_cursor": "scan-2"},
+            {"posts": [], "next_cursor": "scan-3"},
+            {"posts": [post("visible", "https://example.com/visible", 9, 9)], "next_cursor": None},
+        ],
+    })
+    expect(ids_of(skipped["posts"]) == ["visible"], f"skip empty pages: {skipped}")
+    expect(skipped["max_empty_page_advances"] == 10, f"empty-page bound: {skipped}")
+
+    advanced = oracle.call({
+        "op": "advance_feed",
+        "posts": loaded,
+        "cursor": "c0",
+        "filter": "hackernews",
+        "visible_before": 1,
+        "local": [],
+        "pages": [
+            {"posts": [post("yt2", "https://example.com/yt2", 6, 6, "youtube")], "next_cursor": "c1"},
+            {"posts": [post("hn-new", "https://example.com/hn-new", 8, 8, "hackernews")], "next_cursor": "c2"},
+        ],
+    })
+    expect(advanced["advances"] == 2, f"advance until visible grows: {advanced}")
+    expect(ids_of(advanced["visible"]) == ["hn-old", "hn-new"], f"visible grew without resorting loaded order: {advanced}")
+    expect(ids_of(advanced["posts"]) == ["yt", "hn-old", "yt2", "hn-new"], f"append preserves loaded order: {advanced}")
+    expect(advanced["advances"] <= advanced["max_empty_page_advances"], f"advance bound: {advanced}")
+
+    many_pages = [
+        {"posts": [post(f"yt-{i}", f"https://example.com/yt-{i}", i, i, "youtube")], "next_cursor": f"c{i+1}"}
+        for i in range(12)
+    ]
+    bounded = oracle.call({
+        "op": "advance_feed",
+        "posts": loaded,
+        "cursor": "c0",
+        "filter": "hackernews",
+        "visible_before": 1,
+        "local": [],
+        "pages": many_pages,
+    })
+    expect(bounded["advances"] <= 10, f"maxEmptyPageAdvances bound: {bounded}")
+    expect(bounded["visible_count"] == 1, f"filter still waiting after bound: {bounded}")
+    expect(bounded["paging_paused"] is True, f"pause after bound: {bounded}")
 
 
 def check_filter_paginate_properties(oracle: Oracle) -> None:
@@ -353,6 +457,7 @@ def main() -> int:
         check_canon_properties(oracle)
         check_merge_properties(oracle)
         check_dedup_sort_properties(oracle)
+        check_cursor_pagination_properties(oracle)
         check_filter_paginate_properties(oracle)
         check_cap_properties(oracle)
     finally:

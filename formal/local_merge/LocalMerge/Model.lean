@@ -13,10 +13,15 @@ used by `AppModel` / `SettingsStore`.
 - Sort is newest first by `publishedAt`, then `curatedAt`, then original
   relative order in the unsorted merged list.
 - `appending` preserves existing order; a backend post replaces a matching
-  `local-` post in place.
+  `local-` post in place. Lookup is `indexByID[id] ?? indexByKey[key]`,
+  and dictionaries keep the last index when duplicates exist.
 - Filter is `FeedFiltering.posts`: `.all` or a single platform.
-- Pagination is an offset slice of the filtered list. Empty / exhausted
-  pages report `hasMore = false`, matching `FeedPagination.hasMore`.
+- iOS feed paging uses `visiblePosts` over loaded posts,
+  `FeedPagination.hasMore` on a non-empty `next_cursor`, and
+  `advanceFeedUntilVisiblePostsGrow`, which appends backend pages without
+  re-sorting and stops after `maxEmptyPageAdvances = 10`.
+- `paginate` is an abstract offset slice of an already filtered list. It is
+  not `FeedPagination`; iOS does not page the filtered list by offset.
 - Local cap is `Array.prefix(cap)` with default `maxLocalPosts = 200`.
   New local posts are prepended, so the prefix keeps the newest items.
 -/
@@ -161,12 +166,21 @@ def merge (backend locals : List Post) : List Post :=
 
 /-! ### Appending -/
 
-def findIndexByIdOrKey (posts : List Post) (id : PostId) (key : String) : Option Nat :=
-  let rec go : Nat → List Post → Option Nat
-    | _, [] => none
-    | i, p :: ps =>
-      if p.id == id || canonicalKeyOf p == key then some i else go (i + 1) ps
-  go 0 posts
+/-- Last matching index, matching Swift dictionary overwrite-on-duplicate. -/
+def lastIndexWhere (posts : List Post) (pred : Post → Bool) : Option Nat :=
+  posts.zipIdx.foldl (fun acc pair => if pred pair.1 then some pair.2 else acc) none
+
+def lastIndexById (posts : List Post) (id : PostId) : Option Nat :=
+  lastIndexWhere posts (fun p => p.id == id)
+
+def lastIndexByKey (posts : List Post) (key : String) : Option Nat :=
+  lastIndexWhere posts (fun p => canonicalKeyOf p == key)
+
+/-- Swift `indexByID[post.id] ?? indexByKey[key]`. -/
+def findAppendIndex (posts : List Post) (id : PostId) (key : String) : Option Nat :=
+  match lastIndexById posts id with
+  | some idx => some idx
+  | none => lastIndexByKey posts key
 
 def replaceAt (posts : List Post) (idx : Nat) (post : Post) : List Post :=
   posts.zipIdx.map fun pair => if pair.2 == idx then post else pair.1
@@ -178,7 +192,7 @@ a matching `local-` post in place when a backend post arrives.
 def appending (incoming existing : List Post) : List Post :=
   incoming.foldl (fun merged post =>
     let key := canonicalKeyOf post
-    match findIndexByIdOrKey merged post.id key with
+    match findAppendIndex merged post.id key with
     | some idx =>
       match merged[idx]? with
       | some current =>
@@ -208,7 +222,121 @@ def matchesFilter (filter : FeedFilter) (p : Post) : Bool :=
 def filterPosts (posts : List Post) (filter : FeedFilter) : List Post :=
   posts.filter (matchesFilter filter)
 
-/-! ### Pagination -/
+/-! ### iOS feed cursor pagination -/
+
+/-- Matches `FeedPagination.maxEmptyPageAdvances`. -/
+def maxEmptyPageAdvances : Nat := 10
+
+def isCursorWhitespace (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+def dropLeadingWhitespaceFuel : Nat → List Char → List Char
+  | 0, cs => cs
+  | _ + 1, c :: cs =>
+    if isCursorWhitespace c then dropLeadingWhitespaceFuel cs.length cs else c :: cs
+  | _ + 1, [] => []
+
+def trimCursor (raw : String) : String :=
+  let strippedLead := dropLeadingWhitespaceFuel raw.length raw.toList
+  let stripped := dropLeadingWhitespaceFuel strippedLead.length strippedLead.reverse
+  String.ofList stripped.reverse
+
+/-- Empty or whitespace-only cursors mean the feed is exhausted. -/
+def normalizedCursor (cursor : Option String) : Option String :=
+  match cursor with
+  | none => none
+  | some raw =>
+    let trimmed := trimCursor raw
+    if trimmed.isEmpty then none else some trimmed
+
+/-- `FeedPagination.hasMore`: true iff the normalized cursor is non-empty. -/
+def feedHasMore (cursor : Option String) : Bool :=
+  (normalizedCursor cursor).isSome
+
+structure BackendPage where
+  posts : List Post
+  nextCursor : Option String
+  deriving Repr, Inhabited
+
+structure LoadedFeed where
+  posts : List Post
+  nextCursor : Option String
+  filter : FeedFilter
+  pagingPaused : Bool
+  deriving Repr, Inhabited
+
+/-- `AppModel.visiblePosts`: filter the currently loaded posts. -/
+def visiblePosts (feed : LoadedFeed) : List Post :=
+  filterPosts feed.posts feed.filter
+
+/--
+One `loadFeed(reset: false)` step: append the backend page, then append
+on-device locals, without re-sorting. Pause when the loaded count did not
+grow and a cursor remains.
+-/
+def applyBackendPage (feed : LoadedFeed) (page : BackendPage)
+    (locals : List Post) : LoadedFeed :=
+  let previousCount := feed.posts.length
+  let posts1 := appending page.posts feed.posts
+  let posts2 := appending locals posts1
+  let next := normalizedCursor page.nextCursor
+  { feed with
+    posts := posts2
+    nextCursor := next
+    pagingPaused := posts2.length == previousCount && feedHasMore next }
+
+/--
+Skip empty backend pages while a cursor remains, matching
+`fetchFeedSkippingEmptyPages`. Fuel starts at `maxEmptyPageAdvances`.
+-/
+def skipEmptyPages : Nat → List BackendPage → Option BackendPage
+  | _, [] => none
+  | fuel, page :: rest =>
+    let next := normalizedCursor page.nextCursor
+    if !page.posts.isEmpty || next.isNone || fuel = 0 then
+      some { page with nextCursor := next }
+    else
+      skipEmptyPages (fuel - 1) rest
+
+/--
+`advanceFeedUntilVisiblePostsGrow`: keep appending until `visiblePosts`
+grows, the cursor is exhausted, paging pauses, or `maxEmptyPageAdvances`
+pages have been consumed. Returns the updated feed and the advance count.
+-/
+def advanceLoop (locals : List Post) (visibleBefore : Nat) :
+    Nat → LoadedFeed → List BackendPage → Nat → LoadedFeed × Nat
+  | 0, feed, _, advances =>
+    let paused :=
+      feedHasMore feed.nextCursor && (visiblePosts feed).length == visibleBefore
+    ({ feed with pagingPaused := feed.pagingPaused || paused }, advances)
+  | fuel + 1, feed, pages, advances =>
+    if !feedHasMore feed.nextCursor || feed.pagingPaused then
+      let paused :=
+        feedHasMore feed.nextCursor && (visiblePosts feed).length == visibleBefore
+      ({ feed with pagingPaused := feed.pagingPaused || paused }, advances)
+    else
+      match pages with
+      | [] =>
+        let paused :=
+          feedHasMore feed.nextCursor && (visiblePosts feed).length == visibleBefore
+        ({ feed with pagingPaused := feed.pagingPaused || paused }, advances)
+      | page :: rest =>
+        let feed' := applyBackendPage feed page locals
+        let advances' := advances + 1
+        if (visiblePosts feed').length > visibleBefore then
+          (feed', advances')
+        else if feed'.nextCursor == feed.nextCursor &&
+            feed'.posts.length == feed.posts.length then
+          (feed', advances')
+        else
+          advanceLoop locals visibleBefore fuel feed' rest advances'
+
+def advanceFeedUntilVisiblePostsGrow
+    (feed : LoadedFeed) (pages : List BackendPage) (locals : List Post)
+    (visibleBefore : Nat) : LoadedFeed × Nat :=
+  advanceLoop locals visibleBefore maxEmptyPageAdvances feed pages 0
+
+/-! ### Abstract offset pagination -/
 
 structure Page where
   items : List Post
@@ -217,8 +345,10 @@ structure Page where
   deriving DecidableEq, Repr, Inhabited
 
 /--
-Offset pagination of an already filtered list. `pageSize = 0` yields an empty
-terminal page. `hasMore` is true exactly when a later offset remains.
+Abstract offset pagination of an already filtered list. This is **not**
+iOS `FeedPagination`, which uses backend `next_cursor` values.
+`pageSize = 0` yields an empty terminal page. `hasMore` is true exactly
+when a later offset remains.
 -/
 def paginate (posts : List Post) (offset pageSize : Nat) : Page :=
   if pageSize = 0 then
