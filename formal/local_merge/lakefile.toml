@@ -1,0 +1,10 @@
+name = "local_merge"
+version = "0.1.0"
+defaultTargets = ["LocalMerge", "local-merge-oracle"]
+
+[[lean_lib]]
+name = "LocalMerge"
+
+[[lean_exe]]
+name = "local-merge-oracle"
+root = "Main"
