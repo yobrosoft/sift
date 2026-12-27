@@ -713,6 +713,122 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         XCTAssertEqual(instructions, "Saved curator rules.")
     }
 
+    func testRefreshPollingKeepsAndDedupesOnDeviceLocalPosts() async throws {
+        var pollPage = "initial"
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            if pollPage == "polled" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(
+                        Self.feedJSON(posts: [
+                            (id: "fresh", url: "https://example.com/fresh", publishedAt: "2026-12-26T12:00:00Z"),
+                            (id: "backend-dup", url: "https://example.com/local-dup/?utm_source=feed", publishedAt: "2026-12-25T18:00:00Z"),
+                            (id: "existing", url: "https://example.com/existing", publishedAt: "2026-12-25T12:00:00Z"),
+                        ]).utf8
+                    )
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(id: "existing", url: "https://example.com/existing").utf8)
+            )
+        }
+
+        let uniqueLocal = Self.candidate(
+            title: "Unique local story",
+            url: "https://example.com/local-unique",
+            publishedAt: Date(timeIntervalSince1970: 1_798_200_000)
+        )
+        let duplicateLocal = Self.candidate(
+            title: "Duplicate local story",
+            url: "https://example.com/local-dup",
+            publishedAt: Date(timeIntervalSince1970: 1_798_199_000)
+        )
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [uniqueLocal, duplicateLocal], errors: [])
+        )
+        let engine = MockDecisionEngine(
+            decisions: [
+                CandidateDecision(candidate: uniqueLocal, keep: true, summary: "Unique local summary."),
+                CandidateDecision(candidate: duplicateLocal, keep: true, summary: "Duplicate local summary."),
+            ]
+        )
+        let persistence = InMemorySettingsPersistence()
+        let secrets = InMemorySecretStore()
+        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let curator = makeModel(fetcher: fetcher, engine: engine, settingsStore: store, secrets: secrets)
+        try await signIn(curator)
+        try curator.addSource(kind: .hackernews, identifier: "Top")
+        curator.setDecisionModelMode(.appleIntelligence)
+        await curator.loadFeed(reset: true)
+        await curator.requestRefresh()
+
+        let uniqueLocalID = LocalPostID.make(for: uniqueLocal.url)
+        let duplicateLocalID = LocalPostID.make(for: duplicateLocal.url)
+        XCTAssertEqual(Set(curator.posts.map(\.id)), Set([uniqueLocalID, duplicateLocalID, "existing"]))
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(
+            fetcher: MockFeedSourceFetcher(result: FeedSourceFetchResult(candidates: [], errors: [])),
+            engine: MockDecisionEngine(decisions: []),
+            settingsStore: store,
+            secrets: secrets,
+            refreshClock: clock
+        )
+        try await signIn(model)
+        model.setDecisionModelMode(.external)
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.decisionModelMode, .external)
+        XCTAssertEqual(Set(model.posts.map(\.id)), Set([uniqueLocalID, duplicateLocalID, "existing"]))
+
+        let localPosts = model.posts.filter { $0.id.hasPrefix(LocalPostID.prefix) }
+        XCTAssertEqual(Set(localPosts.map(\.id)), Set([uniqueLocalID, duplicateLocalID]))
+
+        await model.requestRefresh()
+        XCTAssertTrue(model.isRefreshLocked)
+        XCTAssertEqual(Set(model.posts.map(\.id)), Set([uniqueLocalID, duplicateLocalID, "existing"]))
+
+        pollPage = "polled"
+        await waitForPendingSleep(clock)
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.feedState, .loaded)
+        XCTAssertNil(model.nextCursor)
+        XCTAssertTrue(model.posts.contains(where: { $0.id == uniqueLocalID }))
+        XCTAssertFalse(model.posts.contains(where: { $0.id == duplicateLocalID }))
+        XCTAssertTrue(model.posts.contains(where: { $0.id == "backend-dup" }))
+        let backendDup = try XCTUnwrap(model.posts.first(where: { $0.id == "backend-dup" }))
+        XCTAssertEqual(
+            LocalPostID.canonicalKey(for: backendDup.url),
+            LocalPostID.canonicalKey(for: duplicateLocal.url)
+        )
+
+        let polledPage = try JSONDecoder.sift.decode(
+            FeedPage.self,
+            from: Data(
+                Self.feedJSON(posts: [
+                    (id: "fresh", url: "https://example.com/fresh", publishedAt: "2026-12-26T12:00:00Z"),
+                    (id: "backend-dup", url: "https://example.com/local-dup/?utm_source=feed", publishedAt: "2026-12-25T18:00:00Z"),
+                    (id: "existing", url: "https://example.com/existing", publishedAt: "2026-12-25T12:00:00Z"),
+                ]).utf8
+            )
+        )
+        let expected = LocalPostMerge.merge(backend: polledPage.posts, local: localPosts)
+        XCTAssertEqual(model.posts.map(\.id), expected.map(\.id))
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+    }
+
     func testExternalModeStillPostsBackendRefresh() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/refresh" {
@@ -750,7 +866,8 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         fetcher: MockFeedSourceFetcher,
         engine: MockDecisionEngine,
         settingsStore: SettingsStore? = nil,
-        secrets: InMemorySecretStore? = nil
+        secrets: InMemorySecretStore? = nil,
+        refreshClock: any RefreshClock = SystemRefreshClock()
     ) -> AppModel {
         let secrets = secrets ?? InMemorySecretStore()
         return AppModel(
@@ -760,9 +877,27 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
             ),
             secrets: secrets,
             session: MockURLProtocol.makeSession(),
+            refreshClock: refreshClock,
             feedSourceFetcher: fetcher,
             decisionEngine: engine
         )
+    }
+
+    private func waitForPendingSleep(_ clock: ControllableRefreshClock) async {
+        await waitUntil { clock.pendingSleepCount > 0 }
+        XCTAssertGreaterThan(clock.pendingSleepCount, 0)
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 2,
+        _ condition: @escaping () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            await Task.yield()
+        }
+        XCTAssertTrue(condition())
     }
 
     private func signIn(_ model: AppModel) async throws {
@@ -802,21 +937,33 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
     }
 
     private static func feedJSON(id: String, url: String, nextCursor: String? = nil) -> String {
+        feedJSON(posts: [(id: id, url: url, publishedAt: "2026-12-25T12:00:00Z")], nextCursor: nextCursor)
+    }
+
+    private static func feedJSON(
+        posts: [(id: String, url: String, publishedAt: String)],
+        nextCursor: String? = nil
+    ) -> String {
         let cursor = nextCursor.map { "\"\($0)\"" } ?? "null"
-        return """
-        {
-          "posts": [
+        let encoded = posts.map { post in
+            """
             {
-              "id": "\(id)",
+              "id": "\(post.id)",
               "platform": "web",
-              "url": "\(url)",
+              "url": "\(post.url)",
               "author_name": "Ada",
               "author_handle": "@ada",
               "summary": "Summary",
               "tags": [],
-              "published_at": "2026-12-25T12:00:00Z",
+              "published_at": "\(post.publishedAt)",
               "curated_at": "2026-12-26T02:20:00Z"
             }
+            """
+        }.joined(separator: ",")
+        return """
+        {
+          "posts": [
+            \(encoded)
           ],
           "next_cursor": \(cursor)
         }

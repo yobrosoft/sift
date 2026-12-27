@@ -1020,7 +1020,7 @@ final class AppModel {
             if snapshot.containsNewPosts(in: page.posts) {
                 feedGeneration += 1
                 isLoadingMore = false
-                posts = page.posts
+                posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
                 nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
                 feedState = .loaded
                 if !posts.isEmpty {
