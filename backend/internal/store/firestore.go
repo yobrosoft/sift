@@ -312,12 +312,15 @@ func (s *Firestore) RevokeRefreshSession(ctx context.Context, tokenHash string, 
 		if err := snap.DataTo(&current); err != nil {
 			return err
 		}
-		if current.RevokedAt != nil {
-			return nil
+		if current.FamilyID == "" {
+			if current.RevokedAt != nil {
+				return nil
+			}
+			revokedAt := now.UTC()
+			current.RevokedAt = &revokedAt
+			return tx.Set(snap.Ref, current)
 		}
-		revokedAt := now.UTC()
-		current.RevokedAt = &revokedAt
-		return tx.Set(snap.Ref, current)
+		return s.revokeFamilyTx(tx, current.FamilyID, now)
 	})
 	if err != nil {
 		return fmt.Errorf("revoke refresh session: %w", err)

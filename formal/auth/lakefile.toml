@@ -1,0 +1,10 @@
+name = "auth"
+version = "0.1.0"
+defaultTargets = ["Auth", "auth-oracle"]
+
+[[lean_lib]]
+name = "Auth"
+
+[[lean_exe]]
+name = "auth-oracle"
+root = "Main"

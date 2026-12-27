@@ -502,6 +502,56 @@ func TestLogoutRevokesRefreshTokenIdempotently(t *testing.T) {
 	}
 }
 
+func TestLogoutWithRotatedTokenRevokesFamily(t *testing.T) {
+	env := newAppleAuthEnv(t, true)
+	first := signIn(t, env, "001234.abcd")
+
+	rotated := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": first.RefreshToken}, "")
+	if rotated.StatusCode != http.StatusOK {
+		t.Fatalf("refresh status = %d, want 200", rotated.StatusCode)
+	}
+	var second tokenResponse
+	decodeBody(t, rotated, &second)
+	if second.RefreshToken == "" || second.RefreshToken == first.RefreshToken {
+		t.Fatalf("expected rotated refresh token, got %+v", second)
+	}
+
+	logout := env.post(t, "/v1/auth/logout", map[string]string{"refresh_token": first.RefreshToken}, "")
+	if logout.StatusCode != http.StatusNoContent {
+		t.Fatalf("rotated logout status = %d, want 204", logout.StatusCode)
+	}
+
+	successor := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": second.RefreshToken}, "")
+	if successor.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("successor after rotated logout status = %d, want 401", successor.StatusCode)
+	}
+
+	other := signIn(t, env, "005678.efgh")
+	stillLive := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": other.RefreshToken}, "")
+	if stillLive.StatusCode != http.StatusOK {
+		t.Fatalf("other user refresh after unrelated logout status = %d, want 200", stillLive.StatusCode)
+	}
+}
+
+func TestLogoutRevokesFamilyAndLeavesOtherSessions(t *testing.T) {
+	env := newAppleAuthEnv(t, true)
+	deviceA := signIn(t, env, "001234.abcd")
+	deviceB := signIn(t, env, "001234.abcd")
+
+	logout := env.post(t, "/v1/auth/logout", map[string]string{"refresh_token": deviceA.RefreshToken}, "")
+	if logout.StatusCode != http.StatusNoContent {
+		t.Fatalf("logout status = %d, want 204", logout.StatusCode)
+	}
+	dead := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": deviceA.RefreshToken}, "")
+	if dead.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("logged-out family refresh status = %d, want 401", dead.StatusCode)
+	}
+	live := env.post(t, "/v1/auth/refresh", map[string]string{"refresh_token": deviceB.RefreshToken}, "")
+	if live.StatusCode != http.StatusOK {
+		t.Fatalf("other family refresh status = %d, want 200", live.StatusCode)
+	}
+}
+
 func TestAppleAutoProvisionClaimsReservedUserThenIsolates(t *testing.T) {
 	env := newAppleAuthEnvWith(t, appleAuthOptions{
 		configured:         true,
