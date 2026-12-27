@@ -215,11 +215,13 @@ final class AppModel {
 
     func setFeedFilter(_ filter: FeedFilter) {
         feedFilter = filter
+        feedPagingPaused = false
     }
 
     /// Advances pages while the active source filter has no visible posts.
     func ensureVisiblePostsForActiveFilter() async {
         guard feedFilter != .all, visiblePosts.isEmpty else { return }
+        guard !isLoadingMore, feedState != .loading else { return }
         await advanceFeedUntilVisiblePostsGrow(from: 0)
     }
 
@@ -374,6 +376,9 @@ final class AppModel {
             unlockRefreshLockIfNewPostsArrived(in: posts)
         } catch {
             guard session == settingsGeneration, feedToken == feedGeneration else { return }
+            if isCancellation(error) || Task.isCancelled {
+                return
+            }
             if isSessionExpired(error) {
                 applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
                 return
@@ -406,10 +411,13 @@ final class AppModel {
     func advanceFeedUntilVisiblePostsGrow(from visibleBefore: Int) async {
         var advances = 0
         while hasMorePages, !feedPagingPaused, advances < FeedPagination.maxEmptyPageAdvances {
+            if Task.isCancelled { return }
+            if isLoadingMore { return }
             let cursorBefore = nextCursor
             let countBefore = posts.count
             await loadFeed(reset: false)
             advances += 1
+            if Task.isCancelled { return }
             if visiblePosts.count > visibleBefore {
                 return
             }
@@ -417,6 +425,7 @@ final class AppModel {
                 break
             }
         }
+        if Task.isCancelled { return }
         if hasMorePages, visiblePosts.count == visibleBefore {
             feedPagingPaused = true
         }
@@ -1160,6 +1169,23 @@ final class AppModel {
             currentCursor = next
             advances += 1
         }
+    }
+
+    private func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        if case .transport(let message) = error as? SiftAPIError {
+            let lowered = message.lowercased()
+            if lowered.contains("cancelled") || lowered.contains("canceled") {
+                return true
+            }
+        }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == URLError.cancelled.rawValue
     }
 
     private func isSessionExpired(_ error: Error) -> Bool {

@@ -26,7 +26,7 @@ struct FeedView: View {
                 .accessibilityLabel("Settings")
             }
         }
-        .task(id: model.feedFilter) {
+        .task(id: filterFillID) {
             await model.ensureVisiblePostsForActiveFilter()
         }
     }
@@ -98,9 +98,6 @@ struct FeedView: View {
             if model.hasMorePages && !model.feedPagingPaused {
                 ProgressView("Loading \(model.feedFilter.title) posts…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .task {
-                        await model.ensureVisiblePostsForActiveFilter()
-                    }
             } else {
                 refreshablePlaceholder {
                     ContentUnavailableView {
@@ -140,6 +137,10 @@ struct FeedView: View {
                 await model.refreshFeedFromPull()
             }
         }
+    }
+
+    private var filterFillID: String {
+        "\(model.feedFilter)-\(model.posts.count)-\(model.visiblePosts.count)-\(model.nextCursor ?? "")-\(model.feedState == .loading)"
     }
 
     private func refreshablePlaceholder<Content: View>(@ViewBuilder content: () -> Content) -> some View {

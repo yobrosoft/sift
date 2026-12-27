@@ -250,6 +250,80 @@ final class FeedPaginationTests: XCTestCase {
         XCTAssertEqual(requests - requestsAfterFirstPage, FeedPagination.maxEmptyPageAdvances)
     }
 
+    func testSwitchingBackToAllResumesPaginationAfterFilteredCap() async throws {
+        var requests = 0
+        MockURLProtocol.setHandler { request in
+            requests += 1
+            let cursor = Self.cursor(from: request)
+            let next = cursor == nil ? "page-2" : "\(cursor!)-next"
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(ids: ["hn-\(requests)"], platform: "hackernews", nextCursor: next).utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        model.setFeedFilter(.platform(.jack))
+        await model.ensureVisiblePostsForActiveFilter()
+        XCTAssertTrue(model.feedPagingPaused)
+        XCTAssertTrue(model.visiblePosts.isEmpty)
+
+        model.setFeedFilter(.all)
+        XCTAssertFalse(model.feedPagingPaused)
+        XCTAssertFalse(model.visiblePosts.isEmpty)
+
+        let countBefore = model.posts.count
+        await model.loadMoreIfNeeded(current: model.visiblePosts.last!)
+        XCTAssertGreaterThan(model.posts.count, countBefore)
+        XCTAssertEqual(model.visiblePosts.count, model.posts.count)
+    }
+
+    func testEnsureVisiblePostsDoesNotPauseWhileLoadIsInFlight() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let started = expectation(description: "filtered page request started")
+        MockURLProtocol.onRequestStarted = { request in
+            if Self.cursor(from: request) == "page-2" {
+                started.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            let cursor = Self.cursor(from: request)
+            if cursor == "page-2" {
+                hold.wait()
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["jack-2"], platform: "jack", nextCursor: nil).utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(ids: ["hn-1"], platform: "hackernews", nextCursor: "page-2").utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        model.setFeedFilter(.platform(.jack))
+
+        let first = Task { await model.ensureVisiblePostsForActiveFilter() }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(model.isLoadingMore)
+
+        await model.ensureVisiblePostsForActiveFilter()
+        XCTAssertFalse(model.feedPagingPaused)
+
+        hold.signal()
+        await first.value
+        XCTAssertEqual(model.visiblePosts.map(\.id), ["jack-2"])
+        XCTAssertFalse(model.feedPagingPaused)
+    }
+
     func testPullToRefreshReloadsFeedAndRequestsCurationWhenUnlocked() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/refresh" {
