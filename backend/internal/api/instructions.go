@@ -164,7 +164,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status":                    "refresh_requested",
-		"last_refresh_requested_at": formatOptionalTime(inst.LastRefreshRequestedAt),
+		"last_refresh_requested_at": formatTimePtr(inst.LastRefreshRequestedAt),
 		"retry_at":                  s.retryAt(inst.LastRefreshRequestedAt, s.clock.Now().UTC()),
 		"cooldown_seconds":          s.cooldownSeconds(),
 	})
@@ -223,11 +223,4 @@ func (s *Server) attemptRefresh(r *http.Request, userID, trigger string) refresh
 	outcome.RetryAt = &retryAt
 	outcome.httpStatus = http.StatusAccepted
 	return outcome
-}
-
-func formatOptionalTime(t *time.Time) any {
-	if t == nil || t.IsZero() {
-		return nil
-	}
-	return t.UTC().Format(time.RFC3339)
 }

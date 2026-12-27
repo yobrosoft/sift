@@ -203,36 +203,39 @@ func TestRoleAllowsLeastPrivilegeMatrix(t *testing.T) {
 	}
 }
 
-func TestValidateKeys(t *testing.T) {
+func TestValidateDistinctKeys(t *testing.T) {
 	t.Parallel()
 
-	if err := ValidateKeys("", "", ""); err == nil {
-		t.Fatal("expected error when no keys are configured")
+	if err := ValidateDistinctKeys("", "", ""); err != nil {
+		t.Fatalf("empty keys: %v", err)
 	}
-	if err := ValidateKeys("same", "same", ""); err == nil {
+	if err := ValidateDistinctKeys("same", "same", ""); err == nil {
 		t.Fatal("expected error when user and curator keys collide")
 	}
-	if err := ValidateKeys("same", "", "same"); err == nil {
+	if err := ValidateDistinctKeys("same", "", "same"); err == nil {
 		t.Fatal("expected error when user and probe keys collide")
 	}
-	if err := ValidateKeys("", "same", "same"); err == nil {
+	if err := ValidateDistinctKeys("", "same", "same"); err == nil {
 		t.Fatal("expected error when curator and probe keys collide")
 	}
-	if err := ValidateKeys("user", "", ""); err != nil {
+	if err := ValidateDistinctKeys("user", "", ""); err != nil {
 		t.Fatalf("user-only keys: %v", err)
 	}
-	if err := ValidateKeys("", "curator", ""); err != nil {
+	if err := ValidateDistinctKeys("", "curator", ""); err != nil {
 		t.Fatalf("curator-only keys: %v", err)
 	}
-	if err := ValidateKeys("", "", "probe"); err != nil {
+	if err := ValidateDistinctKeys("", "", "probe"); err != nil {
 		t.Fatalf("probe-only keys: %v", err)
 	}
-	if err := ValidateKeys("user", "curator", "probe"); err != nil {
+	if err := ValidateDistinctKeys("user", "curator", "probe"); err != nil {
 		t.Fatalf("distinct keys: %v", err)
+	}
+	if err := ValidateDistinctKeys(" same ", "same", ""); err == nil {
+		t.Fatal("expected error when trimmed keys collide")
 	}
 
 	secret := "super-secret-collision-value"
-	err := ValidateKeys(secret, secret, "")
+	err := ValidateDistinctKeys(secret, secret, "")
 	if err == nil {
 		t.Fatal("expected collision error")
 	}
