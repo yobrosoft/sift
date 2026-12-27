@@ -1,0 +1,10 @@
+name = "feed"
+version = "0.1.0"
+defaultTargets = ["Feed", "feed-oracle"]
+
+[[lean_lib]]
+name = "Feed"
+
+[[lean_exe]]
+name = "feed-oracle"
+root = "Main"
