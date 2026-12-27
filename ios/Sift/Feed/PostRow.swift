@@ -50,11 +50,13 @@ struct PostRow: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Opens the original post")
 
-            PostMediaSection(
-                media: classifiedMedia,
-                cornerRadius: 14,
-                onOpenLightbox: { lightboxIndex = $0 }
-            )
+            if classifiedMedia.showsVideoCard || classifiedMedia.hasImages {
+                PostMediaSection(
+                    media: classifiedMedia,
+                    cornerRadius: 14,
+                    onOpenLightbox: { lightboxIndex = $0 }
+                )
+            }
 
             footer
                 .contentShape(Rectangle())

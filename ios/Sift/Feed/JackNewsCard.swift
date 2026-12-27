@@ -38,11 +38,13 @@ struct JackNewsCard: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Opens the original post")
 
-            PostMediaSection(
-                media: MediaClassifier.classify(post),
-                cornerRadius: 12,
-                onOpenLightbox: onOpenLightbox
-            )
+            if classifiedMedia.showsVideoCard || classifiedMedia.hasImages {
+                PostMediaSection(
+                    media: classifiedMedia,
+                    cornerRadius: 12,
+                    onOpenLightbox: onOpenLightbox
+                )
+            }
 
             footer
                 .contentShape(Rectangle())
@@ -59,6 +61,10 @@ struct JackNewsCard: View {
                 .strokeBorder(jackAccent.opacity(0.18), lineWidth: 1)
         }
         .contentShape(Rectangle())
+    }
+
+    private var classifiedMedia: PostMedia {
+        MediaClassifier.classify(post)
     }
 
     private var header: some View {

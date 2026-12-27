@@ -68,36 +68,46 @@ private struct ZoomableLightboxImage: View {
     @State private var lastOffset: CGSize = .zero
 
     var body: some View {
-        FeedMediaImage(url: url, contentMode: .fit, placeholder: Color.black)
-            .scaleEffect(scale)
-            .offset(offset)
-            .gesture(magnifyGesture)
-            .simultaneousGesture(dragGesture)
-            .onTapGesture(count: 2, perform: toggleZoom)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
+        GeometryReader { proxy in
+            FeedMediaImage(url: url, contentMode: .fit, placeholder: Color.black)
+                .scaleEffect(scale)
+                .offset(offset)
+                .gesture(magnifyGesture(in: proxy.size))
+                .simultaneousGesture(dragGesture(in: proxy.size))
+                .onTapGesture(count: 2, perform: toggleZoom)
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .background(Color.black)
+        }
     }
 
-    private var magnifyGesture: some Gesture {
+    private func magnifyGesture(in size: CGSize) -> some Gesture {
         MagnifyGesture()
             .onChanged { value in
                 scale = min(max(lastScale * value.magnification, 1), 4)
+                offset = clamped(offset, scale: scale, in: size)
             }
             .onEnded { _ in
                 lastScale = scale
                 if scale <= 1.01 {
                     resetZoom()
+                } else {
+                    offset = clamped(offset, scale: scale, in: size)
+                    lastOffset = offset
                 }
             }
     }
 
-    private var dragGesture: some Gesture {
+    private func dragGesture(in size: CGSize) -> some Gesture {
         DragGesture()
             .onChanged { value in
                 guard scale > 1 else { return }
-                offset = CGSize(
-                    width: lastOffset.width + value.translation.width,
-                    height: lastOffset.height + value.translation.height
+                offset = clamped(
+                    CGSize(
+                        width: lastOffset.width + value.translation.width,
+                        height: lastOffset.height + value.translation.height
+                    ),
+                    scale: scale,
+                    in: size
                 )
             }
             .onEnded { _ in
@@ -119,5 +129,14 @@ private struct ZoomableLightboxImage: View {
         lastScale = 1
         offset = .zero
         lastOffset = .zero
+    }
+
+    private func clamped(_ offset: CGSize, scale: CGFloat, in size: CGSize) -> CGSize {
+        let maxX = max((size.width * (scale - 1)) / 2, 0)
+        let maxY = max((size.height * (scale - 1)) / 2, 0)
+        return CGSize(
+            width: min(max(offset.width, -maxX), maxX),
+            height: min(max(offset.height, -maxY), maxY)
+        )
     }
 }
