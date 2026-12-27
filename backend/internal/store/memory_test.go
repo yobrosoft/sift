@@ -202,6 +202,65 @@ func TestMemoryRefreshLogoutAndExpiry(t *testing.T) {
 	}
 }
 
+func TestMemoryLogoutRotatedTokenRevokesFamily(t *testing.T) {
+	t.Parallel()
+
+	mem := NewMemory()
+	now := time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC)
+	if err := mem.CreateSession(t.Context(), Session{
+		TokenHash: "hash-1",
+		UserID:    "joel",
+		FamilyID:  "family-rotate",
+		CreatedAt: now,
+		ExpiresAt: now.Add(24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.RotateRefreshSession(t.Context(), "hash-1", now.Add(time.Minute), Session{
+		TokenHash: "hash-2",
+		CreatedAt: now.Add(time.Minute),
+		ExpiresAt: now.Add(24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mem.RevokeRefreshSession(t.Context(), "hash-1", now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	successor, err := mem.GetRefreshSession(t.Context(), "hash-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successor.RevokedAt == nil {
+		t.Fatal("logout with rotated token left successor live")
+	}
+	_, err = mem.RotateRefreshSession(t.Context(), "hash-2", now.Add(3*time.Minute), Session{
+		TokenHash: "hash-3",
+		CreatedAt: now.Add(3 * time.Minute),
+		ExpiresAt: now.Add(24 * time.Hour),
+	})
+	if err != ErrRefreshReplay {
+		t.Fatalf("successor after rotated logout err = %v, want replay", err)
+	}
+
+	if err := mem.CreateSession(t.Context(), Session{
+		TokenHash: "hash-other",
+		UserID:    "nicole",
+		FamilyID:  "family-other",
+		CreatedAt: now,
+		ExpiresAt: now.Add(24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := mem.GetRefreshSession(t.Context(), "hash-other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.RevokedAt != nil {
+		t.Fatal("logout revoked a different family")
+	}
+}
+
 func TestMemoryPersistsRichPostContent(t *testing.T) {
 	t.Parallel()
 

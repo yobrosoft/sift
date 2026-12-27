@@ -49,6 +49,13 @@ jobs:
           lake build refresh-oracle
           test -x .lake/build/bin/refresh-oracle
 
+      - name: Build auth oracle for shared API tests
+        working-directory: formal/auth
+        run: |
+          set -euo pipefail
+          lake build auth-oracle
+          test -x .lake/build/bin/auth-oracle
+
       - name: Verify zero sorry and axiom
         run: |
           set -euo pipefail
@@ -63,6 +70,7 @@ jobs:
           SIFT_REQUIRE_LEAN_ORACLE: "1"
           SIFT_FEED_ORACLE: ${{ github.workspace }}/formal/feed/.lake/build/bin/feed-oracle
           SIFT_REFRESH_ORACLE: ${{ github.workspace }}/formal/refresh/.lake/build/bin/refresh-oracle
+          SIFT_AUTH_ORACLE: ${{ github.workspace }}/formal/auth/.lake/build/bin/auth-oracle
         run: go test -race ./internal/api ./internal/store -count=1
 
       - name: Short feed oracle fuzz smoke

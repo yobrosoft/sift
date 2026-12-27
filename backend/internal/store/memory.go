@@ -212,11 +212,15 @@ func (m *Memory) RevokeRefreshSession(_ context.Context, tokenHash string, now t
 	if !ok {
 		return nil
 	}
-	if current.RevokedAt == nil {
-		now = now.UTC()
-		current.RevokedAt = &now
-		m.sessions[tokenHash] = current
+	if current.FamilyID == "" {
+		if current.RevokedAt == nil {
+			now = now.UTC()
+			current.RevokedAt = &now
+			m.sessions[tokenHash] = current
+		}
+		return nil
 	}
+	m.revokeFamilyLocked(current.FamilyID, now)
 	return nil
 }
 
