@@ -1,0 +1,73 @@
+name: Feed Formal CI
+
+on:
+  pull_request:
+    paths:
+      - 'formal/**'
+      - 'backend/**'
+      - '.github/workflows/feed_formal.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/**'
+      - 'backend/**'
+      - '.github/workflows/feed_formal.yml'
+
+jobs:
+  feed-formal:
+    name: lean proofs, oracle, differential tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Install elan
+        run: |
+          set -euo pipefail
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build Lean model, proofs, and oracle
+        working-directory: formal/feed
+        run: |
+          set -euo pipefail
+          lake build
+          lake build feed-oracle
+          test -x .lake/build/bin/feed-oracle
+
+      - name: Build refresh oracle for shared API tests
+        working-directory: formal/refresh
+        run: |
+          set -euo pipefail
+          lake build
+          lake build refresh-oracle
+          test -x .lake/build/bin/refresh-oracle
+
+      - name: Verify zero sorry and axiom
+        run: |
+          set -euo pipefail
+          if grep -R --include='*.lean' -nE '\b(sorry|axiom)\b' formal/feed --exclude-dir=.lake; then
+            echo "Lean sources must contain zero sorry/axiom"
+            exit 1
+          fi
+
+      - name: Run Go differential tests with oracle required
+        working-directory: backend
+        env:
+          SIFT_REQUIRE_LEAN_ORACLE: "1"
+          SIFT_FEED_ORACLE: ${{ github.workspace }}/formal/feed/.lake/build/bin/feed-oracle
+          SIFT_REFRESH_ORACLE: ${{ github.workspace }}/formal/refresh/.lake/build/bin/refresh-oracle
+        run: go test -race ./internal/api ./internal/store -count=1
+
+      - name: Short feed oracle fuzz smoke
+        working-directory: backend
+        env:
+          SIFT_REQUIRE_LEAN_ORACLE: "1"
+          SIFT_FEED_ORACLE: ${{ github.workspace }}/formal/feed/.lake/build/bin/feed-oracle
+        run: go test -fuzz=FuzzFeedTTLAndPaginationAgainstLeanOracle -fuzztime=10s ./internal/api
