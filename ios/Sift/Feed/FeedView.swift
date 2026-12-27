@@ -125,12 +125,36 @@ struct FeedView: View {
                     .id(Self.feedTopAnchorID)
                     .accessibilityHidden(true)
                 ForEach(model.visiblePosts) { post in
-                    PostRow(post: post) {
-                        model.openPost(post)
-                    }
+                    PostRow(
+                        post: post,
+                        onOpen: { model.openPost(post) },
+                        onLightbox: { model.lightboxDidOpen(post) },
+                        onVideoStarted: { model.videoPlaybackStarted(post) },
+                        onVideoStopped: { model.videoPlaybackStopped(post) },
+                        onVideoThreshold: { model.videoPlaybackReachedThreshold(post) }
+                    )
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     .listRowSeparator(post.platform == .jack ? .hidden : .visible)
                     .listRowBackground(Color.clear)
+                    .onAppear { model.cardDidAppear(post) }
+                    .onDisappear { model.cardDidDisappear(post) }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button("Dismiss", role: .destructive) {
+                            model.dismissPost(post)
+                        }
+                        Button("Boost") {
+                            model.boostPost(post)
+                        }
+                        .tint(.accentColor)
+                    }
+                    .contextMenu {
+                        Button("More like this") {
+                            model.boostPost(post)
+                        }
+                        Button("Dismiss", role: .destructive) {
+                            model.dismissPost(post)
+                        }
+                    }
                     .task {
                         await model.loadMoreIfNeeded(current: post)
                     }

@@ -80,6 +80,8 @@ final class AppModel {
     private let authSession: AuthSessionManager
     private let feedSourceFetcher: any FeedSourceFetching
     private let decisionEngine: any PostDecisionEngine
+    private let leadFetcher: any ExpansionLeadFetching
+    private let leadRelevanceFilter: any PostDecisionEngine
     private let refreshPollInterval: TimeInterval
     private let refreshSafetyTimeout: TimeInterval
     private let refreshClock: any RefreshClock
@@ -104,8 +106,17 @@ final class AppModel {
     nonisolated private let onDeviceRefreshTaskBox = RefreshPollTaskBox()
     nonisolated private let pullRefreshTaskBox = RefreshPollTaskBox()
     nonisolated private let backgroundRefreshTaskBox = RefreshPollTaskBox()
+    nonisolated private let leadTaskBox = RefreshPollTaskBox()
     private var refreshSnapshot: RefreshFeedSnapshot?
     private var localPosts: [Post] = []
+    private var engagementSnapshot = EngagementSnapshot.empty
+    private var leadLedger = LeadLedger()
+    private var dismissedPostIDs: Set<String> = []
+    private var cardAppearElapsed: [String: TimeInterval] = [:]
+    private var dwellRecordedPostIDs: Set<String> = []
+    private var lightboxRecordedPostIDs: Set<String> = []
+    private var videoPlayStartedElapsed: [String: TimeInterval] = [:]
+    private var videoRecordedPostIDs: Set<String> = []
 
     init(
         settingsStore: SettingsStore? = nil,
@@ -116,7 +127,9 @@ final class AppModel {
         refreshClock: any RefreshClock = SystemRefreshClock(),
         backgroundRefreshInterval: TimeInterval = 420,
         feedSourceFetcher: any FeedSourceFetching = FeedSourceFetcher(),
-        decisionEngine: any PostDecisionEngine = AppleIntelligenceDecisionEngine()
+        decisionEngine: any PostDecisionEngine = AppleIntelligenceDecisionEngine(),
+        leadFetcher: (any ExpansionLeadFetching)? = nil,
+        leadRelevanceFilter: (any PostDecisionEngine)? = nil
     ) {
         self.secrets = secrets
         self.settingsStore = settingsStore ?? SettingsStore(
@@ -126,6 +139,8 @@ final class AppModel {
         self.session = session
         self.feedSourceFetcher = feedSourceFetcher
         self.decisionEngine = decisionEngine
+        self.leadFetcher = leadFetcher ?? ExpansionLeadFetcher(session: session)
+        self.leadRelevanceFilter = leadRelevanceFilter ?? LeadRelevanceFilter(primary: decisionEngine)
         self.refreshPollInterval = refreshPollInterval
         self.refreshSafetyTimeout = refreshSafetyTimeout
         self.refreshClock = refreshClock
@@ -142,6 +157,7 @@ final class AppModel {
         onDeviceRefreshTaskBox.cancel()
         pullRefreshTaskBox.cancel()
         backgroundRefreshTaskBox.cancel()
+        leadTaskBox.cancel()
     }
 
     var hasBackendURL: Bool { settings.isConfigured }
@@ -217,12 +233,12 @@ final class AppModel {
     }
 
     var visiblePosts: [Post] {
-        FeedFiltering.posts(posts, matching: feedFilter)
+        FeedFiltering.posts(posts, matching: feedFilter).filter { !dismissedPostIDs.contains($0.id) }
     }
 
     /// Pending posts that would appear under the active source filter.
     var pendingPostsForActiveFilter: [Post] {
-        FeedFiltering.posts(pendingPosts, matching: feedFilter)
+        FeedFiltering.posts(pendingPosts, matching: feedFilter).filter { !dismissedPostIDs.contains($0.id) }
     }
 
     var feedFilters: [FeedFilter] {
@@ -258,7 +274,67 @@ final class AppModel {
         }
         bannerError = nil
         safariURL = url
+        recordEngagement(post, kind: .openedLink)
     }
+
+    func cardDidAppear(_ post: Post) {
+        cardAppearElapsed[post.id] = refreshClock.monotonicElapsed
+    }
+
+    func cardDidDisappear(_ post: Post) {
+        guard let started = cardAppearElapsed.removeValue(forKey: post.id) else { return }
+        let duration = refreshClock.monotonicElapsed - started
+        guard let kind = EngagementCapture.dwellKind(visibleDuration: duration) else { return }
+        guard dwellRecordedPostIDs.insert(post.id).inserted else { return }
+        recordEngagement(post, kind: kind)
+    }
+
+    func lightboxDidOpen(_ post: Post) {
+        guard lightboxRecordedPostIDs.insert(post.id).inserted else { return }
+        recordEngagement(post, kind: .lightboxZoom)
+    }
+
+    func videoPlaybackStarted(_ post: Post) {
+        videoPlayStartedElapsed[post.id] = refreshClock.monotonicElapsed
+    }
+
+    func videoPlaybackStopped(_ post: Post) {
+        guard let started = videoPlayStartedElapsed.removeValue(forKey: post.id) else { return }
+        let duration = refreshClock.monotonicElapsed - started
+        recordWatchedVideoIfNeeded(post, duration: duration)
+    }
+
+    func videoPlaybackReachedThreshold(_ post: Post) {
+        guard let started = videoPlayStartedElapsed[post.id] else { return }
+        let duration = refreshClock.monotonicElapsed - started
+        recordWatchedVideoIfNeeded(post, duration: duration)
+    }
+
+    private func recordWatchedVideoIfNeeded(_ post: Post, duration: TimeInterval) {
+        guard EngagementCapture.videoKind(playDuration: duration) != nil else { return }
+        guard videoRecordedPostIDs.insert(post.id).inserted else { return }
+        recordEngagement(post, kind: .watchedVideo)
+    }
+
+    func boostPost(_ post: Post) {
+        recordEngagement(post, kind: .boost)
+    }
+
+    func dismissPost(_ post: Post) {
+        recordEngagement(post, kind: .dismiss)
+        dismissedPostIDs.insert(post.id)
+        posts.removeAll { $0.id == post.id }
+        pendingPosts.removeAll { $0.id == post.id }
+        persistEngagement()
+    }
+
+    /// Test hook for dwell / playback evaluation without driving SwiftUI timers.
+    func recordEngagementForTesting(_ post: Post, kind: EngagementKind) {
+        recordEngagement(post, kind: kind)
+    }
+
+    var engagementEventsForTesting: [EngagementEvent] { engagementSnapshot.events }
+    var expansionLeadsForTesting: [ExpansionLead] { leadLedger.leads }
 
     func saveSettings(baseURLString: String) async throws {
         let resolved = SiftAPIConfiguration.resolvedBaseURLString(baseURLString)
@@ -465,6 +541,7 @@ final class AppModel {
         if decisionModelMode == .appleIntelligence {
             await bufferOnDevicePostsInBackground(session: session, auth: auth, userID: userID)
         }
+        await bufferExpansionLeadPostsInBackground(session: session, auth: auth, userID: userID)
 
         lastBackgroundCheckElapsed = refreshClock.monotonicElapsed
         return true
@@ -1326,6 +1403,218 @@ final class AppModel {
         instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private func recordEngagement(_ post: Post, kind: EngagementKind) {
+        guard isSignedIn, let userID = feedSourcesUserID else { return }
+        let event = EngagementCapture.event(for: post, kind: kind)
+        engagementSnapshot.events.append(event)
+        engagementSnapshot.events = Array(engagementSnapshot.events.suffix(EngagementLimits.maxEvents))
+
+        if kind == .dismiss {
+            muteLeads(from: post)
+            persistEngagement()
+            let session = settingsGeneration
+            let auth = authGeneration
+            Task { [weak self] in
+                await self?.muteDiscoveredLeads(
+                    from: post,
+                    session: session,
+                    auth: auth,
+                    userID: userID
+                )
+            }
+            return
+        }
+
+        persistEngagement()
+        guard kind.isPositive else { return }
+
+        let session = settingsGeneration
+        let auth = authGeneration
+        let weight = kind.weight ?? 0
+        Task { [weak self] in
+            await self?.extractAndBufferLeads(
+                from: post,
+                weight: weight,
+                session: session,
+                auth: auth,
+                userID: userID
+            )
+        }
+    }
+
+    private func muteLeads(from post: Post) {
+        let extracted = LeadExtractor.leads(from: post, weight: 0)
+        if extracted.isEmpty {
+            // Still mute a synthetic lead keyed by the post URL so rediscovery of
+            // the same target cannot revive it after a dismiss.
+            if let repo = LeadExtractor.githubRepo(from: post.url) {
+                leadLedger.dismiss(id: LeadExtractor.githubLeadID(ownerRepo: repo))
+            } else if let channel = LeadExtractor.youtubeChannel(from: post.url) {
+                if let id = LeadExtractor.youtubeLeadID(channel: channel) {
+                    leadLedger.dismiss(id: id)
+                }
+            }
+        }
+        for lead in extracted {
+            leadLedger.dismiss(id: lead.id, seed: lead)
+        }
+        syncLeadsIntoSnapshot()
+    }
+
+    private func muteDiscoveredLeads(
+        from post: Post,
+        session: Int,
+        auth: Int,
+        userID: String
+    ) async {
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        var html: String?
+        if shouldFetchPageHTML(for: post.url) {
+            html = try? await leadFetcher.fetchHTML(from: post.url)
+        }
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        let extracted = LeadExtractor.leads(from: post, html: html, pageURL: post.url, weight: 0)
+        for lead in extracted {
+            leadLedger.dismiss(id: lead.id, seed: lead)
+        }
+        persistEngagement()
+    }
+
+    private func extractAndBufferLeads(
+        from post: Post,
+        weight: Double,
+        session: Int,
+        auth: Int,
+        userID: String
+    ) async {
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+
+        var html: String?
+        if shouldFetchPageHTML(for: post.url) {
+            html = try? await leadFetcher.fetchHTML(from: post.url)
+        }
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+
+        if html == nil, let videoID = MediaClassifier.youtubeVideoID(from: post),
+           let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)") {
+            html = try? await leadFetcher.fetchHTML(from: watchURL)
+        }
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+
+        let extracted = LeadExtractor.leads(
+            from: post,
+            html: html,
+            pageURL: post.url,
+            weight: weight
+        )
+        var upserted: [ExpansionLead] = []
+        for lead in extracted {
+            if leadLedger.isDismissed(lead.id) {
+                continue
+            }
+            if let stored = leadLedger.upsert(lead), stored.isActive {
+                upserted.append(stored)
+            }
+        }
+        syncLeadsIntoSnapshot()
+        persistEngagement()
+
+        await fetchAndEnqueue(leads: upserted, session: session, auth: auth, userID: userID)
+    }
+
+    private func shouldFetchPageHTML(for url: URL) -> Bool {
+        guard WebURL.httpURL(from: url) != nil else { return false }
+        if LeadExtractor.githubRepo(from: url) != nil { return false }
+        if MediaClassifier.youtubeVideoID(from: url) != nil { return true }
+        if LeadExtractor.youtubeChannel(from: url) != nil { return false }
+        return true
+    }
+
+    private func bufferExpansionLeadPostsInBackground(session: Int, auth: Int, userID: String?) async {
+        guard let userID, isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        await fetchAndEnqueue(
+            leads: leadLedger.activeLeads,
+            session: session,
+            auth: auth,
+            userID: userID
+        )
+    }
+
+    private func fetchAndEnqueue(
+        leads: [ExpansionLead],
+        session: Int,
+        auth: Int,
+        userID: String
+    ) async {
+        for lead in leads {
+            guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+            guard lead.isActive, !leadLedger.isDismissed(lead.id) else { continue }
+            let candidates: [CandidatePost]
+            do {
+                candidates = try await leadFetcher.fetchCandidates(for: lead, limit: 8)
+            } catch {
+                continue
+            }
+            guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+            guard !leadLedger.isDismissed(lead.id) else { continue }
+
+            let kept: [Post]
+            do {
+                kept = try await LeadFilterGate.curatedPosts(
+                    from: candidates,
+                    lead: lead,
+                    instructions: currentCurationInstructions(),
+                    visible: posts,
+                    localPosts: localPosts,
+                    pendingPosts: pendingPosts,
+                    engine: leadRelevanceFilter
+                )
+            } catch {
+                continue
+            }
+            guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+            guard !kept.isEmpty else { continue }
+            pendingPosts = PendingFeedQueue.enqueue(
+                incoming: kept.filter { !dismissedPostIDs.contains($0.id) },
+                visible: posts,
+                existingPending: pendingPosts
+            )
+        }
+    }
+
+    private func loadEngagement(forUserID userID: String) {
+        engagementSnapshot = settingsStore.engagementSnapshot(forUserID: userID)
+        leadLedger = LeadLedger(leads: engagementSnapshot.leads)
+        dismissedPostIDs = Set(engagementSnapshot.dismissedPostIDs)
+        dwellRecordedPostIDs = []
+        lightboxRecordedPostIDs = []
+        videoRecordedPostIDs = []
+        cardAppearElapsed = [:]
+        videoPlayStartedElapsed = [:]
+    }
+
+    private func persistEngagement() {
+        guard let userID = feedSourcesUserID else { return }
+        syncLeadsIntoSnapshot()
+        engagementSnapshot.dismissedPostIDs = Array(dismissedPostIDs)
+        try? settingsStore.saveEngagementSnapshot(engagementSnapshot, forUserID: userID)
+    }
+
+    private func syncLeadsIntoSnapshot() {
+        engagementSnapshot.leads = leadLedger.leads
+    }
+
+    private func clearEngagement() {
+        engagementSnapshot = .empty
+        leadLedger = LeadLedger()
+        dismissedPostIDs = []
+        cardAppearElapsed = [:]
+        dwellRecordedPostIDs = []
+        lightboxRecordedPostIDs = []
+        videoPlayStartedElapsed = [:]
+        videoRecordedPostIDs = []
+    }
+
     private func configureAuthSession() async {
         let configuration = try? SiftAPIConfiguration.parse(baseURLString: settings.baseURLString)
         await authSession.configure(baseURL: configuration?.baseURL)
@@ -1355,16 +1644,19 @@ final class AppModel {
         feedSourcesUserID = userID
         feedSources = settingsStore.feedSources(forUserID: userID)
         localPosts = settingsStore.localPosts(forUserID: userID)
+        loadEngagement(forUserID: userID)
     }
 
     private func clearFeedSources() {
         feedSources = []
         feedSourcesUserID = nil
         localPosts = []
+        clearEngagement()
     }
 
     private func resetLoadedContent() {
         pullRefreshTaskBox.cancel()
+        leadTaskBox.cancel()
         cancelOnDeviceRefresh(clearStatus: true)
         cancelRefreshPollingAndClearLock()
         stopBackgroundRefreshLoop()
@@ -1392,6 +1684,7 @@ final class AppModel {
         onboardingError = nil
         isSavingOnboarding = false
         awaitingFirstCuration = false
+        clearEngagement()
     }
 
     /// Advances through empty scan-cap pages while `next_cursor` remains set, up to a bound.

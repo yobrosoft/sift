@@ -4,6 +4,10 @@ import SiftCore
 struct PostRow: View {
     let post: Post
     var onOpen: () -> Void = {}
+    var onLightbox: () -> Void = {}
+    var onVideoStarted: () -> Void = {}
+    var onVideoStopped: () -> Void = {}
+    var onVideoThreshold: () -> Void = {}
 
     @State private var lightboxIndex: Int?
 
@@ -13,7 +17,10 @@ struct PostRow: View {
                 JackNewsCard(
                     post: post,
                     onOpen: onOpen,
-                    onOpenLightbox: { lightboxIndex = $0 }
+                    onOpenLightbox: openLightbox,
+                    onVideoStarted: onVideoStarted,
+                    onVideoStopped: onVideoStopped,
+                    onVideoThreshold: onVideoThreshold
                 )
             } else {
                 standardCard
@@ -26,6 +33,11 @@ struct PostRow: View {
                 onDismiss: { lightboxIndex = nil }
             )
         }
+    }
+
+    private func openLightbox(_ index: Int) {
+        onLightbox()
+        lightboxIndex = index
     }
 
     private var classifiedMedia: PostMedia {
@@ -54,7 +66,10 @@ struct PostRow: View {
                 PostMediaSection(
                     media: classifiedMedia,
                     cornerRadius: 14,
-                    onOpenLightbox: { lightboxIndex = $0 }
+                    onOpenLightbox: openLightbox,
+                    onVideoStarted: onVideoStarted,
+                    onVideoStopped: onVideoStopped,
+                    onVideoThreshold: onVideoThreshold
                 )
             }
 

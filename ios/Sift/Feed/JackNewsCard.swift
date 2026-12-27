@@ -5,6 +5,9 @@ struct JackNewsCard: View {
     let post: Post
     var onOpen: () -> Void = {}
     var onOpenLightbox: (Int) -> Void = { _ in }
+    var onVideoStarted: () -> Void = {}
+    var onVideoStopped: () -> Void = {}
+    var onVideoThreshold: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -42,7 +45,10 @@ struct JackNewsCard: View {
                 PostMediaSection(
                     media: classifiedMedia,
                     cornerRadius: 12,
-                    onOpenLightbox: onOpenLightbox
+                    onOpenLightbox: onOpenLightbox,
+                    onVideoStarted: onVideoStarted,
+                    onVideoStopped: onVideoStopped,
+                    onVideoThreshold: onVideoThreshold
                 )
             }
 

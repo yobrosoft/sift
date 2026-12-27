@@ -19,6 +19,8 @@ public protocol SettingsPersisting: AnyObject {
     func setFeedSourcesData(_ data: Data?, forUserID userID: String)
     func localPostsData(forUserID userID: String) -> Data?
     func setLocalPostsData(_ data: Data?, forUserID userID: String)
+    func engagementData(forUserID userID: String) -> Data?
+    func setEngagementData(_ data: Data?, forUserID userID: String)
 }
 
 public final class UserDefaultsSettingsPersistence: SettingsPersisting {
@@ -26,6 +28,7 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
     public static let decisionModelModeKey = "sift.decisionModelMode"
     public static let feedSourcesKeyPrefix = "sift.feedSources."
     public static let localPostsKeyPrefix = "sift.localPosts."
+    public static let engagementKeyPrefix = "sift.engagement."
 
     private let defaults: UserDefaults
 
@@ -57,6 +60,10 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
         localPostsKeyPrefix + userID
     }
 
+    public static func engagementKey(forUserID userID: String) -> String {
+        engagementKeyPrefix + userID
+    }
+
     public func feedSourcesData(forUserID userID: String) -> Data? {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.feedSourcesKeyPrefix) else { return nil }
         return defaults.data(forKey: key)
@@ -85,6 +92,20 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
         }
     }
 
+    public func engagementData(forUserID userID: String) -> Data? {
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.engagementKeyPrefix) else { return nil }
+        return defaults.data(forKey: key)
+    }
+
+    public func setEngagementData(_ data: Data?, forUserID userID: String) {
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.engagementKeyPrefix) else { return }
+        if let data {
+            defaults.set(data, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     private static func storageKey(forUserID userID: String, prefix: String) -> String? {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -97,17 +118,20 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
     public var decisionModelModeRawValue: String?
     public var feedSourcesByUserID: [String: Data]
     public var localPostsByUserID: [String: Data]
+    public var engagementByUserID: [String: Data]
 
     public init(
         baseURLString: String = "",
         decisionModelModeRawValue: String? = nil,
         feedSourcesByUserID: [String: Data] = [:],
-        localPostsByUserID: [String: Data] = [:]
+        localPostsByUserID: [String: Data] = [:],
+        engagementByUserID: [String: Data] = [:]
     ) {
         self.baseURLString = baseURLString
         self.decisionModelModeRawValue = decisionModelModeRawValue
         self.feedSourcesByUserID = feedSourcesByUserID
         self.localPostsByUserID = localPostsByUserID
+        self.engagementByUserID = engagementByUserID
     }
 
     public func feedSourcesData(forUserID userID: String) -> Data? {
@@ -139,6 +163,22 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
             localPostsByUserID[trimmed] = data
         } else {
             localPostsByUserID.removeValue(forKey: trimmed)
+        }
+    }
+
+    public func engagementData(forUserID userID: String) -> Data? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return engagementByUserID[trimmed]
+    }
+
+    public func setEngagementData(_ data: Data?, forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let data {
+            engagementByUserID[trimmed] = data
+        } else {
+            engagementByUserID.removeValue(forKey: trimmed)
         }
     }
 }
@@ -207,6 +247,38 @@ public final class SettingsStore: @unchecked Sendable {
         guard !trimmed.isEmpty else { return }
         let bounded = Array(posts.prefix(DecisionEngineLimits.maxLocalPosts))
         persistence.setLocalPostsData(try postEncoder.encode(bounded), forUserID: trimmed)
+    }
+
+    public func engagementSnapshot(forUserID userID: String) -> EngagementSnapshot {
+        guard let data = persistence.engagementData(forUserID: userID), !data.isEmpty else {
+            return .empty
+        }
+        guard let decoded = try? postDecoder.decode(EngagementSnapshot.self, from: data) else {
+            return .empty
+        }
+        return Self.bounded(decoded)
+    }
+
+    public func saveEngagementSnapshot(_ snapshot: EngagementSnapshot, forUserID userID: String) throws {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        persistence.setEngagementData(try postEncoder.encode(Self.bounded(snapshot)), forUserID: trimmed)
+    }
+
+    public static func bounded(_ snapshot: EngagementSnapshot) -> EngagementSnapshot {
+        let events = Array(snapshot.events.suffix(EngagementLimits.maxEvents))
+        let ledger = LeadLedger(leads: snapshot.leads)
+        let dismissedPosts = Array(
+            snapshot.dismissedPostIDs
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .suffix(EngagementLimits.maxDismissedPosts)
+        )
+        return EngagementSnapshot(
+            events: events,
+            leads: ledger.leads,
+            dismissedPostIDs: dismissedPosts
+        )
     }
 
     @discardableResult
