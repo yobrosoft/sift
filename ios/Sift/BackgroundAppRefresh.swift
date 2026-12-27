@@ -12,6 +12,11 @@ enum BackgroundAppRefresh {
     @MainActor
     static var model: AppModel?
 
+    @MainActor
+    static func attach(_ model: AppModel) {
+        self.model = model
+    }
+
     static func register() {
         #if os(iOS) && canImport(BackgroundTasks)
         BGTaskScheduler.shared.register(
@@ -41,14 +46,16 @@ enum BackgroundAppRefresh {
         let work = Task { @MainActor in
             defer { scheduleNext() }
             guard let model else {
-                box.task.setTaskCompleted(success: false)
+                box.complete(success: false)
                 return
             }
+            await model.prepareForBackgroundRefresh()
             await model.checkForNewPostsInBackground()
-            box.task.setTaskCompleted(success: !Task.isCancelled)
+            box.complete(success: !Task.isCancelled)
         }
         task.expirationHandler = {
             work.cancel()
+            box.complete(success: false)
         }
     }
     #endif
@@ -57,9 +64,19 @@ enum BackgroundAppRefresh {
 #if os(iOS) && canImport(BackgroundTasks)
 private final class BackgroundRefreshTaskBox: @unchecked Sendable {
     let task: BGAppRefreshTask
+    private let lock = NSLock()
+    private var completed = false
 
     init(_ task: BGAppRefreshTask) {
         self.task = task
+    }
+
+    func complete(success: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !completed else { return }
+        completed = true
+        task.setTaskCompleted(success: success)
     }
 }
 #endif

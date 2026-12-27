@@ -2,10 +2,13 @@ import SwiftUI
 
 @main
 struct SiftApp: App {
-    @State private var model = AppModel()
+    @State private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        let created = AppModel()
+        _model = State(initialValue: created)
+        BackgroundAppRefresh.attach(created)
         BackgroundAppRefresh.register()
     }
 
@@ -13,9 +16,6 @@ struct SiftApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .onAppear {
-                    BackgroundAppRefresh.model = model
-                }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             model.setScenePhaseActive(phase == .active)

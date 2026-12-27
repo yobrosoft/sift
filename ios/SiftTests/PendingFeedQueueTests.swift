@@ -81,7 +81,46 @@ final class PendingFeedQueueTests: XCTestCase {
         )
     }
 
-    func testMergeUsesStableTieBreakerWhenCuratedAtMatches() {
+    func testMergeMatchesLocalPostMergePublishedAtThenCuratedAtOrder() {
+        let visibleNewerPublished = Self.post(
+            id: "visible-published-later",
+            url: "https://example.com/visible-published-later",
+            publishedAt: Self.t(80),
+            curatedAt: Self.t(10)
+        )
+        let visibleOlderPublished = Self.post(
+            id: "visible-published-earlier",
+            url: "https://example.com/visible-published-earlier",
+            publishedAt: Self.t(20),
+            curatedAt: Self.t(90)
+        )
+        let pendingOlderPublishedNewerCurated = Self.post(
+            id: "pending-curated-later",
+            url: "https://example.com/pending-curated-later",
+            publishedAt: Self.t(30),
+            curatedAt: Self.t(100)
+        )
+
+        let visible = [visibleNewerPublished, visibleOlderPublished]
+        let pending = [pendingOlderPublishedNewerCurated]
+        let merged = PendingFeedQueue.merge(pending: pending, visible: visible)
+        let localOrdered = LocalPostMerge.merge(
+            backend: pending + visible,
+            local: []
+        )
+
+        XCTAssertEqual(
+            merged.map(\.id),
+            ["visible-published-later", "pending-curated-later", "visible-published-earlier"]
+        )
+        XCTAssertEqual(merged.map(\.id), localOrdered.map(\.id))
+        XCTAssertEqual(
+            merged.filter { $0.id.hasPrefix("visible-") }.map(\.id),
+            visible.map(\.id)
+        )
+    }
+
+    func testMergeUsesStableTieBreakerWhenPublishedAndCuratedAtMatch() {
         let stamp = Self.t(10)
         let pending = [
             Self.post(id: "pending-a", url: "https://example.com/pending-a", curatedAt: stamp),
@@ -144,7 +183,12 @@ final class PendingFeedQueueTests: XCTestCase {
         Date(timeIntervalSince1970: 1_798_200_000 + value)
     }
 
-    private static func post(id: String, url: String, curatedAt: Date) -> Post {
+    private static func post(
+        id: String,
+        url: String,
+        publishedAt: Date? = nil,
+        curatedAt: Date
+    ) -> Post {
         Post(
             id: id,
             platform: .web,
@@ -152,7 +196,7 @@ final class PendingFeedQueueTests: XCTestCase {
             authorName: "Ada",
             authorHandle: "@ada",
             summary: "Summary",
-            publishedAt: curatedAt,
+            publishedAt: publishedAt ?? curatedAt,
             curatedAt: curatedAt
         )
     }

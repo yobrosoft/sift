@@ -5,15 +5,22 @@ struct FeedView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(spacing: 0) {
-            if model.isConfigured {
-                FeedFilterBar(
-                    filters: model.feedFilters,
-                    selection: model.feedFilter,
-                    onSelect: { model.setFeedFilter($0) }
-                )
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                if model.isConfigured {
+                    FeedFilterBar(
+                        filters: model.feedFilters,
+                        selection: model.feedFilter,
+                        onSelect: { model.setFeedFilter($0) }
+                    )
+                }
+                feedContent(proxy: proxy)
+                    .overlay(alignment: .top) {
+                        if model.isConfigured {
+                            newPostsPill(proxy: proxy)
+                        }
+                    }
             }
-            feedContent
         }
         .navigationTitle("Sift")
         .toolbar {
@@ -32,7 +39,7 @@ struct FeedView: View {
     }
 
     @ViewBuilder
-    private var feedContent: some View {
+    private func feedContent(proxy: ScrollViewProxy) -> some View {
         if !model.isConfigured {
             refreshablePlaceholder {
                 ContentUnavailableView {
@@ -109,49 +116,44 @@ struct FeedView: View {
                 }
             }
         } else {
-            ScrollViewReader { proxy in
-                List {
-                    Color.clear
-                        .frame(height: 0)
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .id(Self.feedTopAnchorID)
-                        .accessibilityHidden(true)
-                    ForEach(model.visiblePosts) { post in
-                        PostRow(post: post) {
-                            model.openPost(post)
-                        }
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                        .listRowSeparator(post.platform == .jack ? .hidden : .visible)
-                        .listRowBackground(Color.clear)
-                        .task {
-                            await model.loadMoreIfNeeded(current: post)
-                        }
+            List {
+                Color.clear
+                    .frame(height: 0)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .id(Self.feedTopAnchorID)
+                    .accessibilityHidden(true)
+                ForEach(model.visiblePosts) { post in
+                    PostRow(post: post) {
+                        model.openPost(post)
                     }
-                    if model.isLoadingMore {
-                        HStack {
-                            Spacer()
-                            ProgressView()
-                            Spacer()
-                        }
-                        .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowSeparator(post.platform == .jack ? .hidden : .visible)
+                    .listRowBackground(Color.clear)
+                    .task {
+                        await model.loadMoreIfNeeded(current: post)
                     }
                 }
-                .listStyle(.plain)
-                .refreshable {
-                    await model.refreshFeedFromPull()
+                if model.isLoadingMore {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                    .listRowSeparator(.hidden)
                 }
-                .overlay(alignment: .top) {
-                    newPostsPill(proxy: proxy)
-                }
+            }
+            .listStyle(.plain)
+            .refreshable {
+                await model.refreshFeedFromPull()
             }
         }
     }
 
     @ViewBuilder
     private func newPostsPill(proxy: ScrollViewProxy) -> some View {
-        let count = model.pendingPosts.count
+        let count = model.pendingPostsForActiveFilter.count
         if count > 0 {
             Button {
                 model.applyPendingPosts()

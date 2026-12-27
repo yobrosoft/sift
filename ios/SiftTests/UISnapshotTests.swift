@@ -57,6 +57,7 @@ final class UISnapshotTests: XCTestCase {
 
         let pendingModel = makePreviewModel()
         pendingModel.pendingPosts = pendingShowcasePosts()
+        pendingModel.setFeedFilter(.all)
         try writeSnapshot(
             named: "feed-new-posts-pill.png",
             directory: directory,

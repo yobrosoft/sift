@@ -271,6 +271,142 @@ final class PendingPostsAppModelTests: XCTestCase {
         XCTAssertEqual(feedRequests, requestsAfterPause)
     }
 
+    func testBackgroundCheckDiscardsPriorUserPostsAfterAccountSwitch() async throws {
+        let holdFeed = DispatchSemaphore(value: 0)
+        let feedStarted = expectation(description: "background feed request started")
+        var holdNextFeed = false
+        MockURLProtocol.onRequestStarted = { request in
+            if holdNextFeed, request.url?.path == "/v1/feed" {
+                feedStarted.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/feed" {
+                if holdNextFeed {
+                    return .init(
+                        status: 200,
+                        headers: ["Content-Type": "application/json"],
+                        body: Data(Self.feedJSON(ids: ["prior-user-post"]).utf8),
+                        hold: holdFeed
+                    )
+                }
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["existing"]).utf8)
+                )
+            }
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"instructions":"from server","updated_at":null,"last_refresh_requested_at":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model, userID: "joel")
+        await model.loadFeed(reset: true)
+
+        holdNextFeed = true
+        let check = Task { await model.checkForNewPostsInBackground() }
+        await fulfillment(of: [feedStarted], timeout: 2)
+        holdNextFeed = false
+
+        await model.signOut()
+        try await signIn(model, userID: "other")
+        await model.loadFeed(reset: true)
+        holdFeed.signal()
+        let applied = await check.value
+        XCTAssertTrue(applied)
+
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+        XCTAssertTrue(model.pendingPosts.isEmpty)
+        XCTAssertFalse(model.pendingPosts.contains(where: { $0.id == "prior-user-post" }))
+    }
+
+    func testPendingPostsForActiveFilterScopesPillCount() async throws {
+        let model = makeModel()
+        try await signIn(model)
+        model.pendingPosts = [
+            Self.makePost(id: "jack-new", platform: .jack, curatedAt: Date()),
+            Self.makePost(id: "hn-new", platform: .hackernews, curatedAt: Date()),
+            Self.makePost(id: "web-new", platform: .web, curatedAt: Date()),
+        ]
+
+        model.setFeedFilter(.all)
+        XCTAssertEqual(model.pendingPostsForActiveFilter.map(\.id), ["jack-new", "hn-new", "web-new"])
+        XCTAssertEqual(PendingFeedQueue.pillLabel(forCount: model.pendingPostsForActiveFilter.count), "3 new posts")
+
+        model.setFeedFilter(.platform(.jack))
+        XCTAssertEqual(model.pendingPostsForActiveFilter.map(\.id), ["jack-new"])
+        XCTAssertEqual(PendingFeedQueue.pillLabel(forCount: model.pendingPostsForActiveFilter.count), "1 new post")
+
+        model.setFeedFilter(.platform(.youtube))
+        XCTAssertTrue(model.pendingPostsForActiveFilter.isEmpty)
+    }
+
+    func testBackgroundRefreshLoopDoesNotSpinWhenCheckIsAlreadyInFlight() async throws {
+        let holdFeed = DispatchSemaphore(value: 0)
+        let heldFeedStarted = expectation(description: "held background feed started")
+        var feedRequests = 0
+        var holdNextFeed = false
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/feed" {
+                feedRequests += 1
+                if holdNextFeed {
+                    heldFeedStarted.fulfill()
+                }
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/feed" {
+                if holdNextFeed {
+                    return .init(
+                        status: 200,
+                        headers: ["Content-Type": "application/json"],
+                        body: Data(Self.feedJSON(ids: ["fresh", "existing"]).utf8),
+                        hold: holdFeed
+                    )
+                }
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["existing"]).utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"instructions":"from server","updated_at":null,"last_refresh_requested_at":null}"#.utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock, backgroundRefreshInterval: 420)
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        await model.checkForNewPostsInBackground()
+        let requestsAfterWarmup = feedRequests
+
+        holdNextFeed = true
+        let inFlight = Task { await model.checkForNewPostsInBackground() }
+        await fulfillment(of: [heldFeedStarted], timeout: 2)
+
+        model.setScenePhaseActive(true)
+        clock.advance(by: 420)
+        await waitForPendingSleep(clock)
+        XCTAssertEqual(feedRequests, requestsAfterWarmup + 1)
+
+        holdFeed.signal()
+        let finished = await inFlight.value
+        XCTAssertTrue(finished)
+        XCTAssertEqual(model.pendingPosts.map(\.id), ["fresh"])
+        XCTAssertEqual(feedRequests, requestsAfterWarmup + 1)
+    }
+
     private func makeModel(
         refreshClock: any RefreshClock = ControllableRefreshClock(),
         backgroundRefreshInterval: TimeInterval = 420
@@ -288,11 +424,12 @@ final class PendingPostsAppModelTests: XCTestCase {
         )
     }
 
-    private func signIn(_ model: AppModel) async throws {
+    private func signIn(_ model: AppModel, userID: String = "joel") async throws {
         try await model.saveSettings(baseURLString: "https://sift.test")
         try await model.applyAuthenticatedSessionForTesting(
             accessToken: "test-access-token",
-            refreshToken: "test-refresh-token"
+            refreshToken: "test-refresh-token",
+            userID: userID
         )
     }
 
@@ -313,10 +450,14 @@ final class PendingPostsAppModelTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
-    private static func makePost(id: String, curatedAt: Date) -> Post {
+    private static func makePost(
+        id: String,
+        platform: Platform = .web,
+        curatedAt: Date
+    ) -> Post {
         Post(
             id: id,
-            platform: .web,
+            platform: platform,
             url: URL(string: "https://example.com/\(id)")!,
             authorName: "Ada",
             authorHandle: "@ada",

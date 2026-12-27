@@ -23,7 +23,7 @@ struct RootView: View {
             }
         }
         .task {
-            BackgroundAppRefresh.model = model
+            BackgroundAppRefresh.attach(model)
             await model.bootstrap()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in

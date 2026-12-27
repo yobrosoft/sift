@@ -86,6 +86,9 @@ final class AppModel {
     /// Active-session silent refresh cadence. Default is 7 minutes.
     let backgroundRefreshInterval: TimeInterval
     private var settingsGeneration = 0
+    /// Bumped on sign-in, sign-out, and account switch so in-flight background
+    /// checks cannot enqueue a previous user's posts.
+    private var authGeneration = 0
     private var feedGeneration = 0
     private var feedSourcesUserID: String?
     private var refreshPollGeneration = 0
@@ -217,6 +220,11 @@ final class AppModel {
         FeedFiltering.posts(posts, matching: feedFilter)
     }
 
+    /// Pending posts that would appear under the active source filter.
+    var pendingPostsForActiveFilter: [Post] {
+        FeedFiltering.posts(pendingPosts, matching: feedFilter)
+    }
+
     var feedFilters: [FeedFilter] {
         FeedFiltering.filters(for: posts)
     }
@@ -292,6 +300,7 @@ final class AppModel {
         do {
             await configureAuthSession()
             _ = try await authSession.signInWithApple(identityToken: identityToken)
+            authGeneration += 1
             isSignedIn = true
             sessionMessage = nil
             await reloadFeedSourcesForAuthenticatedUser()
@@ -419,40 +428,54 @@ final class AppModel {
 
     /// Silent, non-destructive fetch that buffers genuinely new posts into
     /// `pendingPosts` without mutating the visible feed or showing errors.
-    func checkForNewPostsInBackground() async {
-        guard isConfigured, isSignedIn, !needsOnboarding else { return }
-        guard !backgroundCheckInFlight else { return }
+    @discardableResult
+    func checkForNewPostsInBackground() async -> Bool {
+        guard isConfigured, isSignedIn, !needsOnboarding else { return false }
+        guard !backgroundCheckInFlight else { return false }
         backgroundCheckInFlight = true
         defer { backgroundCheckInFlight = false }
 
         let session = settingsGeneration
+        let auth = authGeneration
+        let userID = feedSourcesUserID
 
         do {
             let page = try await makeClient().fetchFeed(
                 limit: SiftAPIClient.defaultFeedLimit,
                 cursor: nil
             )
-            guard session == settingsGeneration, isSignedIn else { return }
+            guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else {
+                return true
+            }
             pendingPosts = PendingFeedQueue.enqueue(
                 incoming: page.posts,
                 visible: posts,
                 existingPending: pendingPosts
             )
         } catch {
-            guard session == settingsGeneration else { return }
+            guard session == settingsGeneration, auth == authGeneration else { return true }
             if isSessionExpired(error) {
                 applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
-                return
+                return true
             }
             // Swallow transport and server errors so a background poll never
             // interrupts reading with a banner or a failed feed state.
         }
 
         if decisionModelMode == .appleIntelligence {
-            await bufferOnDevicePostsInBackground(session: session)
+            await bufferOnDevicePostsInBackground(session: session, auth: auth, userID: userID)
         }
 
         lastBackgroundCheckElapsed = refreshClock.monotonicElapsed
+        return true
+    }
+
+    /// Restores a signed-in session for a headless background launch without
+    /// requiring the SwiftUI view tree to appear.
+    func prepareForBackgroundRefresh() async {
+        if !isSignedIn || !isConfigured {
+            await bootstrap()
+        }
     }
 
     /// Merges `pendingPosts` into the visible feed, preserving on-device posts
@@ -726,6 +749,7 @@ final class AppModel {
             expiresAt: Date().addingTimeInterval(expiresIn),
             userID: userID
         )
+        authGeneration += 1
         isSignedIn = true
         sessionMessage = nil
         signInError = nil
@@ -741,6 +765,7 @@ final class AppModel {
         defer { isRestoringSession = false }
         do {
             _ = try await authSession.restoreSession()
+            authGeneration += 1
             isSignedIn = true
             sessionMessage = nil
             await reloadFeedSourcesForAuthenticatedUser()
@@ -1055,12 +1080,18 @@ final class AppModel {
                   isSceneActive
             else { return }
 
-            await checkForNewPostsInBackground()
+            let didCheck = await checkForNewPostsInBackground()
+            if !didCheck {
+                // A skipped in-flight check must not leave remaining == 0, or
+                // the loop would spin on the MainActor until the other check
+                // finishes.
+                lastBackgroundCheckElapsed = refreshClock.monotonicElapsed
+            }
         }
     }
 
-    private func bufferOnDevicePostsInBackground(session: Int) async {
-        guard session == settingsGeneration, isSignedIn else { return }
+    private func bufferOnDevicePostsInBackground(session: Int, auth: Int, userID: String?) async {
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
         let enabledSources = feedSources.filter(\.isEnabled)
         let fetchableSources = enabledSources.filter { $0.kind == .hackernews || $0.kind == .youtube }
         guard !fetchableSources.isEmpty else { return }
@@ -1074,7 +1105,7 @@ final class AppModel {
         } catch {
             return
         }
-        guard session == settingsGeneration, isSignedIn else { return }
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
 
         let existingKeys = Set(
             (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
@@ -1094,7 +1125,7 @@ final class AppModel {
         } catch {
             return
         }
-        guard session == settingsGeneration, isSignedIn else { return }
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
 
         let curatedAt = Date()
         var mergedKeys = existingKeys
@@ -1114,6 +1145,13 @@ final class AppModel {
             visible: posts,
             existingPending: pendingPosts
         )
+    }
+
+    private func isCurrentBackgroundSession(settings: Int, auth: Int, userID: String?) -> Bool {
+        settings == settingsGeneration
+            && auth == authGeneration
+            && userID == feedSourcesUserID
+            && isSignedIn
     }
 
     private static func statusWithPartialFetchNote(_ status: String, errors: [SourceFetchFailure]) -> String {
@@ -1298,6 +1336,7 @@ final class AppModel {
     }
 
     private func applySignedOutState(message: String?) {
+        authGeneration += 1
         isSignedIn = false
         sessionMessage = message
         signInError = nil

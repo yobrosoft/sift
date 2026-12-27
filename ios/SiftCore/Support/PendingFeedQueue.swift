@@ -39,9 +39,9 @@ public enum PendingFeedQueue: Sendable {
         enqueue(incoming: pending, visible: visible, existingPending: [])
     }
 
-    /// Merges `pending` into `visible`, dropping duplicates, ordering by
-    /// `curatedAt` descending with a stable tie-breaker, and capping at
-    /// `limit` posts.
+    /// Merges `pending` into `visible`, dropping duplicates, ordering with the
+    /// same `publishedAt` then `curatedAt` rules as `LocalPostMerge`, and
+    /// capping at `limit` posts.
     public static func merge(
         pending: [Post],
         visible: [Post],
@@ -60,7 +60,7 @@ public enum PendingFeedQueue: Sendable {
             seenURLs.insert(urlKey)
             merged.append(post)
         }
-        let ordered = sortedNewestFirst(merged)
+        let ordered = sortedLikeVisibleFeed(merged)
         guard limit > 0 else { return [] }
         return Array(ordered.prefix(limit))
     }
@@ -83,6 +83,20 @@ public enum PendingFeedQueue: Sendable {
 
     private static func sortedNewestFirst(_ posts: [Post]) -> [Post] {
         posts.enumerated().sorted { lhs, rhs in
+            if lhs.element.curatedAt != rhs.element.curatedAt {
+                return lhs.element.curatedAt > rhs.element.curatedAt
+            }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    /// Matches `LocalPostMerge.merge`: newest `publishedAt`, then `curatedAt`,
+    /// then original relative order.
+    private static func sortedLikeVisibleFeed(_ posts: [Post]) -> [Post] {
+        posts.enumerated().sorted { lhs, rhs in
+            if lhs.element.publishedAt != rhs.element.publishedAt {
+                return lhs.element.publishedAt > rhs.element.publishedAt
+            }
             if lhs.element.curatedAt != rhs.element.curatedAt {
                 return lhs.element.curatedAt > rhs.element.curatedAt
             }
