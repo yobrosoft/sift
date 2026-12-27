@@ -35,6 +35,7 @@ type Options struct {
 	Logger               *slog.Logger
 	Clock                Clock
 	RefreshCooldown      time.Duration
+	PostTTL              time.Duration
 	FeedDefaultLimit     int
 	FeedMaxLimit         int
 	ReadyTimeout         time.Duration
@@ -54,6 +55,7 @@ type Server struct {
 	logger               *slog.Logger
 	clock                Clock
 	refreshCooldown      time.Duration
+	postTTL              time.Duration
 	feedDefaultLimit     int
 	feedMaxLimit         int
 	readyTimeout         time.Duration
@@ -77,6 +79,9 @@ func NewServer(opts Options) *Server {
 	}
 	if opts.RefreshCooldown <= 0 {
 		opts.RefreshCooldown = 5 * time.Minute
+	}
+	if opts.PostTTL <= 0 {
+		opts.PostTTL = 168 * time.Hour
 	}
 	if opts.FeedDefaultLimit <= 0 {
 		opts.FeedDefaultLimit = 20
@@ -105,6 +110,7 @@ func NewServer(opts Options) *Server {
 		logger:               opts.Logger,
 		clock:                opts.Clock,
 		refreshCooldown:      opts.RefreshCooldown,
+		postTTL:              opts.PostTTL,
 		feedDefaultLimit:     opts.FeedDefaultLimit,
 		feedMaxLimit:         opts.FeedMaxLimit,
 		readyTimeout:         opts.ReadyTimeout,

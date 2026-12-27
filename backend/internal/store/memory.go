@@ -17,6 +17,7 @@ type Memory struct {
 	sessions        map[string]Session
 	appleIdentities map[string]AppleIdentity
 	appleClaims     map[string]AppleIdentityClaim
+	now             func() time.Time
 }
 
 type memoryUser struct {
@@ -31,7 +32,19 @@ func NewMemory() *Memory {
 		sessions:        make(map[string]Session),
 		appleIdentities: make(map[string]AppleIdentity),
 		appleClaims:     make(map[string]AppleIdentityClaim),
+		now:             time.Now,
 	}
+}
+
+// SetNow overrides the clock used to hide expired posts.
+func (m *Memory) SetNow(now func() time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if now == nil {
+		m.now = time.Now
+		return
+	}
+	m.now = now
 }
 
 func (m *Memory) userLocked(userID string) *memoryUser {
@@ -59,25 +72,20 @@ func (m *Memory) ListPosts(_ context.Context, userID string, limit int, cursor *
 		return posts[i].CuratedAt.After(posts[j].CuratedAt)
 	})
 
-	start := 0
-	if cursor != nil {
-		for start < len(posts) && !afterCursor(posts[start], cursor) {
-			start++
+	now := clockNow(m.now)
+	return collectVisibleFeedPage(limit, now, cursor, func(scan *FeedCursor, n int) ([]model.Post, error) {
+		start := 0
+		if scan != nil {
+			for start < len(posts) && !afterCursor(posts[start], scan) {
+				start++
+			}
 		}
-	}
-
-	end := start + limit
-	if end > len(posts) {
-		end = len(posts)
-	}
-	page := posts[start:end]
-
-	var next *FeedCursor
-	if end < len(posts) && len(page) > 0 {
-		last := page[len(page)-1]
-		next = &FeedCursor{CuratedAt: last.CuratedAt, ID: last.ID}
-	}
-	return page, next, nil
+		end := start + n
+		if end > len(posts) {
+			end = len(posts)
+		}
+		return posts[start:end], nil
+	})
 }
 
 func afterCursor(p model.Post, cursor *FeedCursor) bool {
@@ -317,6 +325,9 @@ func clonePost(p model.Post) model.Post {
 		media := make([]string, len(p.MediaURLs))
 		copy(media, p.MediaURLs)
 		p.MediaURLs = media
+	}
+	if p.ExpiresAt != nil {
+		p.ExpiresAt = model.TimePtr(*p.ExpiresAt)
 	}
 	return p
 }

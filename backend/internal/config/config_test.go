@@ -14,6 +14,7 @@ func TestLoadDefaultsToMemoryWithoutProject(t *testing.T) {
 	t.Setenv("SIFT_USER_ID", "")
 	t.Setenv("PORT", "")
 	t.Setenv("SIFT_REFRESH_COOLDOWN", "")
+	t.Setenv("SIFT_POST_TTL", "")
 	t.Setenv("K_SERVICE", "")
 	t.Setenv("SIFT_REFRESH_WEBHOOK_URL", "")
 
@@ -32,6 +33,45 @@ func TestLoadDefaultsToMemoryWithoutProject(t *testing.T) {
 	}
 	if cfg.RefreshCooldown != 5*time.Minute {
 		t.Fatalf("cooldown = %s, want 5m", cfg.RefreshCooldown)
+	}
+	if cfg.PostTTL != 168*time.Hour {
+		t.Fatalf("post ttl = %s, want 168h", cfg.PostTTL)
+	}
+}
+
+func TestLoadPostTTL(t *testing.T) {
+	t.Setenv("SIFT_API_KEY", "test-key")
+	t.Setenv("SIFT_STORE", "memory")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("SIFT_POST_TTL", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PostTTL != 168*time.Hour {
+		t.Fatalf("default post ttl = %s, want 168h", cfg.PostTTL)
+	}
+
+	t.Setenv("SIFT_POST_TTL", "24h")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PostTTL != 24*time.Hour {
+		t.Fatalf("custom post ttl = %s, want 24h", cfg.PostTTL)
+	}
+
+	t.Setenv("SIFT_POST_TTL", "not-a-duration")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected invalid SIFT_POST_TTL to fail")
+	}
+
+	for _, raw := range []string{"0", "0s", "-1h"} {
+		t.Setenv("SIFT_POST_TTL", raw)
+		if _, err := Load(); err == nil {
+			t.Fatalf("expected SIFT_POST_TTL=%q to fail", raw)
+		}
 	}
 }
 

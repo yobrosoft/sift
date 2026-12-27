@@ -285,3 +285,48 @@ func TestMemoryListPostsStableTieBreak(t *testing.T) {
 		t.Fatalf("next = %+v", next)
 	}
 }
+
+func TestMemoryListPostsFiltersExpiredAndPaginates(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 26, 2, 20, 0, 0, time.UTC)
+	mem := NewMemory()
+	mem.SetNow(func() time.Time { return now })
+
+	live := now.Add(time.Hour)
+	expired := now
+	base := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+	posts := []model.Post{
+		{ID: "p6", Summary: "live-newest", CuratedAt: base.Add(5 * time.Minute), Tags: []string{}, ExpiresAt: &live},
+		{ID: "p5", Summary: "expired-a", CuratedAt: base.Add(4 * time.Minute), Tags: []string{}, ExpiresAt: &expired},
+		{ID: "p4", Summary: "live-mid", CuratedAt: base.Add(3 * time.Minute), Tags: []string{}, ExpiresAt: &live},
+		{ID: "p3", Summary: "expired-b", CuratedAt: base.Add(2 * time.Minute), Tags: []string{}, ExpiresAt: &expired},
+		{ID: "p2", Summary: "live-older", CuratedAt: base.Add(time.Minute), Tags: []string{}, ExpiresAt: &live},
+		{ID: "p1", Summary: "legacy-oldest", CuratedAt: base, Tags: []string{}},
+	}
+	if err := mem.UpsertPosts(t.Context(), "joel", posts); err != nil {
+		t.Fatal(err)
+	}
+
+	page, next, err := mem.ListPosts(t.Context(), "joel", 2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 2 || page[0].ID != "p6" || page[1].ID != "p4" {
+		t.Fatalf("page1 = %+v", page)
+	}
+	if next == nil || next.ID != "p4" {
+		t.Fatalf("next = %+v, want p4", next)
+	}
+
+	page, next, err = mem.ListPosts(t.Context(), "joel", 2, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 2 || page[0].ID != "p2" || page[1].ID != "p1" {
+		t.Fatalf("page2 = %+v", page)
+	}
+	if next != nil {
+		t.Fatalf("next = %+v, want nil", next)
+	}
+}
