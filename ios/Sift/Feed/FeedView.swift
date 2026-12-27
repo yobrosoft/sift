@@ -98,6 +98,7 @@ struct FeedView: View {
             if model.hasMorePages && !model.feedPagingPaused {
                 ProgressView("Loading \(model.feedFilter.title) posts…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .task { await model.ensureVisiblePostsForActiveFilter() }
             } else {
                 refreshablePlaceholder {
                     ContentUnavailableView {

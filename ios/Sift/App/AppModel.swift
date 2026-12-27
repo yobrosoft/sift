@@ -382,6 +382,7 @@ final class AppModel {
         } catch {
             guard session == settingsGeneration, feedToken == feedGeneration else { return }
             if isCancellation(error) || Task.isCancelled {
+                if reset { feedState = posts.isEmpty ? .idle : .loaded }
                 return
             }
             if isSessionExpired(error) {
