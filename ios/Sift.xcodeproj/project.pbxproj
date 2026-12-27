@@ -70,6 +70,12 @@
 		5A11CE000000000000000004 /* FeedFilterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedFilterTests.swift; sourceTree = "<group>"; };
 		5A11CE000000000000000005 /* FeedPaginationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedPaginationTests.swift; sourceTree = "<group>"; };
 		5A11CE000000000000000006 /* UISnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UISnapshotTests.swift; sourceTree = "<group>"; };
+		BEEF00000000000000000001 /* MediaClassifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaClassifier.swift; sourceTree = "<group>"; };
+		BEEF00000000000000000002 /* MediaClassifierTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaClassifierTests.swift; sourceTree = "<group>"; };
+		BEEF00000000000000000003 /* FeedMediaImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedMediaImage.swift; sourceTree = "<group>"; };
+		BEEF00000000000000000004 /* YouTubeEmbedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeEmbedView.swift; sourceTree = "<group>"; };
+		BEEF00000000000000000005 /* ImageLightbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageLightbox.swift; sourceTree = "<group>"; };
+		BEEF00000000000000000006 /* PostMediaSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostMediaSection.swift; sourceTree = "<group>"; };
 		C0FFEE000000000000000004 /* Sift.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Sift.entitlements; sourceTree = "<group>"; };
 		C0FFEE000000000000000005 /* AuthSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionTests.swift; sourceTree = "<group>"; };
 		B9C33CFCB22C810D1D92D03B /* libSiftCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libSiftCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -113,6 +119,12 @@
 		5A11CE000000000000000014 /* FeedFilterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A11CE000000000000000004 /* FeedFilterTests.swift */; };
 		5A11CE000000000000000015 /* FeedPaginationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A11CE000000000000000005 /* FeedPaginationTests.swift */; };
 		5A11CE000000000000000016 /* UISnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A11CE000000000000000006 /* UISnapshotTests.swift */; };
+		BEEF00000000000000000011 /* MediaClassifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEEF00000000000000000001 /* MediaClassifier.swift */; };
+		BEEF00000000000000000012 /* MediaClassifierTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEEF00000000000000000002 /* MediaClassifierTests.swift */; };
+		BEEF00000000000000000013 /* FeedMediaImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEEF00000000000000000003 /* FeedMediaImage.swift */; };
+		BEEF00000000000000000014 /* YouTubeEmbedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEEF00000000000000000004 /* YouTubeEmbedView.swift */; };
+		BEEF00000000000000000015 /* ImageLightbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEEF00000000000000000005 /* ImageLightbox.swift */; };
+		BEEF00000000000000000016 /* PostMediaSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEEF00000000000000000006 /* PostMediaSection.swift */; };
 		C0FFEE000000000000000015 /* AuthSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000005 /* AuthSessionTests.swift */; };
 		D484E3BF14FD0B9A9153546B /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 347B8521B5724C0001A83456 /* KeychainSecretStore.swift */; };
 		EA09181FF44AEAE504B46326 /* SecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9962881C58FA8346CE1127 /* SecretStore.swift */; };
@@ -208,6 +220,7 @@
 				A1B2C3D4E5F60718293A4B5C /* WebURL.swift */,
 				F1E7C4000000000000000002 /* HTMLText.swift */,
 				F1E7C4000000000000000003 /* CanonicalURL.swift */,
+				BEEF00000000000000000001 /* MediaClassifier.swift */,
 			);
 			path = Support;
 			sourceTree = "<group>";
@@ -251,6 +264,10 @@
 				5A11CE000000000000000002 /* FeedFilterBar.swift */,
 				5A11CE000000000000000003 /* JackNewsCard.swift */,
 				4F77AFB09F84E70812893B29 /* SafariView.swift */,
+				BEEF00000000000000000003 /* FeedMediaImage.swift */,
+				BEEF00000000000000000004 /* YouTubeEmbedView.swift */,
+				BEEF00000000000000000005 /* ImageLightbox.swift */,
+				BEEF00000000000000000006 /* PostMediaSection.swift */,
 			);
 			path = Feed;
 			sourceTree = "<group>";
@@ -320,6 +337,7 @@
 				5A11CE000000000000000004 /* FeedFilterTests.swift */,
 				5A11CE000000000000000005 /* FeedPaginationTests.swift */,
 				5A11CE000000000000000006 /* UISnapshotTests.swift */,
+				BEEF00000000000000000002 /* MediaClassifierTests.swift */,
 			);
 			path = SiftTests;
 			sourceTree = "<group>";
@@ -371,6 +389,7 @@
 				F1E7C4000000000000000011 /* CandidatePost.swift in Sources */,
 				F1E7C4000000000000000012 /* HTMLText.swift in Sources */,
 				F1E7C4000000000000000013 /* CanonicalURL.swift in Sources */,
+				BEEF00000000000000000011 /* MediaClassifier.swift in Sources */,
 				F1E7C4000000000000000014 /* SourceFetching.swift in Sources */,
 				F1E7C4000000000000000015 /* SourceHTTPClient.swift in Sources */,
 				F1E7C4000000000000000016 /* HackerNewsSourceFetcher.swift in Sources */,
@@ -393,6 +412,10 @@
 				5A11CE000000000000000012 /* FeedFilterBar.swift in Sources */,
 				5A11CE000000000000000013 /* JackNewsCard.swift in Sources */,
 				451CCBE42D3D5E23F413C1EC /* SafariView.swift in Sources */,
+				BEEF00000000000000000013 /* FeedMediaImage.swift in Sources */,
+				BEEF00000000000000000014 /* YouTubeEmbedView.swift in Sources */,
+				BEEF00000000000000000015 /* ImageLightbox.swift in Sources */,
+				BEEF00000000000000000016 /* PostMediaSection.swift in Sources */,
 				72FCCBC617F98CFB6948B37A /* InstructionsView.swift in Sources */,
 				6E8EEBDDAC0226A1BE03174C /* SettingsView.swift in Sources */,
 				C0FFEE000000000000000013 /* SignInView.swift in Sources */,
@@ -425,6 +448,7 @@
 				5A11CE000000000000000014 /* FeedFilterTests.swift in Sources */,
 				5A11CE000000000000000015 /* FeedPaginationTests.swift in Sources */,
 				5A11CE000000000000000016 /* UISnapshotTests.swift in Sources */,
+				BEEF00000000000000000012 /* MediaClassifierTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

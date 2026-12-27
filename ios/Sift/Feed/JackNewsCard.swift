@@ -3,34 +3,50 @@ import SiftCore
 
 struct JackNewsCard: View {
     let post: Post
+    var onOpen: () -> Void = {}
+    var onOpenLightbox: (Int) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            header
-            if let headline = post.headlineText {
-                Text(headline)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                if let headline = post.headlineText {
+                    Text(headline)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !previewText.isEmpty {
+                    Text(previewText)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                        .lineSpacing(3)
+                        .lineLimit(12)
+                }
+                if let caption = post.distinctSummaryCaption, caption != previewText {
+                    Text(caption)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(6)
+                }
             }
-            if !previewText.isEmpty {
-                Text(previewText)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.leading)
-                    .lineSpacing(3)
-                    .lineLimit(12)
-            }
-            if let caption = post.distinctSummaryCaption, caption != previewText {
-                Text(caption)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(6)
-            }
-            mediaPreview
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpen)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Opens the original post")
+
+            PostMediaSection(
+                media: MediaClassifier.classify(post),
+                cornerRadius: 12,
+                onOpenLightbox: onOpenLightbox
+            )
+
             footer
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onOpen)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,28 +80,6 @@ struct JackNewsCard: View {
             }
 
             Spacer(minLength: 8)
-        }
-    }
-
-    @ViewBuilder
-    private var mediaPreview: some View {
-        if let url = post.previewMediaURLs.first {
-            Color.clear
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .overlay {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .scaledToFill()
-                        default:
-                            Color.secondary.opacity(0.12)
-                        }
-                    }
-                }
-                .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 

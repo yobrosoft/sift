@@ -13,6 +13,7 @@ final class UISnapshotTests: XCTestCase {
         let directory = snapshotDirectory()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
+        let images = snapshotImages()
         let model = makePreviewModel()
         try writeSnapshot(
             named: "feed-all.png",
@@ -21,6 +22,7 @@ final class UISnapshotTests: XCTestCase {
                 FeedView()
             }
             .environment(model)
+            .environment(\.feedSnapshotImages, images)
         )
 
         model.setFeedFilter(.platform(.jack))
@@ -31,6 +33,18 @@ final class UISnapshotTests: XCTestCase {
                 FeedView()
             }
             .environment(model)
+            .environment(\.feedSnapshotImages, images)
+        )
+
+        let mediaModel = makePreviewModel(posts: mediaShowcasePosts())
+        try writeSnapshot(
+            named: "feed-media.png",
+            directory: directory,
+            root: NavigationStack {
+                FeedView()
+            }
+            .environment(mediaModel)
+            .environment(\.feedSnapshotImages, images)
         )
 
         model.setFeedFilter(.all)
@@ -42,7 +56,7 @@ final class UISnapshotTests: XCTestCase {
         )
     }
 
-    private func makePreviewModel() -> AppModel {
+    private func makePreviewModel(posts: [Post]? = nil) -> AppModel {
         let secrets = InMemorySecretStore()
         let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
         let model = AppModel(
@@ -54,7 +68,7 @@ final class UISnapshotTests: XCTestCase {
         model.feedState = .loaded
         model.instructions = InstructionsDocument(instructions: "Prefer primary sources and Jack highlights.")
         model.instructionsDraft = model.instructions?.instructions ?? ""
-        model.posts = samplePosts()
+        model.posts = posts ?? samplePosts()
         return model
     }
 
@@ -70,6 +84,11 @@ final class UISnapshotTests: XCTestCase {
                 title: "Jack highlights: overnight markets and policy notes",
                 summary: "A concise editorial briefing of the stories worth reading this morning.",
                 body: "Jack curated three overnight developments: a central-bank remark that moved yields, a chip-supply update from two primary sources, and a research note on model evaluation. The briefing keeps the original claims intact and skips recycled commentary.",
+                mediaURLs: [
+                    URL(string: "https://sift.test/media/jack-1.jpg")!,
+                    URL(string: "https://sift.test/media/jack-2.jpg")!,
+                    URL(string: "https://sift.test/media/jack-3.jpg")!,
+                ],
                 publishedAt: now.addingTimeInterval(-1_800),
                 curatedAt: now
             ),
@@ -82,6 +101,7 @@ final class UISnapshotTests: XCTestCase {
                 title: "Show HN: A tiny on-device curator",
                 summary: "A walkthrough of keeping ranking local.",
                 body: "The prototype scores candidate posts on device and only uploads the keep decisions.",
+                thumbnailURL: URL(string: "https://sift.test/media/hn-1.jpg")!,
                 publishedAt: now.addingTimeInterval(-3_600),
                 curatedAt: now
             ),
@@ -93,10 +113,140 @@ final class UISnapshotTests: XCTestCase {
                 authorHandle: "siftlab",
                 title: "How Sift ranks a mixed feed",
                 summary: "A short demo of All versus Jack versus source filters.",
+                thumbnailURL: URL(string: "https://sift.test/media/youtube.jpg")!,
                 publishedAt: now.addingTimeInterval(-7_200),
                 curatedAt: now
             ),
         ]
+    }
+
+    private func mediaShowcasePosts() -> [Post] {
+        let now = Date()
+        return [
+            Post(
+                id: "ig-1",
+                platform: .instagram,
+                url: URL(string: "https://instagram.com/p/sift-lab")!,
+                authorName: "Sift Lab",
+                authorHandle: "siftlab",
+                title: "Studio stills from the ranking prototype",
+                summary: "Three frames from the on-device curator walkthrough.",
+                mediaURLs: [
+                    URL(string: "https://sift.test/media/gallery-1.jpg")!,
+                    URL(string: "https://sift.test/media/gallery-2.jpg")!,
+                    URL(string: "https://sift.test/media/gallery-3.jpg")!,
+                ],
+                publishedAt: now.addingTimeInterval(-900),
+                curatedAt: now
+            ),
+            Post(
+                id: "yt-media",
+                platform: .youtube,
+                url: URL(string: "https://youtu.be/dQw4w9WgXcQ")!,
+                authorName: "Sift Lab",
+                authorHandle: "siftlab",
+                title: "How Sift ranks a mixed feed",
+                summary: "Inline playback starts from the 16:9 poster.",
+                thumbnailURL: URL(string: "https://sift.test/media/youtube.jpg")!,
+                publishedAt: now.addingTimeInterval(-1_800),
+                curatedAt: now
+            ),
+            Post(
+                id: "web-1",
+                platform: .web,
+                url: URL(string: "https://example.com/p/photo")!,
+                authorName: "Ada Lovelace",
+                authorHandle: "ada",
+                title: "A single field photo from the source",
+                summary: "One bounded 16:9 image with a light border.",
+                mediaURLs: [
+                    URL(string: "https://sift.test/media/single.jpg")!,
+                ],
+                publishedAt: now.addingTimeInterval(-2_700),
+                curatedAt: now
+            ),
+        ]
+    }
+
+    private func snapshotImages() -> [String: Data] {
+        [
+            "https://sift.test/media/jack-1.jpg": fixtureImage(title: "Yields", colors: [
+                UIColor(red: 0.18, green: 0.28, blue: 0.52, alpha: 1),
+                UIColor(red: 0.42, green: 0.55, blue: 0.78, alpha: 1),
+            ]),
+            "https://sift.test/media/jack-2.jpg": fixtureImage(title: "Chips", colors: [
+                UIColor(red: 0.16, green: 0.38, blue: 0.34, alpha: 1),
+                UIColor(red: 0.38, green: 0.62, blue: 0.52, alpha: 1),
+            ]),
+            "https://sift.test/media/jack-3.jpg": fixtureImage(title: "Eval", colors: [
+                UIColor(red: 0.42, green: 0.24, blue: 0.46, alpha: 1),
+                UIColor(red: 0.68, green: 0.46, blue: 0.70, alpha: 1),
+            ]),
+            "https://sift.test/media/hn-1.jpg": fixtureImage(title: "On-device", colors: [
+                UIColor(red: 0.72, green: 0.38, blue: 0.12, alpha: 1),
+                UIColor(red: 0.92, green: 0.62, blue: 0.28, alpha: 1),
+            ]),
+            "https://sift.test/media/youtube.jpg": fixtureImage(title: "Sift demo", colors: [
+                UIColor(red: 0.12, green: 0.12, blue: 0.14, alpha: 1),
+                UIColor(red: 0.55, green: 0.12, blue: 0.14, alpha: 1),
+            ]),
+            "https://sift.test/media/gallery-1.jpg": fixtureImage(title: "Frame 1", colors: [
+                UIColor(red: 0.55, green: 0.22, blue: 0.38, alpha: 1),
+                UIColor(red: 0.82, green: 0.48, blue: 0.58, alpha: 1),
+            ]),
+            "https://sift.test/media/gallery-2.jpg": fixtureImage(title: "Frame 2", colors: [
+                UIColor(red: 0.20, green: 0.32, blue: 0.58, alpha: 1),
+                UIColor(red: 0.46, green: 0.58, blue: 0.82, alpha: 1),
+            ]),
+            "https://sift.test/media/gallery-3.jpg": fixtureImage(title: "Frame 3", colors: [
+                UIColor(red: 0.22, green: 0.42, blue: 0.28, alpha: 1),
+                UIColor(red: 0.48, green: 0.68, blue: 0.46, alpha: 1),
+            ]),
+            "https://sift.test/media/single.jpg": fixtureImage(title: "Field", colors: [
+                UIColor(red: 0.24, green: 0.36, blue: 0.48, alpha: 1),
+                UIColor(red: 0.58, green: 0.70, blue: 0.78, alpha: 1),
+            ]),
+        ]
+    }
+
+    private func fixtureImage(title: String, colors: [UIColor]) -> Data {
+        let size = CGSize(width: 640, height: 360)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { context in
+            let cgColors = colors.map(\.cgColor) as CFArray
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: cgColors,
+                locations: [0, 1]
+            ) {
+                context.cgContext.drawLinearGradient(
+                    gradient,
+                    start: .zero,
+                    end: CGPoint(x: size.width, y: size.height),
+                    options: []
+                )
+            } else {
+                colors.first?.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 42, weight: .semibold),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: paragraph,
+            ]
+            let text = title as NSString
+            let textSize = text.size(withAttributes: attributes)
+            let rect = CGRect(
+                x: 24,
+                y: (size.height - textSize.height) / 2,
+                width: size.width - 48,
+                height: textSize.height
+            )
+            text.draw(in: rect, withAttributes: attributes)
+        }
+        return image.pngData() ?? Data()
     }
 
     private func snapshotDirectory() -> URL {

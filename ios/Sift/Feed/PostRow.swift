@@ -3,21 +3,62 @@ import SiftCore
 
 struct PostRow: View {
     let post: Post
+    var onOpen: () -> Void = {}
+
+    @State private var lightboxIndex: Int?
 
     var body: some View {
-        if post.platform == .jack {
-            JackNewsCard(post: post)
-        } else {
-            standardCard
+        Group {
+            if post.platform == .jack {
+                JackNewsCard(
+                    post: post,
+                    onOpen: onOpen,
+                    onOpenLightbox: { lightboxIndex = $0 }
+                )
+            } else {
+                standardCard
+            }
         }
+        .fullScreenCover(isPresented: lightboxPresented) {
+            ImageLightbox(
+                urls: classifiedMedia.imageURLs,
+                startIndex: lightboxIndex ?? 0,
+                onDismiss: { lightboxIndex = nil }
+            )
+        }
+    }
+
+    private var classifiedMedia: PostMedia {
+        MediaClassifier.classify(post)
+    }
+
+    private var lightboxPresented: Binding<Bool> {
+        Binding(
+            get: { lightboxIndex != nil },
+            set: { if !$0 { lightboxIndex = nil } }
+        )
     }
 
     private var standardCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            header
-            content
-            mediaPreview
+            VStack(alignment: .leading, spacing: 10) {
+                header
+                content
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpen)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Opens the original post")
+
+            PostMediaSection(
+                media: classifiedMedia,
+                cornerRadius: 14,
+                onOpenLightbox: { lightboxIndex = $0 }
+            )
+
             footer
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onOpen)
         }
         .padding(.vertical, 8)
         .contentShape(Rectangle())
@@ -74,68 +115,6 @@ struct PostRow: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
                 .lineLimit(3)
-        }
-    }
-
-    @ViewBuilder
-    private var mediaPreview: some View {
-        let urls = post.previewMediaURLs
-        if urls.count == 1, let url = urls.first {
-            mediaTile(url, aspectRatio: 16 / 9)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay { playBadge }
-        } else if urls.count > 1 {
-            mediaGrid(urls)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay { playBadge }
-        }
-    }
-
-    @ViewBuilder
-    private func mediaGrid(_ urls: [URL]) -> some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 4) {
-                mediaTile(urls[0], aspectRatio: 1)
-                mediaTile(urls[1], aspectRatio: 1)
-            }
-            if urls.count == 3 {
-                mediaTile(urls[2], aspectRatio: 16 / 9)
-            } else if urls.count >= 4 {
-                HStack(spacing: 4) {
-                    mediaTile(urls[2], aspectRatio: 1)
-                    mediaTile(urls[3], aspectRatio: 1)
-                }
-            }
-        }
-    }
-
-    private func mediaTile(_ url: URL, aspectRatio: CGFloat) -> some View {
-        Color.clear
-            .aspectRatio(aspectRatio, contentMode: .fit)
-            .overlay {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    default:
-                        Color.secondary.opacity(0.12)
-                    }
-                }
-            }
-            .clipped()
-    }
-
-    @ViewBuilder
-    private var playBadge: some View {
-        if post.platform == .youtube {
-            Image(systemName: "play.fill")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(10)
-                .background(.black.opacity(0.55), in: Circle())
-                .accessibilityHidden(true)
         }
     }
 
