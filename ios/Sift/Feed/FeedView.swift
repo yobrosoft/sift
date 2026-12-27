@@ -111,12 +111,9 @@ struct FeedView: View {
         } else {
             List {
                 ForEach(model.visiblePosts) { post in
-                    Button {
+                    PostRow(post: post) {
                         model.openPost(post)
-                    } label: {
-                        PostRow(post: post)
                     }
-                    .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     .listRowSeparator(post.platform == .jack ? .hidden : .visible)
                     .listRowBackground(Color.clear)
