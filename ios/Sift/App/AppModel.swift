@@ -106,7 +106,7 @@ final class AppModel {
     nonisolated private let onDeviceRefreshTaskBox = RefreshPollTaskBox()
     nonisolated private let pullRefreshTaskBox = RefreshPollTaskBox()
     nonisolated private let backgroundRefreshTaskBox = RefreshPollTaskBox()
-    nonisolated private let leadTaskBox = RefreshPollTaskBox()
+    nonisolated private let leadTaskBox = LeadWorkTaskBox()
     private var refreshSnapshot: RefreshFeedSnapshot?
     private var localPosts: [Post] = []
     private var engagementSnapshot = EngagementSnapshot.empty
@@ -1414,14 +1414,14 @@ final class AppModel {
             persistEngagement()
             let session = settingsGeneration
             let auth = authGeneration
-            Task { [weak self] in
+            leadTaskBox.add(Task { [weak self] in
                 await self?.muteDiscoveredLeads(
                     from: post,
                     session: session,
                     auth: auth,
                     userID: userID
                 )
-            }
+            })
             return
         }
 
@@ -1431,7 +1431,7 @@ final class AppModel {
         let session = settingsGeneration
         let auth = authGeneration
         let weight = kind.weight ?? 0
-        Task { [weak self] in
+        leadTaskBox.add(Task { [weak self] in
             await self?.extractAndBufferLeads(
                 from: post,
                 weight: weight,
@@ -1439,10 +1439,11 @@ final class AppModel {
                 auth: auth,
                 userID: userID
             )
-        }
+        })
     }
 
     private func muteLeads(from post: Post) {
+        leadLedger.dismissLeads(provenancePostID: post.id)
         let extracted = LeadExtractor.leads(from: post, weight: 0)
         if extracted.isEmpty {
             // Still mute a synthetic lead keyed by the post URL so rediscovery of
@@ -1473,6 +1474,8 @@ final class AppModel {
             html = try? await leadFetcher.fetchHTML(from: post.url)
         }
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        if Task.isCancelled { return }
+        linkYouTubeAliases(fromHTML: html)
         let extracted = LeadExtractor.leads(from: post, html: html, pageURL: post.url, weight: 0)
         for lead in extracted {
             leadLedger.dismiss(id: lead.id, seed: lead)
@@ -1500,6 +1503,8 @@ final class AppModel {
             html = try? await leadFetcher.fetchHTML(from: watchURL)
         }
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        if Task.isCancelled { return }
+        linkYouTubeAliases(fromHTML: html)
 
         let extracted = LeadExtractor.leads(
             from: post,
@@ -1519,7 +1524,22 @@ final class AppModel {
         syncLeadsIntoSnapshot()
         persistEngagement()
 
-        await fetchAndEnqueue(leads: upserted, session: session, auth: auth, userID: userID)
+        await fetchAndEnqueue(
+            leads: LeadFetchScheduler.dueLeads(from: leadLedger).filter { due in
+                upserted.contains(where: { $0.id == due.id })
+            },
+            session: session,
+            auth: auth,
+            userID: userID
+        )
+    }
+
+    private func linkYouTubeAliases(fromHTML html: String?) {
+        guard let html else { return }
+        let identity = LeadExtractor.youtubeIdentity(fromHTML: html)
+        if let handle = identity.handle, let channelID = identity.channelID {
+            leadLedger.linkYouTube(handle: handle, channelID: channelID)
+        }
     }
 
     private func shouldFetchPageHTML(for url: URL) -> Bool {
@@ -1533,7 +1553,7 @@ final class AppModel {
     private func bufferExpansionLeadPostsInBackground(session: Int, auth: Int, userID: String?) async {
         guard let userID, isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
         await fetchAndEnqueue(
-            leads: leadLedger.activeLeads,
+            leads: LeadFetchScheduler.dueLeads(from: leadLedger),
             session: session,
             auth: auth,
             userID: userID
@@ -1547,8 +1567,22 @@ final class AppModel {
         userID: String
     ) async {
         for lead in leads {
+            if Task.isCancelled { return }
             guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-            guard lead.isActive, !leadLedger.isDismissed(lead.id) else { continue }
+            guard leadLedger.shouldFetch(lead) else { continue }
+            if lead.kind == .youtubeChannel,
+               let handle = LeadExtractor.normalizedYouTubeChannel(lead.value),
+               handle.hasPrefix("@"),
+               let channelID = try? await leadFetcher.canonicalYouTubeChannelID(for: handle) {
+                leadLedger.linkYouTube(handle: handle, channelID: channelID)
+            }
+            let fetchedAt = Date()
+            leadLedger.markFetched(id: lead.id, at: fetchedAt)
+            let canonicalID = leadLedger.canonicalLeadID(for: lead)
+            if canonicalID != lead.id {
+                leadLedger.markFetched(id: canonicalID, at: fetchedAt)
+            }
+            persistEngagement()
             let candidates: [CandidatePost]
             do {
                 candidates = try await leadFetcher.fetchCandidates(for: lead, limit: 8)
@@ -1584,7 +1618,11 @@ final class AppModel {
 
     private func loadEngagement(forUserID userID: String) {
         engagementSnapshot = settingsStore.engagementSnapshot(forUserID: userID)
-        leadLedger = LeadLedger(leads: engagementSnapshot.leads)
+        leadLedger = LeadLedger(
+            leads: engagementSnapshot.leads,
+            dismissedIDs: Set(engagementSnapshot.dismissedLeadIDs),
+            youtubeChannelAliases: engagementSnapshot.youtubeChannelAliases
+        )
         dismissedPostIDs = Set(engagementSnapshot.dismissedPostIDs)
         dwellRecordedPostIDs = []
         lightboxRecordedPostIDs = []
@@ -1602,6 +1640,8 @@ final class AppModel {
 
     private func syncLeadsIntoSnapshot() {
         engagementSnapshot.leads = leadLedger.leads
+        engagementSnapshot.dismissedLeadIDs = Array(leadLedger.dismissedIDs)
+        engagementSnapshot.youtubeChannelAliases = leadLedger.youtubeChannelAliases
     }
 
     private func clearEngagement() {
@@ -1738,6 +1778,25 @@ final class AppModel {
             }
         }
         return false
+    }
+}
+
+private final class LeadWorkTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [Task<Void, Never>] = []
+
+    func add(_ task: Task<Void, Never>) {
+        lock.lock()
+        tasks.removeAll { $0.isCancelled }
+        tasks.append(task)
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        tasks.forEach { $0.cancel() }
+        tasks.removeAll()
+        lock.unlock()
     }
 }
 

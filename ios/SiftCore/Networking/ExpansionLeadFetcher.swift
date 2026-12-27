@@ -6,6 +6,13 @@ import FoundationNetworking
 public protocol ExpansionLeadFetching: Sendable {
     func fetchCandidates(for lead: ExpansionLead, limit: Int) async throws -> [CandidatePost]
     func fetchHTML(from url: URL) async throws -> String
+    func canonicalYouTubeChannelID(for identifier: String) async throws -> String?
+}
+
+extension ExpansionLeadFetching {
+    public func canonicalYouTubeChannelID(for identifier: String) async throws -> String? {
+        YouTubeSourceFetcher.validatedChannelID(identifier)
+    }
 }
 
 public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
@@ -15,6 +22,10 @@ public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
     public init(session: URLSession = SourceHTTPSession.make()) {
         self.session = session
         self.youtube = YouTubeSourceFetcher(session: session)
+    }
+
+    public func canonicalYouTubeChannelID(for identifier: String) async throws -> String? {
+        try await youtube.resolveChannelID(from: identifier)
     }
 
     public func fetchHTML(from url: URL) async throws -> String {
@@ -121,7 +132,7 @@ public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
             accept: "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
             maxBytes: SourceFetchLimits.maxXMLBytes
         )
-        return try RSSFeedParser.parse(data, sourceID: nil, limit: limit)
+        return try RSSFeedParser.parse(data, sourceID: nil, limit: limit, feedURL: url)
     }
 
     private func fetchYouTube(lead: ExpansionLead, limit: Int) async throws -> [CandidatePost] {

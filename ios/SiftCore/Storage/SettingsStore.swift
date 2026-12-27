@@ -267,7 +267,16 @@ public final class SettingsStore: @unchecked Sendable {
 
     public static func bounded(_ snapshot: EngagementSnapshot) -> EngagementSnapshot {
         let events = Array(snapshot.events.suffix(EngagementLimits.maxEvents))
-        let ledger = LeadLedger(leads: snapshot.leads)
+        let persistedDismissedIDs = Set(
+            snapshot.dismissedLeadIDs
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+        let ledger = LeadLedger(
+            leads: snapshot.leads,
+            dismissedIDs: persistedDismissedIDs,
+            youtubeChannelAliases: snapshot.youtubeChannelAliases
+        )
         let dismissedPosts = Array(
             snapshot.dismissedPostIDs
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -277,7 +286,9 @@ public final class SettingsStore: @unchecked Sendable {
         return EngagementSnapshot(
             events: events,
             leads: ledger.leads,
-            dismissedPostIDs: dismissedPosts
+            dismissedPostIDs: dismissedPosts,
+            dismissedLeadIDs: Array(ledger.dismissedIDs).sorted(),
+            youtubeChannelAliases: ledger.youtubeChannelAliases
         )
     }
 

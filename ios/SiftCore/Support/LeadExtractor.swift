@@ -128,25 +128,53 @@ public enum LeadExtractor: Sendable {
     }
 
     public static func youtubeChannel(fromHTML html: String) -> String? {
-        if let channelID = YouTubeSourceFetcher.extractChannelID(from: html) {
-            return channelID
-        }
-        let handlePatterns = [
-            #"youtube\.com/@([A-Za-z0-9._-]{1,30})"#,
-            #""canonicalBaseUrl"\s*:\s*"/@([A-Za-z0-9._-]{1,30})""#,
-            #""ownerProfileUrl"\s*:\s*"https?://www\.youtube\.com/@([A-Za-z0-9._-]{1,30})""#,
+        let identity = youtubeIdentity(fromHTML: html)
+        return identity.channelID ?? identity.handle
+    }
+
+    /// Owner-specific YouTube identity. Avoids related-video `channelId` blobs.
+    public static func youtubeIdentity(fromHTML html: String) -> (channelID: String?, handle: String?) {
+        let channelPatterns = [
+            #"<meta[^>]*itemprop=["']channelId["'][^>]*content=["'](UC[A-Za-z0-9_-]{22})["']"#,
+            #"<meta[^>]*content=["'](UC[A-Za-z0-9_-]{22})["'][^>]*itemprop=["']channelId["']"#,
+            #"<link[^>]*rel=["']canonical["'][^>]*href=["'][^"']*youtube\.com/channel/(UC[A-Za-z0-9_-]{22})"#,
+            #"<link[^>]*href=["'][^"']*youtube\.com/channel/(UC[A-Za-z0-9_-]{22})["'][^>]*rel=["']canonical["']"#,
+            #""externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})""#,
+            #""videoDetails"\s*:\s*\{[^}]{0,800}?"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})""#,
+            #""ownerChannelName"\s*:\s*"[^"]+"\s*,\s*"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})""#,
         ]
-        for pattern in handlePatterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-            let range = NSRange(html.startIndex..<html.endIndex, in: html)
-            guard let match = regex.firstMatch(in: html, range: range), match.numberOfRanges >= 2,
-                  let handleRange = Range(match.range(at: 1), in: html)
-            else { continue }
-            if let handle = normalizedYouTubeChannel("@\(html[handleRange])") {
-                return handle
+        var channelID: String?
+        for pattern in channelPatterns {
+            if let value = firstCapture(pattern, in: html).flatMap(YouTubeSourceFetcher.validatedChannelID) {
+                channelID = value
+                break
             }
         }
-        return nil
+
+        let handlePatterns = [
+            #""ownerProfileUrl"\s*:\s*"https?://www\.youtube\.com/@([A-Za-z0-9._-]{1,30})""#,
+            #""canonicalBaseUrl"\s*:\s*"/@([A-Za-z0-9._-]{1,30})""#,
+            #"<link[^>]*rel=["']canonical["'][^>]*href=["'][^"']*youtube\.com/@([A-Za-z0-9._-]{1,30})"#,
+        ]
+        var handle: String?
+        for pattern in handlePatterns {
+            if let value = firstCapture(pattern, in: html).flatMap({ normalizedYouTubeChannel("@\($0)") }) {
+                handle = value
+                break
+            }
+        }
+        return (channelID, handle)
+    }
+
+    private static func firstCapture(_ pattern: String, in html: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
+            return nil
+        }
+        let range = NSRange(html.startIndex..<html.endIndex, in: html)
+        guard let match = regex.firstMatch(in: html, range: range), match.numberOfRanges >= 2,
+              let capture = Range(match.range(at: 1), in: html)
+        else { return nil }
+        return String(html[capture])
     }
 
     public static func normalizedYouTubeChannel(_ raw: String) -> String? {

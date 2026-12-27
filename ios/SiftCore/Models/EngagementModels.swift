@@ -8,6 +8,10 @@ public enum EngagementLimits {
     public static let fastScrollSeconds: TimeInterval = 1
     public static let dwellSeconds: TimeInterval = 10
     public static let videoWatchSeconds: TimeInterval = 15
+    /// Skip refetching a lead inside this window to stay under public API limits.
+    public static let leadFetchCooldown: TimeInterval = 30 * 60
+    /// Hard cap on expansion-lead fetches in one background/engagement cycle.
+    public static let maxLeadsPerFetchCycle = 4
 }
 
 /// Intentional on-device engagement signals. Fast scrolls are ignored and never stored.
@@ -72,6 +76,7 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
     public var provenanceLabel: String
     public var weight: Double
     public var lastEngagedAt: Date
+    public var lastFetchedAt: Date?
     public var dismissed: Bool
 
     public init(
@@ -82,6 +87,7 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         provenanceLabel: String,
         weight: Double,
         lastEngagedAt: Date,
+        lastFetchedAt: Date? = nil,
         dismissed: Bool = false
     ) {
         self.id = id
@@ -91,6 +97,7 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         self.provenanceLabel = provenanceLabel
         self.weight = weight
         self.lastEngagedAt = lastEngagedAt
+        self.lastFetchedAt = lastFetchedAt
         self.dismissed = dismissed
     }
 
@@ -102,15 +109,32 @@ public struct EngagementSnapshot: Codable, Equatable, Sendable {
     public var events: [EngagementEvent]
     public var leads: [ExpansionLead]
     public var dismissedPostIDs: [String]
+    /// Hard-muted lead IDs persisted separately so eviction of lead records cannot revive them.
+    public var dismissedLeadIDs: [String]
+    /// Handle (`@name`) to canonical `UC…` channel ID aliases.
+    public var youtubeChannelAliases: [String: String]
 
     public init(
         events: [EngagementEvent] = [],
         leads: [ExpansionLead] = [],
-        dismissedPostIDs: [String] = []
+        dismissedPostIDs: [String] = [],
+        dismissedLeadIDs: [String] = [],
+        youtubeChannelAliases: [String: String] = [:]
     ) {
         self.events = events
         self.leads = leads
         self.dismissedPostIDs = dismissedPostIDs
+        self.dismissedLeadIDs = dismissedLeadIDs
+        self.youtubeChannelAliases = youtubeChannelAliases
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        events = try container.decodeIfPresent([EngagementEvent].self, forKey: .events) ?? []
+        leads = try container.decodeIfPresent([ExpansionLead].self, forKey: .leads) ?? []
+        dismissedPostIDs = try container.decodeIfPresent([String].self, forKey: .dismissedPostIDs) ?? []
+        dismissedLeadIDs = try container.decodeIfPresent([String].self, forKey: .dismissedLeadIDs) ?? []
+        youtubeChannelAliases = try container.decodeIfPresent([String: String].self, forKey: .youtubeChannelAliases) ?? [:]
     }
 
     public static let empty = EngagementSnapshot()
@@ -155,17 +179,24 @@ public enum EngagementCapture: Sendable {
 public struct LeadLedger: Equatable, Sendable {
     public private(set) var leads: [ExpansionLead]
     public private(set) var dismissedIDs: Set<String>
+    public private(set) var youtubeChannelAliases: [String: String]
 
-    public init(leads: [ExpansionLead] = []) {
+    public init(
+        leads: [ExpansionLead] = [],
+        dismissedIDs: Set<String> = [],
+        youtubeChannelAliases: [String: String] = [:]
+    ) {
         self.leads = []
-        self.dismissedIDs = []
+        self.dismissedIDs = dismissedIDs
+        self.youtubeChannelAliases = youtubeChannelAliases
         for lead in leads {
             if lead.dismissed {
-                dismissedIDs.insert(lead.id)
+                self.dismissedIDs.insert(lead.id)
             }
             self.leads.append(lead)
         }
         self.leads = Self.bounded(self.leads)
+        expandDismissedAliases()
     }
 
     public func lead(id: String) -> ExpansionLead? {
@@ -176,16 +207,45 @@ public struct LeadLedger: Equatable, Sendable {
         leads.filter(\.isActive)
     }
 
+    public mutating func linkYouTube(handle: String, channelID: String) {
+        guard let normalizedHandle = LeadExtractor.normalizedYouTubeChannel(handle),
+              normalizedHandle.hasPrefix("@"),
+              let canonical = YouTubeSourceFetcher.validatedChannelID(channelID)
+        else { return }
+        youtubeChannelAliases[normalizedHandle] = canonical
+        if dismissedIDs.contains(youtubeLeadID(handle: normalizedHandle))
+            || dismissedIDs.contains(youtubeLeadID(channelID: canonical)) {
+            dismissedIDs.insert(youtubeLeadID(handle: normalizedHandle))
+            dismissedIDs.insert(youtubeLeadID(channelID: canonical))
+        }
+        migrateAliasedYouTubeLeads()
+        muteAliasedYouTubeLeads()
+    }
+
+    public func canonicalLeadID(for lead: ExpansionLead) -> String {
+        guard lead.kind == .youtubeChannel else { return lead.id }
+        if let channelID = YouTubeSourceFetcher.validatedChannelID(lead.value) {
+            return youtubeLeadID(channelID: channelID)
+        }
+        if let handle = LeadExtractor.normalizedYouTubeChannel(lead.value),
+           let channelID = youtubeChannelAliases[handle] {
+            return youtubeLeadID(channelID: channelID)
+        }
+        return lead.id
+    }
+
     /// Inserts or refreshes a lead. Dismissed IDs are never overwritten, reactivated, or revived.
     @discardableResult
     public mutating func upsert(_ incoming: ExpansionLead) -> ExpansionLead? {
-        if dismissedIDs.contains(incoming.id) {
-            return lead(id: incoming.id)
+        let incoming = canonicalized(incoming)
+        let canonicalID = canonicalLeadID(for: incoming)
+        if isDismissed(incoming.id) || isDismissed(canonicalID) {
+            return lead(id: incoming.id) ?? lead(id: canonicalID)
         }
         if incoming.dismissed {
             return dismiss(id: incoming.id, seed: incoming)
         }
-        if let index = leads.firstIndex(where: { $0.id == incoming.id }) {
+        if let index = leads.firstIndex(where: { $0.id == incoming.id || $0.id == canonicalID }) {
             var existing = leads[index]
             if existing.dismissed {
                 dismissedIDs.insert(existing.id)
@@ -196,6 +256,9 @@ public struct LeadLedger: Equatable, Sendable {
             if existing.provenancePostID.isEmpty {
                 existing.provenancePostID = incoming.provenancePostID
             }
+            if existing.lastFetchedAt == nil {
+                existing.lastFetchedAt = incoming.lastFetchedAt
+            }
             leads[index] = existing
             leads = Self.bounded(leads)
             return existing
@@ -205,13 +268,40 @@ public struct LeadLedger: Equatable, Sendable {
         return incoming
     }
 
+    public func canonicalized(_ lead: ExpansionLead) -> ExpansionLead {
+        guard lead.kind == .youtubeChannel else { return lead }
+        let canonicalID = canonicalLeadID(for: lead)
+        guard canonicalID != lead.id, canonicalID.hasPrefix("youtube:UC") else { return lead }
+        var rewritten = lead
+        rewritten.id = canonicalID
+        rewritten.value = String(canonicalID.dropFirst("youtube:".count))
+        return rewritten
+    }
+
+    public mutating func migrateAliasedYouTubeLeads() {
+        for (handle, channelID) in youtubeChannelAliases {
+            let handleID = youtubeLeadID(handle: handle)
+            guard let index = leads.firstIndex(where: { $0.id == handleID }) else { continue }
+            var migrated = leads[index]
+            leads.remove(at: index)
+            migrated.id = youtubeLeadID(channelID: channelID)
+            migrated.value = channelID
+            upsert(migrated)
+        }
+    }
+
     /// Hard-mutes a lead ID. Later automated rediscovery cannot revive it.
     @discardableResult
     public mutating func dismiss(id: String, seed: ExpansionLead? = nil) -> ExpansionLead {
         dismissedIDs.insert(id)
+        if let seed {
+            dismissedIDs.insert(canonicalLeadID(for: seed))
+        }
+        expandDismissedAliases()
         if let index = leads.firstIndex(where: { $0.id == id }) {
             leads[index].dismissed = true
             leads[index].weight = 0
+            muteAliasedYouTubeLeads()
             return leads[index]
         }
         let muted = ExpansionLead(
@@ -226,12 +316,77 @@ public struct LeadLedger: Equatable, Sendable {
         )
         leads.append(muted)
         leads = Self.bounded(leads)
+        muteAliasedYouTubeLeads()
         return muted
     }
 
-    public func isDismissed(_ id: String) -> Bool {
-        dismissedIDs.contains(id) || (lead(id: id)?.dismissed ?? false)
+    /// Synchronously hard-mutes every stored lead discovered from this post.
+    public mutating func dismissLeads(provenancePostID: String) {
+        let matching = leads.filter { $0.provenancePostID == provenancePostID }
+        for lead in matching {
+            dismiss(id: lead.id, seed: lead)
+        }
     }
+
+    public mutating func markFetched(id: String, at date: Date) {
+        guard let index = leads.firstIndex(where: { $0.id == id }) else { return }
+        leads[index].lastFetchedAt = date
+    }
+
+    public func shouldFetch(_ lead: ExpansionLead, now: Date = Date()) -> Bool {
+        guard lead.isActive, !isDismissed(lead.id), !isDismissed(canonicalLeadID(for: lead)) else {
+            return false
+        }
+        guard let lastFetchedAt = lead.lastFetchedAt else { return true }
+        return now.timeIntervalSince(lastFetchedAt) >= EngagementLimits.leadFetchCooldown
+    }
+
+    public func isDismissed(_ id: String) -> Bool {
+        if dismissedIDs.contains(id) || (lead(id: id)?.dismissed ?? false) {
+            return true
+        }
+        if id.hasPrefix("youtube:@") {
+            let handle = String(id.dropFirst("youtube:".count))
+            if let channelID = youtubeChannelAliases[handle] {
+                let canonical = youtubeLeadID(channelID: channelID)
+                return dismissedIDs.contains(canonical) || (lead(id: canonical)?.dismissed ?? false)
+            }
+        }
+        if id.hasPrefix("youtube:UC") {
+            for (handle, channelID) in youtubeChannelAliases where youtubeLeadID(channelID: channelID) == id {
+                let handleID = youtubeLeadID(handle: handle)
+                if dismissedIDs.contains(handleID) || (lead(id: handleID)?.dismissed ?? false) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private mutating func expandDismissedAliases() {
+        for (handle, channelID) in youtubeChannelAliases {
+            let handleID = youtubeLeadID(handle: handle)
+            let channelLeadID = youtubeLeadID(channelID: channelID)
+            if dismissedIDs.contains(handleID) || dismissedIDs.contains(channelLeadID) {
+                dismissedIDs.insert(handleID)
+                dismissedIDs.insert(channelLeadID)
+            }
+        }
+    }
+
+    private mutating func muteAliasedYouTubeLeads() {
+        expandDismissedAliases()
+        for index in leads.indices where leads[index].kind == .youtubeChannel {
+            if isDismissed(leads[index].id) || isDismissed(canonicalLeadID(for: leads[index])) {
+                leads[index].dismissed = true
+                leads[index].weight = 0
+                dismissedIDs.insert(leads[index].id)
+            }
+        }
+    }
+
+    private func youtubeLeadID(handle: String) -> String { "youtube:\(handle)" }
+    private func youtubeLeadID(channelID: String) -> String { "youtube:\(channelID)" }
 
     private static func bounded(_ leads: [ExpansionLead]) -> [ExpansionLead] {
         let dismissed = leads.filter(\.dismissed)
@@ -240,7 +395,9 @@ public struct LeadLedger: Equatable, Sendable {
                 if lhs.weight != rhs.weight { return lhs.weight > rhs.weight }
                 return lhs.lastEngagedAt > rhs.lastEngagedAt
             }
-        let keptDismissed = Array(dismissed.suffix(EngagementLimits.maxDismissedLeads))
+        // Evict oldest/lowest-weight active leads first. Dismissed records stay until
+        // the dedicated dismissed-ID set is persisted; never drop a mute to make room.
+        let keptDismissed = dismissed
         let keptActive = Array(active.prefix(EngagementLimits.maxLeads))
         return keptActive + keptDismissed
     }
@@ -249,5 +406,32 @@ public struct LeadLedger: Equatable, Sendable {
         if id.hasPrefix("github:") { return .githubRepo }
         if id.hasPrefix("youtube:") { return .youtubeChannel }
         return .rssFeed
+    }
+}
+
+/// Selects which active leads may be fetched in one cycle.
+public enum LeadFetchScheduler: Sendable {
+    public static func dueLeads(
+        from ledger: LeadLedger,
+        now: Date = Date(),
+        limit: Int = EngagementLimits.maxLeadsPerFetchCycle
+    ) -> [ExpansionLead] {
+        let due = ledger.activeLeads
+            .filter { ledger.shouldFetch($0, now: now) }
+            .sorted { lhs, rhs in
+                switch (lhs.lastFetchedAt, rhs.lastFetchedAt) {
+                case (nil, nil):
+                    return lhs.weight > rhs.weight
+                case (nil, _?):
+                    return true
+                case (_?, nil):
+                    return false
+                case (let left?, let right?):
+                    if left != right { return left < right }
+                    return lhs.weight > rhs.weight
+                }
+            }
+        guard limit > 0 else { return [] }
+        return Array(due.prefix(limit))
     }
 }

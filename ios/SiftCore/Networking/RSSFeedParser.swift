@@ -5,9 +5,14 @@ import FoundationXML
 
 /// RSS 2.0 and Atom parser used for auto-discovered expansion-lead feeds.
 public enum RSSFeedParser: Sendable {
-    public static func parse(_ data: Data, sourceID: UUID?, limit: Int) throws -> [CandidatePost] {
+    public static func parse(
+        _ data: Data,
+        sourceID: UUID?,
+        limit: Int,
+        feedURL: URL? = nil
+    ) throws -> [CandidatePost] {
         let clamped = SourceFetchLimits.clampedLimit(limit)
-        let delegate = RSSAtomParser(limit: clamped, sourceID: sourceID)
+        let delegate = RSSAtomParser(limit: clamped, sourceID: sourceID, feedURL: feedURL)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.delegate = delegate
@@ -22,6 +27,7 @@ public enum RSSFeedParser: Sendable {
 private final class RSSAtomParser: NSObject, XMLParserDelegate {
     private let limit: Int
     private let sourceID: UUID?
+    private let feedURL: URL?
     private(set) var candidates: [CandidatePost] = []
     private(set) var parseFailed = false
 
@@ -34,9 +40,10 @@ private final class RSSAtomParser: NSObject, XMLParserDelegate {
     private var publishedRaw: String?
     private var descriptionRaw: String?
 
-    init(limit: Int, sourceID: UUID?) {
+    init(limit: Int, sourceID: UUID?, feedURL: URL?) {
         self.limit = limit
         self.sourceID = sourceID
+        self.feedURL = feedURL
     }
 
     func parser(
@@ -120,7 +127,7 @@ private final class RSSAtomParser: NSObject, XMLParserDelegate {
         let trimmedTitle = HTMLText.excerpt(from: title, limit: DecisionEngineLimits.maxTitleLength)
             ?? title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty else { return }
-        guard let href = linkHref, let url = WebURL.httpURL(from: href) else { return }
+        guard let href = linkHref, let url = resolvedItemURL(href) else { return }
 
         candidates.append(
             CandidatePost(
@@ -133,6 +140,17 @@ private final class RSSAtomParser: NSObject, XMLParserDelegate {
                 sourceID: sourceID
             )
         )
+    }
+
+    private func resolvedItemURL(_ href: String) -> URL? {
+        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let absolute = WebURL.httpURL(from: trimmed) {
+            return absolute
+        }
+        guard let feedURL,
+              let resolved = URL(string: trimmed, relativeTo: feedURL)?.absoluteURL
+        else { return nil }
+        return WebURL.httpURL(from: resolved)
     }
 
     private func resetItem() {
