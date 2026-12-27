@@ -1,0 +1,50 @@
+name: Local Merge Formal CI
+
+on:
+  pull_request:
+    paths:
+      - 'formal/local_merge/**'
+      - '.github/workflows/local_merge_formal.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/local_merge/**'
+      - '.github/workflows/local_merge_formal.yml'
+
+jobs:
+  local-merge-formal:
+    name: lean proofs, oracle, self-contained tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install elan
+        run: |
+          set -euo pipefail
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build Lean model, proofs, and oracle
+        working-directory: formal/local_merge
+        run: |
+          set -euo pipefail
+          lake build
+          lake build local-merge-oracle
+          test -x .lake/build/bin/local-merge-oracle
+
+      - name: Verify zero sorry, axiom, and native_decide
+        run: |
+          set -euo pipefail
+          if grep -R --include='*.lean' -nE '\b(sorry|axiom|native_decide)\b' formal/local_merge --exclude-dir=.lake; then
+            echo "Lean sources must contain zero sorry/axiom/native_decide"
+            exit 1
+          fi
+
+      - name: Run local-merge oracle test suite
+        working-directory: formal/local_merge
+        env:
+          SIFT_LOCAL_MERGE_ORACLE: ${{ github.workspace }}/formal/local_merge/.lake/build/bin/local-merge-oracle
+        run: |
+          set -euo pipefail
+          python3 tests/run_oracle_tests.py
