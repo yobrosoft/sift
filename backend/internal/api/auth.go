@@ -32,10 +32,6 @@ func (s *Server) appleAuthConfigured() bool {
 	return s.appleVerifier != nil && s.jwtSigningKey != ""
 }
 
-func (s *Server) appleAutoProvisionActive() bool {
-	return s.appleAutoProvision
-}
-
 func (s *Server) handleAppleAuth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.appleAuthConfigured() {
@@ -82,7 +78,7 @@ func (s *Server) resolveAppleUser(ctx context.Context, appleSub string) (string,
 	if userID, ok := s.appleUsers[appleSub]; ok {
 		return userID, nil
 	}
-	if !s.appleAutoProvisionActive() {
+	if !s.appleAutoProvision {
 		return "", errAppleUserForbidden
 	}
 	return s.store.ResolveOrCreateAppleUser(ctx, appleSub, s.appleAutoClaimUserID)
@@ -184,7 +180,7 @@ func (s *Server) appleSessionAllowed(ctx context.Context, session store.Session)
 	if userID, ok := s.appleUsers[session.AppleSub]; ok {
 		return userID == session.UserID, nil
 	}
-	if !s.appleAutoProvisionActive() {
+	if !s.appleAutoProvision {
 		return false, nil
 	}
 	resolved, found, err := s.store.LookupAppleUser(ctx, session.AppleSub)

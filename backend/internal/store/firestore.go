@@ -39,15 +39,6 @@ func NewFirestore(ctx context.Context, projectID, databaseID string) (*Firestore
 	return &Firestore{client: client, now: time.Now}, nil
 }
 
-// SetNow overrides the clock used to hide expired posts.
-func (s *Firestore) SetNow(now func() time.Time) {
-	if now == nil {
-		s.now = time.Now
-		return
-	}
-	s.now = now
-}
-
 func (s *Firestore) posts(userID string) *firestore.CollectionRef {
 	return s.client.Collection("users").Doc(userID).Collection("posts")
 }

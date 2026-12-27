@@ -104,18 +104,6 @@ func RestrictRoles(next http.Handler) http.Handler {
 	})
 }
 
-// ValidateKeys requires at least one machine credential and rejects duplicate non-empty keys.
-// Error messages name the env vars and never include key values.
-func ValidateKeys(userKey, curatorKey, probeKey string) error {
-	userKey = strings.TrimSpace(userKey)
-	curatorKey = strings.TrimSpace(curatorKey)
-	probeKey = strings.TrimSpace(probeKey)
-	if userKey == "" && curatorKey == "" && probeKey == "" {
-		return errors.New("at least one of SIFT_API_KEY, SIFT_CURATOR_API_KEY, or SIFT_PROBE_API_KEY is required")
-	}
-	return ValidateDistinctKeys(userKey, curatorKey, probeKey)
-}
-
 // ValidateDistinctKeys rejects duplicate non-empty machine keys. Empty keys are allowed.
 func ValidateDistinctKeys(userKey, curatorKey, probeKey string) error {
 	userKey = strings.TrimSpace(userKey)
