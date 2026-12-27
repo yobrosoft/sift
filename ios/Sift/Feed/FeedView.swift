@@ -26,7 +26,7 @@ struct FeedView: View {
                 .accessibilityLabel("Settings")
             }
         }
-        .task(id: filterFillID) {
+        .task(id: model.feedFilter) {
             await model.ensureVisiblePostsForActiveFilter()
         }
     }
@@ -137,10 +137,6 @@ struct FeedView: View {
                 await model.refreshFeedFromPull()
             }
         }
-    }
-
-    private var filterFillID: String {
-        "\(model.feedFilter)-\(model.posts.count)-\(model.visiblePosts.count)-\(model.nextCursor ?? "")-\(model.feedState == .loading)"
     }
 
     private func refreshablePlaceholder<Content: View>(@ViewBuilder content: () -> Content) -> some View {

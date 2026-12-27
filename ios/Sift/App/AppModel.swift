@@ -346,6 +346,11 @@ final class AppModel {
             feedToken = feedGeneration
             isLoadingMore = true
         }
+        defer {
+            if feedToken == feedGeneration {
+                isLoadingMore = false
+            }
+        }
 
         do {
             let client = try makeClient()
@@ -391,9 +396,6 @@ final class AppModel {
                     feedState = posts.isEmpty ? .failed(error.localizedDescription) : .loaded
                 }
             }
-        }
-        if feedToken == feedGeneration {
-            isLoadingMore = false
         }
     }
 
@@ -1180,7 +1182,7 @@ final class AppModel {
         }
         if case .transport(let message) = error as? SiftAPIError {
             let lowered = message.lowercased()
-            if lowered.contains("cancelled") || lowered.contains("canceled") {
+            if lowered.contains("cancelled") || lowered.contains("canceled") || lowered.contains("-999") {
                 return true
             }
         }

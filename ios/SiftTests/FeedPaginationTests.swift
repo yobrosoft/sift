@@ -324,6 +324,78 @@ final class FeedPaginationTests: XCTestCase {
         XCTAssertFalse(model.feedPagingPaused)
     }
 
+    func testCancelledLoadMoreClearsLoadingFlagAndAllowsLaterPagination() async throws {
+        #if canImport(Darwin)
+        let hold = DispatchSemaphore(value: 0)
+        let started = expectation(description: "load-more request started")
+        MockURLProtocol.onRequestStarted = { request in
+            if Self.cursor(from: request) == "page-2" {
+                started.fulfill()
+            }
+        }
+        #endif
+        var page2Attempts = 0
+        MockURLProtocol.setHandler { request in
+            let cursor = Self.cursor(from: request)
+            if cursor == "page-2" {
+                page2Attempts += 1
+                if page2Attempts == 1 {
+                    #if canImport(Darwin)
+                    return .init(
+                        status: 200,
+                        headers: ["Content-Type": "application/json"],
+                        body: Data(Self.feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8),
+                        hold: hold
+                    )
+                    #else
+                    throw URLError(.cancelled)
+                    #endif
+                }
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8)
+                )
+            }
+            if cursor == "page-3" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["page-3"], nextCursor: nil).utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(ids: ["page-1"], nextCursor: "page-2").utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.posts.map(\.id), ["page-1"])
+
+        let loadMore = Task { await model.loadFeed(reset: false) }
+        #if canImport(Darwin)
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(model.isLoadingMore)
+        loadMore.cancel()
+        hold.signal()
+        #endif
+        await waitUntil { !model.isLoadingMore }
+        _ = await loadMore.result
+
+        XCTAssertFalse(model.isLoadingMore)
+        XCTAssertNil(model.bannerError)
+
+        if model.nextCursor != nil {
+            await model.loadFeed(reset: false)
+        }
+        XCTAssertFalse(model.isLoadingMore)
+        XCTAssertGreaterThan(model.posts.count, 1)
+    }
+
     func testPullToRefreshReloadsFeedAndRequestsCurationWhenUnlocked() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/refresh" {
