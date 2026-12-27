@@ -12,25 +12,27 @@ struct PostMediaSection: View {
     @State private var isPlayingDirectVideo = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if media.youtubeVideoID != nil, let embedURL = media.youtubeEmbedURL {
-                youtubeCard(embedURL: embedURL)
-            } else if let videoURL = media.directVideoURL {
-                directVideoCard(url: videoURL)
-            }
+        if media.hasMedia {
+            VStack(alignment: .leading, spacing: 8) {
+                if media.youtubeVideoID != nil, let embedURL = media.youtubeEmbedURL {
+                    youtubeCard(embedURL: embedURL)
+                } else if let videoURL = media.directVideoURL {
+                    directVideoCard(url: videoURL)
+                }
 
-            if media.imageURLs.count == 1, let url = media.imageURLs.first {
-                imageButton(url: url, index: 0, aspectRatio: 16 / 9)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                    }
-            } else if media.imageURLs.count > 1 {
-                imageGallery
+                if media.imageURLs.count == 1, let url = media.imageURLs.first {
+                    imageButton(url: url, index: 0, aspectRatio: 16 / 9)
+                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                        }
+                } else if media.imageURLs.count > 1 {
+                    imageGallery
+                }
             }
+            .onDisappear(perform: stopPlayback)
         }
-        .onDisappear(perform: stopPlayback)
     }
 
     @ViewBuilder

@@ -111,7 +111,12 @@ private struct ZoomableLightboxImage: View {
                 )
             }
             .onEnded { _ in
-                lastOffset = offset
+                if scale <= 1 {
+                    resetZoom()
+                } else {
+                    offset = clamped(offset, scale: scale, in: size)
+                    lastOffset = offset
+                }
             }
     }
 

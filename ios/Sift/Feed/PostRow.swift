@@ -50,7 +50,7 @@ struct PostRow: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Opens the original post")
 
-            if classifiedMedia.showsVideoCard || classifiedMedia.hasImages {
+            if classifiedMedia.hasMedia {
                 PostMediaSection(
                     media: classifiedMedia,
                     cornerRadius: 14,

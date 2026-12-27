@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Classified media for a feed post. Kept UIKit-free so `swift test` can run on Linux and macOS.
 public struct PostMedia: Equatable, Hashable, Sendable {
@@ -29,11 +32,17 @@ public struct PostMedia: Equatable, Hashable, Sendable {
     public var hasImages: Bool {
         !imageURLs.isEmpty
     }
+
+    public var hasMedia: Bool {
+        showsVideoCard || hasImages
+    }
 }
 
 public enum MediaClassifier: Sendable {
     public static let youtubeEmbedHost = "www.youtube-nocookie.com"
     public static let youtubeThumbnailHost = "i.ytimg.com"
+    public static let youtubeEmbedOrigin = "https://sift.yobrosoft.com"
+    public static let youtubeEmbedReferer = "https://sift.yobrosoft.com/"
 
     private static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "m3u8"]
     private static let youtubeIDLength = 11
@@ -171,7 +180,52 @@ public enum MediaClassifier: Sendable {
 
     public static func youtubeEmbedURL(for videoID: String) -> URL? {
         guard let id = validatedYouTubeID(videoID) else { return nil }
-        return URL(string: "https://\(youtubeEmbedHost)/embed/\(id)?playsinline=1&autoplay=1&rel=0")
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = youtubeEmbedHost
+        components.path = "/embed/\(id)"
+        components.queryItems = [
+            URLQueryItem(name: "playsinline", value: "1"),
+            URLQueryItem(name: "autoplay", value: "1"),
+            URLQueryItem(name: "rel", value: "0"),
+            URLQueryItem(name: "origin", value: youtubeEmbedOrigin),
+        ]
+        return components.url
+    }
+
+    public static func youtubeEmbedBaseURL() -> URL {
+        URL(string: youtubeEmbedOrigin)!
+    }
+
+    public static func youtubeEmbedRequest(for embedURL: URL) -> URLRequest {
+        var request = URLRequest(url: embedURL)
+        request.setValue(youtubeEmbedReferer, forHTTPHeaderField: "Referer")
+        return request
+    }
+
+    public static func youtubeEmbedHTML(for embedURL: URL) -> String {
+        let src = htmlEscaped(embedURL.absoluteString)
+        return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+        <meta name="referrer" content="strict-origin-when-cross-origin">
+        <style>
+          html, body { margin: 0; padding: 0; background: #000; height: 100%; overflow: hidden; }
+          iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+        </style>
+        </head>
+        <body>
+        <iframe src="\(src)"
+                allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                allowfullscreen
+                playsinline="1"
+                referrerpolicy="strict-origin-when-cross-origin">
+        </iframe>
+        </body>
+        </html>
+        """
     }
 
     public static func youtubeThumbnailURL(for videoID: String) -> URL? {
@@ -199,6 +253,15 @@ public enum MediaClassifier: Sendable {
 
     private static func firstPathComponent(_ path: String) -> String? {
         path.split(separator: "/", omittingEmptySubsequences: true).first.map(String.init)
+    }
+
+    private static func htmlEscaped(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
     }
 
     private static func pathExtension(of url: URL) -> String {

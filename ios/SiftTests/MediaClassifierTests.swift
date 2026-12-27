@@ -79,11 +79,15 @@ final class MediaClassifierTests: XCTestCase {
         XCTAssertNil(MediaClassifier.youtubeVideoID(from: URL(string: "https://user:secret@www.youtube.com/watch?v=dQw4w9WgXcQ")!))
     }
 
-    func testCanonicalEmbedAndFallbackThumbnailURLs() {
-        XCTAssertEqual(
-            MediaClassifier.youtubeEmbedURL(for: "dQw4w9WgXcQ")?.absoluteString,
-            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?playsinline=1&autoplay=1&rel=0"
-        )
+    func testCanonicalEmbedAndFallbackThumbnailURLs() throws {
+        let embedURL = try XCTUnwrap(MediaClassifier.youtubeEmbedURL(for: "dQw4w9WgXcQ"))
+        XCTAssertEqual(embedURL.host, "www.youtube-nocookie.com")
+        XCTAssertEqual(embedURL.path, "/embed/dQw4w9WgXcQ")
+        let embedItems = URLComponents(url: embedURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(embedItems.first(where: { $0.name == "playsinline" })?.value, "1")
+        XCTAssertEqual(embedItems.first(where: { $0.name == "autoplay" })?.value, "1")
+        XCTAssertEqual(embedItems.first(where: { $0.name == "rel" })?.value, "0")
+        XCTAssertEqual(embedItems.first(where: { $0.name == "origin" })?.value, "https://sift.yobrosoft.com")
         XCTAssertEqual(
             MediaClassifier.youtubeThumbnailURL(for: "dQw4w9WgXcQ")?.absoluteString,
             "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
@@ -149,10 +153,8 @@ final class MediaClassifierTests: XCTestCase {
         )
         let media = MediaClassifier.classify(post)
         XCTAssertEqual(media.youtubeVideoID, "dQw4w9WgXcQ")
-        XCTAssertEqual(
-            media.youtubeEmbedURL?.absoluteString,
-            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?playsinline=1&autoplay=1&rel=0"
-        )
+        XCTAssertEqual(media.youtubeEmbedURL, MediaClassifier.youtubeEmbedURL(for: "dQw4w9WgXcQ"))
+        XCTAssertTrue(media.hasMedia)
         XCTAssertEqual(
             media.posterURL?.absoluteString,
             "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
@@ -202,6 +204,35 @@ final class MediaClassifierTests: XCTestCase {
         XCTAssertEqual(media.directVideoURL?.absoluteString, "https://cdn.example/clip.m4v")
         XCTAssertNil(media.posterURL)
         XCTAssertTrue(media.imageURLs.isEmpty)
+    }
+
+    func testYouTubeEmbedRequestAndHTMLWrapperSendRefererAndOrigin() throws {
+        let embedURL = try XCTUnwrap(MediaClassifier.youtubeEmbedURL(for: "dQw4w9WgXcQ"))
+        let request = MediaClassifier.youtubeEmbedRequest(for: embedURL)
+        XCTAssertEqual(request.url, embedURL)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Referer"), "https://sift.yobrosoft.com/")
+        XCTAssertEqual(MediaClassifier.youtubeEmbedBaseURL().absoluteString, "https://sift.yobrosoft.com")
+
+        let html = MediaClassifier.youtubeEmbedHTML(for: embedURL)
+        XCTAssertTrue(html.contains("referrerpolicy=\"strict-origin-when-cross-origin\""))
+        XCTAssertTrue(html.contains("allow=\"autoplay; encrypted-media; picture-in-picture; fullscreen\""))
+        XCTAssertTrue(html.contains("allowfullscreen"))
+        XCTAssertTrue(html.contains("playsinline=\"1\""))
+        XCTAssertTrue(html.contains("origin=https://sift.yobrosoft.com") || html.contains("origin=https%3A%2F%2Fsift.yobrosoft.com"))
+        XCTAssertTrue(html.contains("/embed/dQw4w9WgXcQ"))
+        XCTAssertFalse(html.contains("<script"))
+    }
+
+    func testHasMediaIsFalseForTextOnlyPosts() {
+        let post = makePost(
+            url: "https://example.com/p/text",
+            thumbnailURL: nil,
+            mediaURLs: []
+        )
+        let media = MediaClassifier.classify(post)
+        XCTAssertFalse(media.hasMedia)
+        XCTAssertFalse(media.showsVideoCard)
+        XCTAssertFalse(media.hasImages)
     }
 
     func testEmptyThumbnailStringIsTreatedAsMissing() {

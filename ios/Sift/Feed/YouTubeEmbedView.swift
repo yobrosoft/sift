@@ -1,3 +1,4 @@
+import SiftCore
 import SwiftUI
 import WebKit
 
@@ -44,7 +45,10 @@ struct YouTubeEmbedView: UIViewRepresentable {
 
         func loadEmbed(_ embedURL: URL, in webView: WKWebView) {
             loadedURL = embedURL
-            webView.loadHTMLString(Self.embedHTML(for: embedURL), baseURL: Self.refererBaseURL)
+            webView.loadHTMLString(
+                MediaClassifier.youtubeEmbedHTML(for: embedURL),
+                baseURL: MediaClassifier.youtubeEmbedBaseURL()
+            )
         }
 
         func stopPlayback(in webView: WKWebView) {
@@ -79,36 +83,6 @@ struct YouTubeEmbedView: UIViewRepresentable {
             nil
         }
 
-        static var refererBaseURL: URL {
-            let bundleID = Bundle.main.bundleIdentifier ?? "com.yobrosoft.sift"
-            return URL(string: "https://\(bundleID)") ?? URL(string: "https://com.yobrosoft.sift")!
-        }
-
-        static func embedHTML(for embedURL: URL) -> String {
-            let src = htmlEscaped(embedURL.absoluteString)
-            return """
-            <!DOCTYPE html>
-            <html>
-            <head>
-            <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-            <meta name="referrer" content="strict-origin-when-cross-origin">
-            <style>
-              html, body { margin: 0; padding: 0; background: #000; height: 100%; overflow: hidden; }
-              iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
-            </style>
-            </head>
-            <body>
-            <iframe src="\(src)"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-                    allowfullscreen
-                    playsinline
-                    referrerpolicy="strict-origin-when-cross-origin">
-            </iframe>
-            </body>
-            </html>
-            """
-        }
-
         static func allowsNavigation(to url: URL) -> Bool {
             if url.absoluteString == "about:blank" {
                 return true
@@ -122,7 +96,7 @@ struct YouTubeEmbedView: UIViewRepresentable {
             while host.hasSuffix(".") {
                 host.removeLast()
             }
-            if let refererHost = refererBaseURL.host?.lowercased(), host == refererHost {
+            if host == MediaClassifier.youtubeEmbedBaseURL().host?.lowercased() {
                 return true
             }
             let allowedSuffixes = [
@@ -140,15 +114,6 @@ struct YouTubeEmbedView: UIViewRepresentable {
             return allowedSuffixes.contains { suffix in
                 host == suffix || host.hasSuffix(".\(suffix)")
             }
-        }
-
-        private static func htmlEscaped(_ raw: String) -> String {
-            raw
-                .replacingOccurrences(of: "&", with: "&amp;")
-                .replacingOccurrences(of: "\"", with: "&quot;")
-                .replacingOccurrences(of: "'", with: "&#39;")
-                .replacingOccurrences(of: "<", with: "&lt;")
-                .replacingOccurrences(of: ">", with: "&gt;")
         }
     }
 }
