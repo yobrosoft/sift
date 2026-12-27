@@ -113,16 +113,13 @@ public struct AppleIntelligenceDecisionEngine: PostDecisionEngine, Sendable {
             instructions: DecisionPromptBuilder.sessionInstructions
         )
         let prompt = DecisionPromptBuilder.prompt(for: candidate, instructions: instructions)
-        let response = try await session.respond(
-            to: prompt,
-            generating: GeneratedCandidateDecision.self
-        )
-        let output = response.content
+        let response = try await session.respond(to: prompt)
+        let parsed = try DecisionPromptBuilder.parseResponse(response.content)
         return CandidateDecision(
             candidate: candidate,
-            keep: output.keep,
+            keep: parsed.keep,
             summary: DecisionPromptBuilder.trimmedSummary(
-                output.summary,
+                parsed.summary,
                 fallback: candidate.title
             )
         )
@@ -150,25 +147,25 @@ public struct AppleIntelligenceDecisionEngine: PostDecisionEngine, Sendable {
     ) -> String {
         switch error {
         case .guardrailViolation:
-            return "guardrailViolation"
+            return "safety guardrail"
         case .exceededContextWindowSize:
-            return "exceededContextWindowSize"
+            return "context limit"
         case .unsupportedLanguageOrLocale:
-            return "unsupportedLanguageOrLocale"
+            return "unsupported language"
         case .assetsUnavailable:
-            return "assetsUnavailable"
+            return "model assets unavailable"
         case .decodingFailure:
-            return "decodingFailure"
+            return "decoding error"
         case .concurrentRequests:
-            return "concurrentRequests"
+            return "concurrent request limit"
         case .rateLimited:
-            return "rateLimited"
+            return "rate limit"
         case .unsupportedGuide:
-            return "unsupportedGuide"
+            return "unsupported schema"
         case .refusal:
-            return "refusal"
+            return "model refusal"
         @unknown default:
-            return boundedErrorDescription(error.localizedDescription)
+            return "generation error"
         }
     }
     #endif
@@ -198,15 +195,3 @@ public struct AppleIntelligenceDecisionEngine: PostDecisionEngine, Sendable {
         return String(collapsed.prefix(limit))
     }
 }
-
-#if canImport(FoundationModels)
-@available(iOS 26, macOS 26, *)
-@Generable
-private struct GeneratedCandidateDecision {
-    @Guide(description: "True when the candidate matches the user's preferences.")
-    var keep: Bool
-
-    @Guide(description: "A 1-2 sentence summary of the candidate post.")
-    var summary: String
-}
-#endif
