@@ -44,6 +44,8 @@ final class AppModel {
     var decisionModelMode: DecisionModelMode
     var feedSources: [FeedSource]
     var posts: [Post] = []
+    /// Newly arrived posts held off the visible timeline until the user taps the pill.
+    var pendingPosts: [Post] = []
     var nextCursor: String?
     var feedFilter: FeedFilter = .all
     var feedState: LoadState = .idle
@@ -81,17 +83,24 @@ final class AppModel {
     private let refreshPollInterval: TimeInterval
     private let refreshSafetyTimeout: TimeInterval
     private let refreshClock: any RefreshClock
+    /// Active-session silent refresh cadence. Default is 7 minutes.
+    let backgroundRefreshInterval: TimeInterval
     private var settingsGeneration = 0
     private var feedGeneration = 0
     private var feedSourcesUserID: String?
     private var refreshPollGeneration = 0
     private var refreshLockGeneration = 0
     private var refreshRequestInFlight = false
+    private var backgroundCheckInFlight = false
+    private var backgroundRefreshLoopGeneration = 0
+    private var isSceneActive = false
+    private var lastBackgroundCheckElapsed: TimeInterval?
     /// Held off the main actor so `deinit` can cancel polling on Swift toolchains
     /// that do not support `isolated deinit`.
     nonisolated private let refreshPollTaskBox = RefreshPollTaskBox()
     nonisolated private let onDeviceRefreshTaskBox = RefreshPollTaskBox()
     nonisolated private let pullRefreshTaskBox = RefreshPollTaskBox()
+    nonisolated private let backgroundRefreshTaskBox = RefreshPollTaskBox()
     private var refreshSnapshot: RefreshFeedSnapshot?
     private var localPosts: [Post] = []
 
@@ -102,6 +111,7 @@ final class AppModel {
         refreshPollInterval: TimeInterval = 5,
         refreshSafetyTimeout: TimeInterval = 90,
         refreshClock: any RefreshClock = SystemRefreshClock(),
+        backgroundRefreshInterval: TimeInterval = 420,
         feedSourceFetcher: any FeedSourceFetching = FeedSourceFetcher(),
         decisionEngine: any PostDecisionEngine = AppleIntelligenceDecisionEngine()
     ) {
@@ -116,6 +126,7 @@ final class AppModel {
         self.refreshPollInterval = refreshPollInterval
         self.refreshSafetyTimeout = refreshSafetyTimeout
         self.refreshClock = refreshClock
+        self.backgroundRefreshInterval = backgroundRefreshInterval
         self.settings = (try? self.settingsStore.load()) ?? AppSettings()
         self.decisionModelMode = self.settingsStore.loadDecisionModelMode()
         self.feedSources = []
@@ -127,6 +138,7 @@ final class AppModel {
         refreshPollTaskBox.cancel()
         onDeviceRefreshTaskBox.cancel()
         pullRefreshTaskBox.cancel()
+        backgroundRefreshTaskBox.cancel()
     }
 
     var hasBackendURL: Bool { settings.isConfigured }
@@ -285,6 +297,7 @@ final class AppModel {
             await reloadFeedSourcesForAuthenticatedUser()
             isCheckingOnboarding = true
             await loadAuthenticatedContent()
+            startBackgroundRefreshLoopIfNeeded()
         } catch {
             isSignedIn = false
             signInError = error.localizedDescription
@@ -320,12 +333,14 @@ final class AppModel {
         await reloadFeedSourcesForAuthenticatedUser()
         isCheckingOnboarding = true
         await loadAuthenticatedContent()
+        startBackgroundRefreshLoopIfNeeded()
     }
 
     func loadFeed(reset: Bool, preserveBannerError: Bool = false) async {
         guard isConfigured else {
             feedState = .idle
             posts = []
+            pendingPosts = []
             nextCursor = nil
             feedFilter = .all
             feedPagingPaused = false
@@ -363,9 +378,11 @@ final class AppModel {
             ) else { return }
             if reset {
                 posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
+                pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
             } else {
                 posts = LocalPostMerge.appending(page.posts, onto: posts)
                 posts = LocalPostMerge.appending(localPosts, onto: posts)
+                pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
             }
             nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
             if reset {
@@ -398,6 +415,84 @@ final class AppModel {
                 }
             }
         }
+    }
+
+    /// Silent, non-destructive fetch that buffers genuinely new posts into
+    /// `pendingPosts` without mutating the visible feed or showing errors.
+    func checkForNewPostsInBackground() async {
+        guard isConfigured, isSignedIn, !needsOnboarding else { return }
+        guard !backgroundCheckInFlight else { return }
+        backgroundCheckInFlight = true
+        defer { backgroundCheckInFlight = false }
+
+        let session = settingsGeneration
+
+        do {
+            let page = try await makeClient().fetchFeed(
+                limit: SiftAPIClient.defaultFeedLimit,
+                cursor: nil
+            )
+            guard session == settingsGeneration, isSignedIn else { return }
+            pendingPosts = PendingFeedQueue.enqueue(
+                incoming: page.posts,
+                visible: posts,
+                existingPending: pendingPosts
+            )
+        } catch {
+            guard session == settingsGeneration else { return }
+            if isSessionExpired(error) {
+                applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
+                return
+            }
+            // Swallow transport and server errors so a background poll never
+            // interrupts reading with a banner or a failed feed state.
+        }
+
+        if decisionModelMode == .appleIntelligence {
+            await bufferOnDevicePostsInBackground(session: session)
+        }
+
+        lastBackgroundCheckElapsed = refreshClock.monotonicElapsed
+    }
+
+    /// Merges `pendingPosts` into the visible feed, preserving on-device posts
+    /// and enforcing the 200-post cap, then clears the pending buffer.
+    func applyPendingPosts() {
+        guard !pendingPosts.isEmpty else { return }
+        let incoming = pendingPosts
+        persistLocalPostsFromPending(incoming)
+        let visibleWithLocal = LocalPostMerge.merge(backend: posts, local: localPosts)
+        posts = PendingFeedQueue.merge(pending: incoming, visible: visibleWithLocal)
+        pendingPosts = []
+        if !posts.isEmpty {
+            feedState = .loaded
+            awaitingFirstCuration = false
+        }
+    }
+
+    /// Observes scene activity so the polite refresh loop pauses in background
+    /// and resumes without an immediate duplicate fetch on a quick app switch.
+    func setScenePhaseActive(_ active: Bool) {
+        isSceneActive = active
+        if active {
+            startBackgroundRefreshLoopIfNeeded()
+        } else {
+            stopBackgroundRefreshLoop()
+        }
+    }
+
+    func startBackgroundRefreshLoopIfNeeded() {
+        guard isSceneActive, isConfigured, isSignedIn, !needsOnboarding else { return }
+        backgroundRefreshLoopGeneration += 1
+        let generation = backgroundRefreshLoopGeneration
+        backgroundRefreshTaskBox.replace(with: Task { [weak self] in
+            await self?.runBackgroundRefreshLoop(generation: generation)
+        })
+    }
+
+    func stopBackgroundRefreshLoop() {
+        backgroundRefreshLoopGeneration += 1
+        backgroundRefreshTaskBox.cancel()
     }
 
     func loadMoreIfNeeded(current post: Post) async {
@@ -693,6 +788,7 @@ final class AppModel {
         }
 
         await loadFeed(reset: true, preserveBannerError: true)
+        startBackgroundRefreshLoopIfNeeded()
     }
 
     @discardableResult
@@ -916,6 +1012,110 @@ final class AppModel {
         try? settingsStore.saveLocalPosts(localPosts, forUserID: userID)
     }
 
+    private func persistLocalPostsFromPending(_ incoming: [Post]) {
+        let localIncoming = incoming.filter { $0.id.hasPrefix(LocalPostID.prefix) }
+        guard !localIncoming.isEmpty else { return }
+        var seen = Set(localPosts.map { LocalPostID.canonicalKey(for: $0.url) })
+        var merged = localPosts
+        for post in localIncoming {
+            let key = LocalPostID.canonicalKey(for: post.url)
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            merged.insert(post, at: 0)
+        }
+        localPosts = Array(merged.prefix(DecisionEngineLimits.maxLocalPosts))
+        persistLocalPosts()
+    }
+
+    private func runBackgroundRefreshLoop(generation: Int) async {
+        while !Task.isCancelled {
+            guard generation == backgroundRefreshLoopGeneration, isSceneActive else { return }
+
+            let interval = backgroundRefreshInterval
+            let elapsedSinceLast: TimeInterval
+            if let lastBackgroundCheckElapsed {
+                elapsedSinceLast = refreshClock.monotonicElapsed - lastBackgroundCheckElapsed
+            } else {
+                elapsedSinceLast = 0
+            }
+            let remaining = lastBackgroundCheckElapsed == nil
+                ? interval
+                : max(0, interval - elapsedSinceLast)
+
+            if remaining > 0 {
+                do {
+                    try await refreshClock.sleep(for: remaining)
+                } catch {
+                    return
+                }
+            }
+
+            guard !Task.isCancelled,
+                  generation == backgroundRefreshLoopGeneration,
+                  isSceneActive
+            else { return }
+
+            await checkForNewPostsInBackground()
+        }
+    }
+
+    private func bufferOnDevicePostsInBackground(session: Int) async {
+        guard session == settingsGeneration, isSignedIn else { return }
+        let enabledSources = feedSources.filter(\.isEnabled)
+        let fetchableSources = enabledSources.filter { $0.kind == .hackernews || $0.kind == .youtube }
+        guard !fetchableSources.isEmpty else { return }
+
+        let fetchResult: FeedSourceFetchResult
+        do {
+            fetchResult = try await feedSourceFetcher.fetchCandidates(
+                from: fetchableSources,
+                limit: SourceFetchLimits.defaultLimit
+            )
+        } catch {
+            return
+        }
+        guard session == settingsGeneration, isSignedIn else { return }
+
+        let existingKeys = Set(
+            (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
+        )
+        let unseenCandidates = DecisionPromptBuilder.boundedCandidates(
+            fetchResult.candidates,
+            excludingCanonicalKeys: existingKeys
+        )
+        guard !unseenCandidates.isEmpty else { return }
+
+        let decisions: [CandidateDecision]
+        do {
+            decisions = try await decisionEngine.decide(
+                candidates: unseenCandidates,
+                instructions: currentCurationInstructions()
+            )
+        } catch {
+            return
+        }
+        guard session == settingsGeneration, isSignedIn else { return }
+
+        let curatedAt = Date()
+        var mergedKeys = existingKeys
+        var newPosts: [Post] = []
+        for decision in decisions where decision.keep {
+            let post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
+            let key = LocalPostID.canonicalKey(for: post.url)
+            if mergedKeys.contains(key) {
+                continue
+            }
+            mergedKeys.insert(key)
+            newPosts.append(post)
+        }
+        guard !newPosts.isEmpty else { return }
+        pendingPosts = PendingFeedQueue.enqueue(
+            incoming: newPosts,
+            visible: posts,
+            existingPending: pendingPosts
+        )
+    }
+
     private static func statusWithPartialFetchNote(_ status: String, errors: [SourceFetchFailure]) -> String {
         guard !errors.isEmpty else { return status }
         let prefix = status.hasSuffix(".") ? status : "\(status)."
@@ -1021,6 +1221,7 @@ final class AppModel {
                 feedGeneration += 1
                 isLoadingMore = false
                 posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
+                pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
                 nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
                 feedState = .loaded
                 if !posts.isEmpty {
@@ -1127,9 +1328,13 @@ final class AppModel {
         pullRefreshTaskBox.cancel()
         cancelOnDeviceRefresh(clearStatus: true)
         cancelRefreshPollingAndClearLock()
+        stopBackgroundRefreshLoop()
+        backgroundCheckInFlight = false
+        lastBackgroundCheckElapsed = nil
         clearFeedSources()
         localPosts = []
         posts = []
+        pendingPosts = []
         nextCursor = nil
         feedFilter = .all
         feedPagingPaused = false

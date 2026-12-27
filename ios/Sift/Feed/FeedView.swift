@@ -109,31 +109,78 @@ struct FeedView: View {
                 }
             }
         } else {
-            List {
-                ForEach(model.visiblePosts) { post in
-                    PostRow(post: post) {
-                        model.openPost(post)
+            ScrollViewReader { proxy in
+                List {
+                    Color.clear
+                        .frame(height: 0)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .id(Self.feedTopAnchorID)
+                        .accessibilityHidden(true)
+                    ForEach(model.visiblePosts) { post in
+                        PostRow(post: post) {
+                            model.openPost(post)
+                        }
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowSeparator(post.platform == .jack ? .hidden : .visible)
+                        .listRowBackground(Color.clear)
+                        .task {
+                            await model.loadMoreIfNeeded(current: post)
+                        }
                     }
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                    .listRowSeparator(post.platform == .jack ? .hidden : .visible)
-                    .listRowBackground(Color.clear)
-                    .task {
-                        await model.loadMoreIfNeeded(current: post)
+                    if model.isLoadingMore {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
+                        }
+                        .listRowSeparator(.hidden)
                     }
                 }
-                if model.isLoadingMore {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                        Spacer()
-                    }
-                    .listRowSeparator(.hidden)
+                .listStyle(.plain)
+                .refreshable {
+                    await model.refreshFeedFromPull()
+                }
+                .overlay(alignment: .top) {
+                    newPostsPill(proxy: proxy)
                 }
             }
-            .listStyle(.plain)
-            .refreshable {
-                await model.refreshFeedFromPull()
+        }
+    }
+
+    @ViewBuilder
+    private func newPostsPill(proxy: ScrollViewProxy) -> some View {
+        let count = model.pendingPosts.count
+        if count > 0 {
+            Button {
+                model.applyPendingPosts()
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                    proxy.scrollTo(Self.feedTopAnchorID, anchor: .top)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.up")
+                        .font(.caption.weight(.bold))
+                    Text(PendingFeedQueue.pillLabel(forCount: count))
+                        .font(.subheadline.weight(.semibold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .foregroundStyle(.white)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.accentColor)
+                        .shadow(color: Color.black.opacity(0.16), radius: 8, y: 3)
+                )
             }
+            .buttonStyle(.plain)
+            .padding(.top, 10)
+            .accessibilityLabel(PendingFeedQueue.pillLabel(forCount: count))
+            .accessibilityHint("Shows new posts and scrolls to the top of the feed")
+            .accessibilityAddTraits(.isButton)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .animation(.spring(response: 0.38, dampingFraction: 0.86), value: count)
         }
     }
 
@@ -146,4 +193,6 @@ struct FeedView: View {
             await model.refreshFeedFromPull()
         }
     }
+
+    private static let feedTopAnchorID = "feed-top-anchor"
 }
