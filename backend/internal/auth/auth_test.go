@@ -173,6 +173,8 @@ func TestRoleAllowsLeastPrivilegeMatrix(t *testing.T) {
 		{http.MethodPost, "/v1/posts"},
 		{http.MethodGet, "/v1/instructions"},
 		{http.MethodPut, "/v1/instructions"},
+		{http.MethodGet, "/v1/leads"},
+		{http.MethodPut, "/v1/leads"},
 		{http.MethodPost, "/v1/refresh"},
 		{http.MethodGet, "/v1/unknown"},
 	}
@@ -182,12 +184,15 @@ func TestRoleAllowsLeastPrivilegeMatrix(t *testing.T) {
 			{http.MethodPost, "/v1/posts"}:       true,
 			{http.MethodGet, "/v1/instructions"}: true,
 			{http.MethodPut, "/v1/instructions"}: true,
+			{http.MethodGet, "/v1/leads"}:        true,
+			{http.MethodPut, "/v1/leads"}:        true,
 			{http.MethodPost, "/v1/refresh"}:     true,
 			{http.MethodGet, "/v1/unknown"}:      true,
 		},
 		RoleCurator: {
 			{http.MethodPost, "/v1/posts"}:       true,
 			{http.MethodGet, "/v1/instructions"}: true,
+			{http.MethodGet, "/v1/leads"}:        true,
 		},
 		RoleProbe: {
 			{http.MethodGet, "/v1/feed"}: true,

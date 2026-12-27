@@ -36,6 +36,8 @@ type Options struct {
 	Clock                Clock
 	RefreshCooldown      time.Duration
 	PostTTL              time.Duration
+	LeadTTL              time.Duration
+	LeadMaxTTL           time.Duration
 	FeedDefaultLimit     int
 	FeedMaxLimit         int
 	ReadyTimeout         time.Duration
@@ -56,6 +58,8 @@ type Server struct {
 	clock                Clock
 	refreshCooldown      time.Duration
 	postTTL              time.Duration
+	leadTTL              time.Duration
+	leadMaxTTL           time.Duration
 	feedDefaultLimit     int
 	feedMaxLimit         int
 	readyTimeout         time.Duration
@@ -82,6 +86,15 @@ func NewServer(opts Options) *Server {
 	}
 	if opts.PostTTL <= 0 {
 		opts.PostTTL = 168 * time.Hour
+	}
+	if opts.LeadTTL <= 0 {
+		opts.LeadTTL = 7 * 24 * time.Hour
+	}
+	if opts.LeadMaxTTL <= 0 {
+		opts.LeadMaxTTL = 14 * 24 * time.Hour
+	}
+	if opts.LeadMaxTTL < opts.LeadTTL {
+		opts.LeadMaxTTL = opts.LeadTTL
 	}
 	if opts.FeedDefaultLimit <= 0 {
 		opts.FeedDefaultLimit = 20
@@ -111,6 +124,8 @@ func NewServer(opts Options) *Server {
 		clock:                opts.Clock,
 		refreshCooldown:      opts.RefreshCooldown,
 		postTTL:              opts.PostTTL,
+		leadTTL:              opts.LeadTTL,
+		leadMaxTTL:           opts.LeadMaxTTL,
 		feedDefaultLimit:     opts.FeedDefaultLimit,
 		feedMaxLimit:         opts.FeedMaxLimit,
 		readyTimeout:         opts.ReadyTimeout,
@@ -134,6 +149,8 @@ func NewServer(opts Options) *Server {
 	v1.Handle("POST /v1/posts", auth.RequireRoles(auth.RoleUser, auth.RoleCurator)(http.HandlerFunc(s.handleUpsertPosts)))
 	v1.Handle("GET /v1/instructions", auth.RequireRoles(auth.RoleUser, auth.RoleCurator)(http.HandlerFunc(s.handleGetInstructions)))
 	v1.Handle("PUT /v1/instructions", auth.RequireRoles(auth.RoleUser)(http.HandlerFunc(s.handlePutInstructions)))
+	v1.Handle("GET /v1/leads", auth.RequireRoles(auth.RoleUser, auth.RoleCurator)(http.HandlerFunc(s.handleGetLeads)))
+	v1.Handle("PUT /v1/leads", auth.RequireRoles(auth.RoleUser)(http.HandlerFunc(s.handlePutLeads)))
 	v1.Handle("POST /v1/refresh", auth.RequireRoles(auth.RoleUser)(http.HandlerFunc(s.handleRefresh)))
 	mux.Handle("/v1/", s.auth.Wrap(auth.RestrictRoles(v1)))
 
@@ -223,8 +240,19 @@ func writeError(w http.ResponseWriter, status int, message string) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return decodeJSONWith(w, r, dst, false)
+}
+
+func decodeJSONStrict(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return decodeJSONWith(w, r, dst, true)
+}
+
+func decodeJSONWith(w http.ResponseWriter, r *http.Request, dst any, strict bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	dec := json.NewDecoder(r.Body)
+	if strict {
+		dec.DisallowUnknownFields()
+	}
 	if err := dec.Decode(dst); err != nil {
 		var maxBytes *http.MaxBytesError
 		if errors.As(err, &maxBytes) {
