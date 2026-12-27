@@ -35,6 +35,8 @@ type Store interface {
 	UpsertPosts(ctx context.Context, userID string, posts []model.Post) error
 	GetInstructions(ctx context.Context, userID string) (model.Instructions, error)
 	PutInstructions(ctx context.Context, userID string, instructions string, updatedAt time.Time) (model.Instructions, error)
+	GetLeads(ctx context.Context, userID string) (model.Leads, error)
+	PutLeads(ctx context.Context, userID string, leads []model.Lead, updatedAt time.Time) (model.Leads, error)
 	BeginRefresh(ctx context.Context, userID string, now time.Time, cooldown time.Duration) error
 	AbortRefresh(ctx context.Context, userID string, claimedAt time.Time) error
 	CreateSession(ctx context.Context, session Session) error

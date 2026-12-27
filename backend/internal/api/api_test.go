@@ -1295,6 +1295,10 @@ func TestRoleScopedKeysEndpointMatrix(t *testing.T) {
 		}, http.StatusOK},
 		{http.MethodGet, "/v1/instructions", nil, http.StatusOK},
 		{http.MethodPut, "/v1/instructions", map[string]any{"instructions": "matrix"}, http.StatusOK},
+		{http.MethodGet, "/v1/leads", nil, http.StatusOK},
+		{http.MethodPut, "/v1/leads", map[string]any{
+			"leads": []map[string]any{{"kind": "xHandle", "value": "@ada", "weight": 0.9}},
+		}, http.StatusOK},
 		{http.MethodPost, "/v1/refresh", map[string]any{}, http.StatusAccepted},
 	}
 	allowed := map[string]map[string]bool{
@@ -1303,11 +1307,14 @@ func TestRoleScopedKeysEndpointMatrix(t *testing.T) {
 			"POST /v1/posts":       true,
 			"GET /v1/instructions": true,
 			"PUT /v1/instructions": true,
+			"GET /v1/leads":        true,
+			"PUT /v1/leads":        true,
 			"POST /v1/refresh":     true,
 		},
 		curatorKey: {
 			"POST /v1/posts":       true,
 			"GET /v1/instructions": true,
+			"GET /v1/leads":        true,
 		},
 		probeKey: {
 			"GET /v1/feed": true,

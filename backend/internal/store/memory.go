@@ -24,6 +24,8 @@ type memoryUser struct {
 	posts           map[string]model.Post
 	instructions    model.Instructions
 	hasInstructions bool
+	leads           model.Leads
+	hasLeads        bool
 }
 
 func NewMemory() *Memory {
@@ -129,6 +131,27 @@ func (m *Memory) PutInstructions(_ context.Context, userID string, instructions 
 	u.instructions.UpdatedAt = model.TimePtr(updatedAt)
 	u.hasInstructions = true
 	return cloneInstructions(u.instructions), nil
+}
+
+func (m *Memory) GetLeads(_ context.Context, userID string) (model.Leads, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u := m.userLocked(userID)
+	if !u.hasLeads {
+		return model.Leads{Leads: []model.Lead{}}, nil
+	}
+	return activeLeadsDocument(u.leads, clockNow(m.now)), nil
+}
+
+func (m *Memory) PutLeads(_ context.Context, userID string, leads []model.Lead, updatedAt time.Time) (model.Leads, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u := m.userLocked(userID)
+	u.leads = storedLeadsDocument(leads, updatedAt)
+	u.hasLeads = true
+	return activeLeadsDocument(u.leads, clockNow(m.now)), nil
 }
 
 func (m *Memory) BeginRefresh(_ context.Context, userID string, now time.Time, cooldown time.Duration) error {

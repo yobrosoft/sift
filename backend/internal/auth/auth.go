@@ -80,7 +80,8 @@ func RoleAllows(role Role, method, path string) bool {
 		return true
 	case RoleCurator:
 		return (method == http.MethodPost && path == "/v1/posts") ||
-			(method == http.MethodGet && path == "/v1/instructions")
+			(method == http.MethodGet && path == "/v1/instructions") ||
+			(method == http.MethodGet && path == "/v1/leads")
 	case RoleProbe:
 		return method == http.MethodGet && path == "/v1/feed"
 	default:

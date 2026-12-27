@@ -47,6 +47,19 @@ func (s *Firestore) instructionsDoc(userID string) *firestore.DocumentRef {
 	return s.client.Collection("users").Doc(userID).Collection("config").Doc("instructions")
 }
 
+func (s *Firestore) leadsDoc(userID string) *firestore.DocumentRef {
+	return s.client.Doc(leadsDocumentPath(userID))
+}
+
+// SetNow overrides the clock used to hide expired posts and leads.
+func (s *Firestore) SetNow(now func() time.Time) {
+	if now == nil {
+		s.now = time.Now
+		return
+	}
+	s.now = now
+}
+
 func (s *Firestore) sessionDoc(tokenHash string) *firestore.DocumentRef {
 	return s.client.Collection("sessions").Doc(tokenHash)
 }
@@ -164,6 +177,32 @@ func (s *Firestore) PutInstructions(ctx context.Context, userID string, instruct
 		return model.Instructions{}, fmt.Errorf("put instructions: %w", err)
 	}
 	return out, nil
+}
+
+func (s *Firestore) GetLeads(ctx context.Context, userID string) (model.Leads, error) {
+	snap, err := s.leadsDoc(userID).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return model.Leads{Leads: []model.Lead{}}, nil
+		}
+		return model.Leads{}, fmt.Errorf("get leads: %w", err)
+	}
+	if !snap.Exists() {
+		return model.Leads{Leads: []model.Lead{}}, nil
+	}
+	var doc model.Leads
+	if err := snap.DataTo(&doc); err != nil {
+		return model.Leads{}, fmt.Errorf("decode leads: %w", err)
+	}
+	return activeLeadsDocument(doc, clockNow(s.now)), nil
+}
+
+func (s *Firestore) PutLeads(ctx context.Context, userID string, leads []model.Lead, updatedAt time.Time) (model.Leads, error) {
+	doc := storedLeadsDocument(leads, updatedAt)
+	if _, err := s.leadsDoc(userID).Set(ctx, doc); err != nil {
+		return model.Leads{}, fmt.Errorf("put leads: %w", err)
+	}
+	return activeLeadsDocument(doc, clockNow(s.now)), nil
 }
 
 func (s *Firestore) BeginRefresh(ctx context.Context, userID string, now time.Time, cooldown time.Duration) error {
