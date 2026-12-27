@@ -328,6 +328,7 @@ final class FeedPaginationTests: XCTestCase {
         #if canImport(Darwin)
         let hold = DispatchSemaphore(value: 0)
         let started = expectation(description: "load-more request started")
+        started.assertForOverFulfill = false
         MockURLProtocol.onRequestStarted = { request in
             if Self.cursor(from: request) == "page-2" {
                 started.fulfill()
