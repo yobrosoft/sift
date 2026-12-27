@@ -6,10 +6,14 @@ struct PostMediaSection: View {
     let media: PostMedia
     var cornerRadius: CGFloat = 14
     var onOpenLightbox: (Int) -> Void
+    var onVideoStarted: () -> Void = {}
+    var onVideoStopped: () -> Void = {}
+    var onVideoThreshold: () -> Void = {}
 
     @State private var isPlayingYouTube = false
     @State private var player: AVPlayer?
     @State private var isPlayingDirectVideo = false
+    @State private var watchTask: Task<Void, Never>?
 
     var body: some View {
         if media.hasMedia {
@@ -182,6 +186,7 @@ struct PostMediaSection: View {
     private func startPlayback() {
         if media.youtubeVideoID != nil {
             isPlayingYouTube = true
+            beginWatchTracking()
             return
         }
         if let url = media.directVideoURL {
@@ -194,12 +199,31 @@ struct PostMediaSection: View {
         player = avPlayer
         isPlayingDirectVideo = true
         avPlayer.play()
+        beginWatchTracking()
+    }
+
+    private func beginWatchTracking() {
+        onVideoStarted()
+        watchTask?.cancel()
+        watchTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(EngagementLimits.videoWatchSeconds + 0.05))
+            guard !Task.isCancelled else { return }
+            if isPlayingYouTube || isPlayingDirectVideo {
+                onVideoThreshold()
+            }
+        }
     }
 
     private func stopPlayback() {
+        let wasPlaying = isPlayingYouTube || isPlayingDirectVideo
+        watchTask?.cancel()
+        watchTask = nil
         isPlayingYouTube = false
         isPlayingDirectVideo = false
         player?.pause()
         player = nil
+        if wasPlaying {
+            onVideoStopped()
+        }
     }
 }
