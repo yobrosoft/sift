@@ -54,6 +54,19 @@ final class UISnapshotTests: XCTestCase {
             root: SettingsView()
                 .environment(model)
         )
+
+        let pendingModel = makePreviewModel()
+        pendingModel.pendingPosts = pendingShowcasePosts()
+        pendingModel.setFeedFilter(.all)
+        try writeSnapshot(
+            named: "feed-new-posts-pill.png",
+            directory: directory,
+            root: NavigationStack {
+                FeedView()
+            }
+            .environment(pendingModel)
+            .environment(\.feedSnapshotImages, images)
+        )
     }
 
     private func makePreviewModel(posts: [Post]? = nil) -> AppModel {
@@ -118,6 +131,23 @@ final class UISnapshotTests: XCTestCase {
                 curatedAt: now
             ),
         ]
+    }
+
+    private func pendingShowcasePosts() -> [Post] {
+        let now = Date()
+        return (1...4).map { index in
+            Post(
+                id: "pending-\(index)",
+                platform: .web,
+                url: URL(string: "https://example.com/pending/\(index)")!,
+                authorName: "Ada Lovelace",
+                authorHandle: "ada",
+                title: "Pending story \(index)",
+                summary: "A newly curated post waiting in the pending queue.",
+                publishedAt: now.addingTimeInterval(TimeInterval(-60 * index)),
+                curatedAt: now.addingTimeInterval(TimeInterval(index))
+            )
+        }
     }
 
     private func mediaShowcasePosts() -> [Post] {

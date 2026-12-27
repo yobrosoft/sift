@@ -76,6 +76,10 @@
 		BEEF00000000000000000004 /* YouTubeEmbedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeEmbedView.swift; sourceTree = "<group>"; };
 		BEEF00000000000000000005 /* ImageLightbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageLightbox.swift; sourceTree = "<group>"; };
 		BEEF00000000000000000006 /* PostMediaSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostMediaSection.swift; sourceTree = "<group>"; };
+		A40FEED00000000000000001 /* PendingFeedQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingFeedQueue.swift; sourceTree = "<group>"; };
+		A40FEED00000000000000003 /* BackgroundAppRefresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundAppRefresh.swift; sourceTree = "<group>"; };
+		A40FEED00000000000000005 /* PendingFeedQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingFeedQueueTests.swift; sourceTree = "<group>"; };
+		A40FEED00000000000000007 /* PendingPostsAppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingPostsAppModelTests.swift; sourceTree = "<group>"; };
 		C0FFEE000000000000000004 /* Sift.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Sift.entitlements; sourceTree = "<group>"; };
 		C0FFEE000000000000000005 /* AuthSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionTests.swift; sourceTree = "<group>"; };
 		B9C33CFCB22C810D1D92D03B /* libSiftCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libSiftCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -125,6 +129,10 @@
 		BEEF00000000000000000014 /* YouTubeEmbedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEEF00000000000000000004 /* YouTubeEmbedView.swift */; };
 		BEEF00000000000000000015 /* ImageLightbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEEF00000000000000000005 /* ImageLightbox.swift */; };
 		BEEF00000000000000000016 /* PostMediaSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEEF00000000000000000006 /* PostMediaSection.swift */; };
+		A40FEED00000000000000002 /* PendingFeedQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40FEED00000000000000001 /* PendingFeedQueue.swift */; };
+		A40FEED00000000000000004 /* BackgroundAppRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40FEED00000000000000003 /* BackgroundAppRefresh.swift */; };
+		A40FEED00000000000000006 /* PendingFeedQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40FEED00000000000000005 /* PendingFeedQueueTests.swift */; };
+		A40FEED00000000000000008 /* PendingPostsAppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40FEED00000000000000007 /* PendingPostsAppModelTests.swift */; };
 		C0FFEE000000000000000015 /* AuthSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000005 /* AuthSessionTests.swift */; };
 		D484E3BF14FD0B9A9153546B /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 347B8521B5724C0001A83456 /* KeychainSecretStore.swift */; };
 		EA09181FF44AEAE504B46326 /* SecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9962881C58FA8346CE1127 /* SecretStore.swift */; };
@@ -220,6 +228,7 @@
 				A1B2C3D4E5F60718293A4B5C /* WebURL.swift */,
 				F1E7C4000000000000000002 /* HTMLText.swift */,
 				F1E7C4000000000000000003 /* CanonicalURL.swift */,
+				A40FEED00000000000000001 /* PendingFeedQueue.swift */,
 				BEEF00000000000000000001 /* MediaClassifier.swift */,
 			);
 			path = Support;
@@ -307,6 +316,7 @@
 				D0A1B2C3D4E5F60718293A05 /* Onboarding */,
 				C7202B8445C93E82961A2C66 /* Settings */,
 				5FD0B01D8179FC0824F5C6C2 /* SiftApp.swift */,
+				A40FEED00000000000000003 /* BackgroundAppRefresh.swift */,
 				3DF5DC81C3957F5E124A6795 /* Assets.xcassets */,
 				4305BBAC24567F6B472BF643 /* Info.plist */,
 				C0FFEE000000000000000004 /* Sift.entitlements */,
@@ -337,6 +347,8 @@
 				5A11CE000000000000000004 /* FeedFilterTests.swift */,
 				5A11CE000000000000000005 /* FeedPaginationTests.swift */,
 				5A11CE000000000000000006 /* UISnapshotTests.swift */,
+				A40FEED00000000000000005 /* PendingFeedQueueTests.swift */,
+				A40FEED00000000000000007 /* PendingPostsAppModelTests.swift */,
 				BEEF00000000000000000002 /* MediaClassifierTests.swift */,
 			);
 			path = SiftTests;
@@ -389,6 +401,7 @@
 				F1E7C4000000000000000011 /* CandidatePost.swift in Sources */,
 				F1E7C4000000000000000012 /* HTMLText.swift in Sources */,
 				F1E7C4000000000000000013 /* CanonicalURL.swift in Sources */,
+				A40FEED00000000000000002 /* PendingFeedQueue.swift in Sources */,
 				BEEF00000000000000000011 /* MediaClassifier.swift in Sources */,
 				F1E7C4000000000000000014 /* SourceFetching.swift in Sources */,
 				F1E7C4000000000000000015 /* SourceHTTPClient.swift in Sources */,
@@ -405,6 +418,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				95FC6156865D557ED128D2A8 /* SiftApp.swift in Sources */,
+				A40FEED00000000000000004 /* BackgroundAppRefresh.swift in Sources */,
 				73DC90E42DEA4D259135652A /* AppModel.swift in Sources */,
 				E4EE1FAA8EE9C47CCE8C3BE6 /* RootView.swift in Sources */,
 				9991990CD42195E39D7A8615 /* FeedView.swift in Sources */,
@@ -448,6 +462,8 @@
 				5A11CE000000000000000014 /* FeedFilterTests.swift in Sources */,
 				5A11CE000000000000000015 /* FeedPaginationTests.swift in Sources */,
 				5A11CE000000000000000016 /* UISnapshotTests.swift in Sources */,
+				A40FEED00000000000000006 /* PendingFeedQueueTests.swift in Sources */,
+				A40FEED00000000000000008 /* PendingPostsAppModelTests.swift in Sources */,
 				BEEF00000000000000000012 /* MediaClassifierTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

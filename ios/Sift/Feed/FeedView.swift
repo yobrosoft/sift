@@ -5,15 +5,22 @@ struct FeedView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(spacing: 0) {
-            if model.isConfigured {
-                FeedFilterBar(
-                    filters: model.feedFilters,
-                    selection: model.feedFilter,
-                    onSelect: { model.setFeedFilter($0) }
-                )
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                if model.isConfigured {
+                    FeedFilterBar(
+                        filters: model.feedFilters,
+                        selection: model.feedFilter,
+                        onSelect: { model.setFeedFilter($0) }
+                    )
+                }
+                feedContent(proxy: proxy)
+                    .overlay(alignment: .top) {
+                        if model.isConfigured {
+                            newPostsPill(proxy: proxy)
+                        }
+                    }
             }
-            feedContent
         }
         .navigationTitle("Sift")
         .toolbar {
@@ -32,7 +39,7 @@ struct FeedView: View {
     }
 
     @ViewBuilder
-    private var feedContent: some View {
+    private func feedContent(proxy: ScrollViewProxy) -> some View {
         if !model.isConfigured {
             refreshablePlaceholder {
                 ContentUnavailableView {
@@ -110,6 +117,13 @@ struct FeedView: View {
             }
         } else {
             List {
+                Color.clear
+                    .frame(height: 0)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .id(Self.feedTopAnchorID)
+                    .accessibilityHidden(true)
                 ForEach(model.visiblePosts) { post in
                     PostRow(post: post) {
                         model.openPost(post)
@@ -137,6 +151,41 @@ struct FeedView: View {
         }
     }
 
+    @ViewBuilder
+    private func newPostsPill(proxy: ScrollViewProxy) -> some View {
+        let count = model.pendingPostsForActiveFilter.count
+        if count > 0 {
+            Button {
+                model.applyPendingPosts()
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                    proxy.scrollTo(Self.feedTopAnchorID, anchor: .top)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.up")
+                        .font(.caption.weight(.bold))
+                    Text(PendingFeedQueue.pillLabel(forCount: count))
+                        .font(.subheadline.weight(.semibold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .foregroundStyle(.white)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.accentColor)
+                        .shadow(color: Color.black.opacity(0.16), radius: 8, y: 3)
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 10)
+            .accessibilityLabel(PendingFeedQueue.pillLabel(forCount: count))
+            .accessibilityHint("Shows new posts and scrolls to the top of the feed")
+            .accessibilityAddTraits(.isButton)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .animation(.spring(response: 0.38, dampingFraction: 0.86), value: count)
+        }
+    }
+
     private func refreshablePlaceholder<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         ScrollView {
             content()
@@ -146,4 +195,6 @@ struct FeedView: View {
             await model.refreshFeedFromPull()
         }
     }
+
+    private static let feedTopAnchorID = "feed-top-anchor"
 }
