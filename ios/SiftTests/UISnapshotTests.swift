@@ -124,22 +124,6 @@ final class UISnapshotTests: XCTestCase {
         let now = Date()
         return [
             Post(
-                id: "ig-1",
-                platform: .instagram,
-                url: URL(string: "https://instagram.com/p/sift-lab")!,
-                authorName: "Sift Lab",
-                authorHandle: "siftlab",
-                title: "Studio stills from the ranking prototype",
-                summary: "Three frames from the on-device curator walkthrough.",
-                mediaURLs: [
-                    URL(string: "https://sift.test/media/gallery-1.jpg")!,
-                    URL(string: "https://sift.test/media/gallery-2.jpg")!,
-                    URL(string: "https://sift.test/media/gallery-3.jpg")!,
-                ],
-                publishedAt: now.addingTimeInterval(-900),
-                curatedAt: now
-            ),
-            Post(
                 id: "yt-media",
                 platform: .youtube,
                 url: URL(string: "https://youtu.be/dQw4w9WgXcQ")!,
@@ -148,7 +132,7 @@ final class UISnapshotTests: XCTestCase {
                 title: "How Sift ranks a mixed feed",
                 summary: "Inline playback starts from the 16:9 poster.",
                 thumbnailURL: URL(string: "https://sift.test/media/youtube.jpg")!,
-                publishedAt: now.addingTimeInterval(-1_800),
+                publishedAt: now.addingTimeInterval(-600),
                 curatedAt: now
             ),
             Post(
@@ -162,7 +146,23 @@ final class UISnapshotTests: XCTestCase {
                 mediaURLs: [
                     URL(string: "https://sift.test/media/single.jpg")!,
                 ],
-                publishedAt: now.addingTimeInterval(-2_700),
+                publishedAt: now.addingTimeInterval(-1_200),
+                curatedAt: now
+            ),
+            Post(
+                id: "ig-1",
+                platform: .instagram,
+                url: URL(string: "https://instagram.com/p/sift-lab")!,
+                authorName: "Sift Lab",
+                authorHandle: "siftlab",
+                title: "Studio stills from the ranking prototype",
+                summary: "Three frames from the on-device curator walkthrough.",
+                mediaURLs: [
+                    URL(string: "https://sift.test/media/gallery-1.jpg")!,
+                    URL(string: "https://sift.test/media/gallery-2.jpg")!,
+                    URL(string: "https://sift.test/media/gallery-3.jpg")!,
+                ],
+                publishedAt: now.addingTimeInterval(-1_800),
                 curatedAt: now
             ),
         ]
