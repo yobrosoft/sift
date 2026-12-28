@@ -119,15 +119,19 @@ func (s *Firestore) UpsertPosts(ctx context.Context, userID string, posts []mode
 	if len(posts) == 0 {
 		return nil
 	}
-	batch := s.client.Batch()
 	col := s.posts(userID)
-	for _, p := range posts {
-		if p.Tags == nil {
-			p.Tags = []string{}
+	err := s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		for _, p := range posts {
+			if p.Tags == nil {
+				p.Tags = []string{}
+			}
+			if err := tx.Set(col.Doc(p.ID), p); err != nil {
+				return err
+			}
 		}
-		batch.Set(col.Doc(p.ID), p)
-	}
-	if _, err := batch.Commit(ctx); err != nil {
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("upsert posts: %w", err)
 	}
 	return nil
