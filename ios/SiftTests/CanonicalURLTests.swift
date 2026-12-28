@@ -24,4 +24,38 @@ final class CanonicalURLTests: XCTestCase {
             "https://example.com/Path?a=1&b=2"
         )
     }
+
+    func testSharedCanonicalURLFixture() throws {
+        let fixture = try loadSharedCanonicalURLFixture()
+        XCTAssertFalse(fixture.cases.isEmpty, "shared fixture has no cases")
+        for testCase in fixture.cases {
+            let url = try XCTUnwrap(URL(string: testCase.input), testCase.name)
+            XCTAssertEqual(
+                CanonicalURL.key(for: url),
+                testCase.canonical,
+                "\(testCase.category): \(testCase.name)"
+            )
+        }
+    }
+}
+
+private struct CanonicalURLFixture: Decodable {
+    let cases: [CanonicalURLFixtureCase]
+}
+
+private struct CanonicalURLFixtureCase: Decodable {
+    let name: String
+    let category: String
+    let input: String
+    let canonical: String
+}
+
+private func loadSharedCanonicalURLFixture() throws -> CanonicalURLFixture {
+    let repoRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let fixtureURL = repoRoot.appendingPathComponent("testdata/canonical_urls.json")
+    let data = try Data(contentsOf: fixtureURL)
+    return try JSONDecoder().decode(CanonicalURLFixture.self, from: data)
 }

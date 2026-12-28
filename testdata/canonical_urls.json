@@ -1,0 +1,299 @@
+{
+  "description": "Shared URL canonicalization cases for Go urlcanon, Swift CanonicalURL, and Lean LocalMerge.Canon. Every case must produce the same canonical string in all three layers.",
+  "cases": [
+    {
+      "name": "lowercases scheme and host",
+      "category": "scheme-host-case",
+      "input": "HTTPS://Example.COM/foo",
+      "canonical": "https://example.com/foo"
+    },
+    {
+      "name": "strips trailing host dot and mixed-case tracking URL",
+      "category": "scheme-host-case",
+      "input": "HTTPS://Example.COM./Path/?utm_source=hn&b=2&a=1#frag",
+      "canonical": "https://example.com/Path?a=1&b=2"
+    },
+    {
+      "name": "strips repeated trailing host dots",
+      "category": "scheme-host-case",
+      "input": "https://EXAMPLE.com../Path",
+      "canonical": "https://example.com/Path"
+    },
+    {
+      "name": "strips default https port",
+      "category": "default-port",
+      "input": "https://example.com:443/a",
+      "canonical": "https://example.com/a"
+    },
+    {
+      "name": "strips default http port",
+      "category": "default-port",
+      "input": "http://example.com:80/a",
+      "canonical": "http://example.com/a"
+    },
+    {
+      "name": "keeps non-default https port",
+      "category": "default-port",
+      "input": "https://example.com:8443/a",
+      "canonical": "https://example.com:8443/a"
+    },
+    {
+      "name": "keeps non-default http port",
+      "category": "default-port",
+      "input": "http://example.com:8080/a",
+      "canonical": "http://example.com:8080/a"
+    },
+    {
+      "name": "strips default https port with empty path",
+      "category": "default-port",
+      "input": "https://example.com:443",
+      "canonical": "https://example.com/"
+    },
+    {
+      "name": "treats empty port as absent",
+      "category": "empty-port",
+      "input": "https://example.com:",
+      "canonical": "https://example.com/"
+    },
+    {
+      "name": "treats empty port as absent with path",
+      "category": "empty-port",
+      "input": "https://example.com:/x",
+      "canonical": "https://example.com/x"
+    },
+    {
+      "name": "treats empty port as absent with root path",
+      "category": "empty-port",
+      "input": "https://example.com:/",
+      "canonical": "https://example.com/"
+    },
+    {
+      "name": "adds slash to empty root path",
+      "category": "trailing-slash",
+      "input": "https://example.com",
+      "canonical": "https://example.com/"
+    },
+    {
+      "name": "keeps root slash",
+      "category": "trailing-slash",
+      "input": "https://example.com/",
+      "canonical": "https://example.com/"
+    },
+    {
+      "name": "strips non-root trailing slash",
+      "category": "trailing-slash",
+      "input": "https://example.com/Path/",
+      "canonical": "https://example.com/Path"
+    },
+    {
+      "name": "strips fragment",
+      "category": "fragment",
+      "input": "https://example.com/path#frag",
+      "canonical": "https://example.com/path"
+    },
+    {
+      "name": "strips empty fragment",
+      "category": "fragment",
+      "input": "https://example.com/#",
+      "canonical": "https://example.com/"
+    },
+    {
+      "name": "drops utm and fbclid params",
+      "category": "tracking",
+      "input": "https://example.com/foo?utm_source=x&fbclid=y",
+      "canonical": "https://example.com/foo"
+    },
+    {
+      "name": "drops percent-encoded utm param name",
+      "category": "tracking",
+      "input": "https://example.com/?%75tm_source=x&a=1",
+      "canonical": "https://example.com/?a=1"
+    },
+    {
+      "name": "drops utm params case-insensitively",
+      "category": "tracking",
+      "input": "https://example.com/?utm_source=x&UTM_MEDIUM=y&keep=1",
+      "canonical": "https://example.com/?keep=1"
+    },
+    {
+      "name": "drops only tracking params and keeps the rest",
+      "category": "tracking",
+      "input": "https://example.com/?flag&utm_campaign=z",
+      "canonical": "https://example.com/?flag"
+    },
+    {
+      "name": "sorts query params by name",
+      "category": "query-sort",
+      "input": "https://example.com/?b=2&a=1",
+      "canonical": "https://example.com/?a=1&b=2"
+    },
+    {
+      "name": "sorts duplicate keys by value",
+      "category": "query-sort",
+      "input": "https://example.com/?a=2&a=1",
+      "canonical": "https://example.com/?a=1&a=2"
+    },
+    {
+      "name": "keeps duplicate identical query pairs",
+      "category": "query-sort",
+      "input": "https://example.com/foo?a=1&a=1",
+      "canonical": "https://example.com/foo?a=1&a=1"
+    },
+    {
+      "name": "sorts mixed query names",
+      "category": "query-sort",
+      "input": "https://example.com/?z=1&a=2&m=3",
+      "canonical": "https://example.com/?a=2&m=3&z=1"
+    },
+    {
+      "name": "percent-decodes slash in path",
+      "category": "percent",
+      "input": "https://example.com/a%2Fb",
+      "canonical": "https://example.com/a/b"
+    },
+    {
+      "name": "percent-decodes lowercase slash escape in path",
+      "category": "percent",
+      "input": "https://example.com/a%2fb",
+      "canonical": "https://example.com/a/b"
+    },
+    {
+      "name": "percent-decodes unreserved path character",
+      "category": "percent",
+      "input": "https://example.com/%41",
+      "canonical": "https://example.com/A"
+    },
+    {
+      "name": "re-encodes space in path",
+      "category": "percent",
+      "input": "https://example.com/a%20b/",
+      "canonical": "https://example.com/a%20b"
+    },
+    {
+      "name": "percent-decodes unreserved query character",
+      "category": "percent",
+      "input": "https://example.com/?q=%41",
+      "canonical": "https://example.com/?q=A"
+    },
+    {
+      "name": "percent-decodes slash in query value",
+      "category": "percent",
+      "input": "https://example.com/?q=a%2Fb",
+      "canonical": "https://example.com/?q=a/b"
+    },
+    {
+      "name": "leaves decoded slash unencoded in query value",
+      "category": "percent",
+      "input": "https://example.com/?q=a/b",
+      "canonical": "https://example.com/?q=a/b"
+    },
+    {
+      "name": "percent-decodes encoded slash query value",
+      "category": "percent",
+      "input": "https://example.com/?q=%2F",
+      "canonical": "https://example.com/?q=/"
+    },
+    {
+      "name": "percent-decodes tilde in path",
+      "category": "percent",
+      "input": "https://example.com/%7Euser",
+      "canonical": "https://example.com/~user"
+    },
+    {
+      "name": "re-encodes utf-8 path bytes",
+      "category": "percent",
+      "input": "https://example.com/%E2%82%AC",
+      "canonical": "https://example.com/%E2%82%AC"
+    },
+    {
+      "name": "re-encodes utf-8 query bytes",
+      "category": "percent",
+      "input": "https://example.com/?q=%E2%82%AC",
+      "canonical": "https://example.com/?q=%E2%82%AC"
+    },
+    {
+      "name": "normalizes encoded path slash before trailing-slash trim",
+      "category": "percent",
+      "input": "https://example.com/foo%2Fbar/",
+      "canonical": "https://example.com/foo/bar"
+    },
+    {
+      "name": "keeps valueless query param",
+      "category": "valueless-query",
+      "input": "https://example.com/?flag",
+      "canonical": "https://example.com/?flag"
+    },
+    {
+      "name": "keeps empty-value query param",
+      "category": "valueless-query",
+      "input": "https://example.com/?flag=",
+      "canonical": "https://example.com/?flag="
+    },
+    {
+      "name": "keeps mixed valued and valueless params",
+      "category": "valueless-query",
+      "input": "https://example.com/?a=b&c",
+      "canonical": "https://example.com/?a=b&c"
+    },
+    {
+      "name": "encodes space in query as %20",
+      "category": "whitespace-edge",
+      "input": "https://example.com/foo?bar=hello%20world",
+      "canonical": "https://example.com/foo?bar=hello%20world"
+    },
+    {
+      "name": "does not treat plus as space",
+      "category": "whitespace-edge",
+      "input": "https://example.com/foo?bar=hello+world",
+      "canonical": "https://example.com/foo?bar=hello+world"
+    },
+    {
+      "name": "drops userinfo",
+      "category": "whitespace-edge",
+      "input": "https://user:pass@example.com/x",
+      "canonical": "https://example.com/x"
+    },
+    {
+      "name": "drops empty query marker",
+      "category": "whitespace-edge",
+      "input": "https://example.com?",
+      "canonical": "https://example.com/"
+    },
+    {
+      "name": "drops tracking-only query",
+      "category": "whitespace-edge",
+      "input": "https://example.com/Path/?utm_source=hn",
+      "canonical": "https://example.com/Path"
+    },
+    {
+      "name": "rewrites youtu.be and drops si",
+      "category": "platform",
+      "input": "https://youtu.be/abc123?si=sharetoken",
+      "canonical": "https://youtube.com/watch?v=abc123"
+    },
+    {
+      "name": "rewrites youtube shorts",
+      "category": "platform",
+      "input": "https://www.youtube.com/shorts/xyz?feature=share",
+      "canonical": "https://youtube.com/watch?v=xyz"
+    },
+    {
+      "name": "folds twitter host and trailing slash",
+      "category": "platform",
+      "input": "https://twitter.com/joel/status/1/",
+      "canonical": "https://x.com/joel/status/1"
+    },
+    {
+      "name": "drops x.com share params",
+      "category": "platform",
+      "input": "https://x.com/joel/status/99?s=20&t=sharetoken",
+      "canonical": "https://x.com/joel/status/99"
+    },
+    {
+      "name": "folds mobile twitter host",
+      "category": "platform",
+      "input": "https://mobile.twitter.com/joel/status/99/",
+      "canonical": "https://x.com/joel/status/99"
+    }
+  ]
+}

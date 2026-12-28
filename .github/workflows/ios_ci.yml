@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - 'ios/**'
+      - 'testdata/canonical_urls.json'
       - '.github/workflows/ios_ci.yml'
   pull_request:
     paths:
       - 'ios/**'
+      - 'testdata/canonical_urls.json'
       - '.github/workflows/ios_ci.yml'
   workflow_dispatch:
 

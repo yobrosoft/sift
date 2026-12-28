@@ -11,8 +11,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[3]
 ORACLE = Path(os.environ.get("SIFT_LOCAL_MERGE_ORACLE", ROOT / ".lake/build/bin/local-merge-oracle"))
 GOLDEN = Path(__file__).resolve().parent / "golden.ndjson"
+CANONICAL_URLS = REPO / "testdata" / "canonical_urls.json"
 DEFAULT_CAP = 200
 PLATFORMS = ["x", "youtube", "rss", "instagram", "tiktok", "web", "hackernews", "jack"]
 
@@ -176,6 +178,24 @@ def check_swift_merge_cases(oracle: Oracle) -> None:
     })
     expect(ids_of(id_first["posts"]) == ["local-k", "bid"], f"id lookup must win over key lookup: {id_first}")
     expect(id_first["posts"][1]["url"] == "https://example.com/other", f"id match must not replace the key row: {id_first}")
+
+
+def check_shared_canonical_urls(oracle: Oracle) -> int:
+    payload = json.loads(CANONICAL_URLS.read_text())
+    cases = payload["cases"]
+    expect(len(cases) > 0, "shared canonical URL fixture has no cases")
+    for case in cases:
+        got = oracle.call({"op": "canonical_key", "url": case["input"]})
+        expect(got.get("ok") is True, f"shared fixture op failed: {case['input']}: {got}")
+        expect(
+            got.get("canonicalized") is True,
+            f"shared fixture {case['name']}: {case['input']} was not canonicalized: {got}",
+        )
+        expect(
+            got.get("canonical_key") == case["canonical"],
+            f"shared fixture {case['name']}: {case['input']} -> {got.get('canonical_key')!r}, want {case['canonical']!r}",
+        )
+    return len(cases)
 
 
 def check_canon_properties(oracle: Oracle) -> None:
@@ -453,6 +473,7 @@ def main() -> int:
     oracle = Oracle(ORACLE)
     try:
         golden = check_golden(oracle)
+        shared = check_shared_canonical_urls(oracle)
         check_swift_merge_cases(oracle)
         check_canon_properties(oracle)
         check_merge_properties(oracle)
@@ -462,7 +483,7 @@ def main() -> int:
         check_cap_properties(oracle)
     finally:
         oracle.close()
-    print(f"local-merge oracle tests passed ({golden} golden cases + property checks)")
+    print(f"local-merge oracle tests passed ({golden} golden cases + {shared} shared URL cases + property checks)")
     return 0
 
 

@@ -1,6 +1,11 @@
 package urlcanon
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestCanonicalize(t *testing.T) {
 	t.Parallel()
@@ -32,9 +37,9 @@ func TestCanonicalize(t *testing.T) {
 			want: "https://x.com/joel/status/99",
 		},
 		{
-			name: "preserves percent-encoded slash in path",
+			name: "percent-decodes slash in path",
 			in:   "https://example.com/a%2Fb",
-			want: "https://example.com/a%2Fb",
+			want: "https://example.com/a/b",
 		},
 		{
 			name: "preserves percent-encoded space in path",
@@ -62,9 +67,9 @@ func TestCanonicalize(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "parses semicolon-delimited query params",
+			name: "keeps semicolon as query data",
 			in:   "https://example.com/p?a=1;b=2",
-			want: "https://example.com/p?a=1&b=2",
+			want: "https://example.com/p?a=1;b%3D2",
 		},
 		{
 			name:    "rejects invalid percent-encoded query",
@@ -148,7 +153,45 @@ func TestCanonicalizeDoesNotCollapseDistinctQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if semi != amp {
-		t.Fatalf("semicolon query = %q, want equivalent ampersand form %q", semi, amp)
+	if semi == amp {
+		t.Fatalf("semicolon query collapsed onto ampersand form %q", amp)
+	}
+}
+
+func TestCanonicalizeSharedFixture(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join("..", "..", "..", "testdata", "canonical_urls.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read shared fixture: %v", err)
+	}
+
+	var fixture struct {
+		Cases []struct {
+			Name      string `json:"name"`
+			Category  string `json:"category"`
+			Input     string `json:"input"`
+			Canonical string `json:"canonical"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("decode shared fixture: %v", err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("shared fixture has no cases")
+	}
+
+	for _, tc := range fixture.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			t.Parallel()
+			got, err := Canonicalize(tc.Input)
+			if err != nil {
+				t.Fatalf("Canonicalize(%q) error: %v", tc.Input, err)
+			}
+			if got != tc.Canonical {
+				t.Fatalf("Canonicalize(%q) = %q, want %q", tc.Input, got, tc.Canonical)
+			}
+		})
 	}
 }
