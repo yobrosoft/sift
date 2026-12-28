@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -152,7 +153,7 @@ func TestAppleVerifierRejectsInvalidTokens(t *testing.T) {
 	emptySub := validAppleClaims(now, "")
 
 	valid := signAppleToken(t, key, "kid-1", validAppleClaims(now, "001234.abcd"))
-	tampered := valid[:len(valid)-2] + "aa"
+	tampered := tamperAppleSignature(valid)
 
 	cases := []string{
 		signAppleToken(t, key, "kid-1", wrongAud),
@@ -231,4 +232,16 @@ func TestAppleVerifierKeyRotationAndRateLimit(t *testing.T) {
 	if jwks.fetches.Load() != 2 {
 		t.Fatalf("fetches after rate-limited unknown kid = %d, want 2", jwks.fetches.Load())
 	}
+}
+
+// tamperAppleSignature flips a signature character that carries a full 6 data
+// bits. Rewriting only the final base64 character can leave the decoded RSA
+// signature unchanged because those trailing bits are unused padding.
+func tamperAppleSignature(token string) string {
+	sig := strings.LastIndex(token, ".") + 1
+	repl := byte('A')
+	if token[sig] == 'A' {
+		repl = 'B'
+	}
+	return token[:sig] + string(repl) + token[sig+1:]
 }
