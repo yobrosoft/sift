@@ -103,10 +103,31 @@ final class MediaClassifierTests: XCTestCase {
         XCTAssertTrue(MediaClassifier.isDirectVideoURL("https://cdn.example/clip.M4V?download=1"))
         XCTAssertTrue(MediaClassifier.isDirectVideoURL("https://cdn.example/live/stream.m3u8?hd=1"))
         XCTAssertTrue(MediaClassifier.isDirectVideoURL("https://cdn.example/clip.mp4/"))
+        XCTAssertTrue(
+            MediaClassifier.isDirectVideoURL(
+                "https://video.twimg.com/ext_tw_video/12345/pu/vid/avc1/720x1280/abc.mp4?tag=12"
+            )
+        )
         XCTAssertFalse(MediaClassifier.isDirectVideoURL("https://cdn.example/photo.jpg"))
         XCTAssertFalse(MediaClassifier.isDirectVideoURL("https://cdn.example/photo.mp4.jpg"))
         XCTAssertFalse(MediaClassifier.isDirectVideoURL("javascript:alert(1)"))
         XCTAssertFalse(MediaClassifier.isDirectVideoURL("file:///tmp/clip.mp4"))
+    }
+
+    func testXVideoMP4WithQueryStringClassifiesAsDirectVideoAndKeepsPoster() {
+        let videoURL = "https://video.twimg.com/ext_tw_video/12345/pu/vid/avc1/720x1280/abc.mp4?tag=12"
+        let posterURL = "https://pbs.twimg.com/media/video-preview.jpg"
+        let post = makePost(
+            platform: .x,
+            url: "https://x.com/OpenAI/status/701",
+            thumbnailURL: posterURL,
+            mediaURLs: [videoURL]
+        )
+        let media = MediaClassifier.classify(post)
+        XCTAssertEqual(media.directVideoURL?.absoluteString, videoURL)
+        XCTAssertEqual(media.posterURL?.absoluteString, posterURL)
+        XCTAssertTrue(media.showsVideoCard)
+        XCTAssertTrue(media.imageURLs.isEmpty)
     }
 
     func testClassifyKeepsVideoURLsOutOfImageURLsAndDeduplicatesImages() {
