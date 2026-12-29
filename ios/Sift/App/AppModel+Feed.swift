@@ -41,6 +41,7 @@ extension AppModel {
             posts = []
             pendingPosts = []
             nextCursor = nil
+            hasLoadedAdditionalFeedPages = false
             feedFilter = .all
             feedPagingPaused = false
             return
@@ -78,10 +79,12 @@ extension AppModel {
             if reset {
                 posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
                 pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                hasLoadedAdditionalFeedPages = false
             } else {
                 posts = LocalPostMerge.appending(page.posts, onto: posts)
                 posts = LocalPostMerge.appending(localPosts, onto: posts)
                 pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                hasLoadedAdditionalFeedPages = true
             }
             nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
             if reset {

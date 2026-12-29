@@ -604,6 +604,7 @@ extension AppModel {
                     posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
                     pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
                     nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
+                    hasLoadedAdditionalFeedPages = false
                 }
                 feedState = .loaded
                 if !posts.isEmpty {
@@ -626,35 +627,25 @@ extension AppModel {
         }
     }
 
-    /// Later pages leave backend posts on screen that a fresh page-1 fetch does
-    /// not return. A full first page can also drop its tail when newer posts
-    /// arrive; that window still fits in one `defaultFeedLimit` page and keeps
-    /// the normal page-1 refresh path.
+    /// Preserve later pages only when they were actually loaded and the fresh
+    /// page 1 still overlaps the visible backend posts. A disjoint page 1
+    /// (for example a burst larger than `defaultFeedLimit`) falls back to the
+    /// normal page-1 refresh so posts ranked 21...N stay reachable.
     private func shouldPreserveLoadedPagesDuringRefreshPoll(against page: FeedPage) -> Bool {
-        let pageIDs = Set(page.posts.map(\.id))
-        let pageKeys = Set(page.posts.map { LocalPostID.canonicalKey(for: $0.url) })
-        var loadedBackendCount = 0
-        var hasBackendPostMissingFromPage = false
-        for post in posts {
-            if post.id.hasPrefix(LocalPostID.prefix) {
-                continue
-            }
-            loadedBackendCount += 1
-            if pageIDs.contains(post.id) {
-                continue
-            }
-            if pageKeys.contains(LocalPostID.canonicalKey(for: post.url)) {
-                continue
-            }
-            hasBackendPostMissingFromPage = true
+        hasLoadedAdditionalFeedPages && refreshPollPageOverlapsLoadedBackendPosts(page)
+    }
+
+    private func refreshPollPageOverlapsLoadedBackendPosts(_ page: FeedPage) -> Bool {
+        var loadedIDs = Set<String>()
+        var loadedKeys = Set<String>()
+        for post in posts where !post.id.hasPrefix(LocalPostID.prefix) {
+            loadedIDs.insert(post.id)
+            loadedKeys.insert(LocalPostID.canonicalKey(for: post.url))
         }
-        guard hasBackendPostMissingFromPage else { return false }
-        if loadedBackendCount > SiftAPIClient.defaultFeedLimit {
-            return true
+        return page.posts.contains { post in
+            loadedIDs.contains(post.id)
+                || loadedKeys.contains(LocalPostID.canonicalKey(for: post.url))
         }
-        // Short pages cannot fill the default limit, so leftover backend posts
-        // are from later pages rather than a slid first-page window.
-        return page.posts.count < SiftAPIClient.defaultFeedLimit
     }
 
     /// Surfaces newly arrived page-1 posts while keeping already loaded later
