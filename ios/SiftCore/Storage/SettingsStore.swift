@@ -283,12 +283,14 @@ public final class SettingsStore: @unchecked Sendable {
                 .filter { !$0.isEmpty }
                 .suffix(EngagementLimits.maxDismissedPosts)
         )
+        let dismissedLeadIDs = Array(ledger.dismissedIDs).sorted()
         return EngagementSnapshot(
             events: events,
             leads: ledger.leads,
             dismissedPostIDs: dismissedPosts,
-            dismissedLeadIDs: Array(ledger.dismissedIDs).sorted(),
-            youtubeChannelAliases: ledger.youtubeChannelAliases
+            dismissedLeadIDs: Array(dismissedLeadIDs.prefix(EngagementLimits.maxDismissedLeads)),
+            youtubeChannelAliases: ledger.youtubeChannelAliases,
+            schedulerPreset: snapshot.schedulerPreset
         )
     }
 

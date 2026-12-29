@@ -254,7 +254,7 @@ public enum LeadExtractor: Sendable {
             kind: .rssFeed,
             value: canonical,
             provenancePostID: post.id,
-            provenanceLabel: "From a site you opened",
+            provenanceLabel: "From an RSS feed you opened",
             weight: weight,
             lastEngagedAt: now
         )

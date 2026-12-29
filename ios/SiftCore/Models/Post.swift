@@ -15,6 +15,10 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var tags: [String]
     public var publishedAt: Date
     public var curatedAt: Date
+    /// On-device expansion-lead ID for discovered cards. Never sent off-device as engagement data.
+    public var leadID: String?
+    /// Human-readable discovery reason shown on the provenance pill.
+    public var provenanceLabel: String?
 
     public init(
         id: String,
@@ -30,7 +34,9 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         mediaURLs: [URL] = [],
         tags: [String] = [],
         publishedAt: Date,
-        curatedAt: Date
+        curatedAt: Date,
+        leadID: String? = nil,
+        provenanceLabel: String? = nil
     ) {
         self.id = id
         self.platform = platform
@@ -46,6 +52,8 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.tags = tags
         self.publishedAt = publishedAt
         self.curatedAt = curatedAt
+        self.leadID = Self.normalizedOptional(leadID)
+        self.provenanceLabel = Self.normalizedOptional(provenanceLabel)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -63,6 +71,8 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         case tags
         case publishedAt = "published_at"
         case curatedAt = "curated_at"
+        case leadID = "lead_id"
+        case provenanceLabel = "provenance_label"
     }
 
     public init(from decoder: Decoder) throws {
@@ -90,6 +100,12 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
         publishedAt = try container.decode(Date.self, forKey: .publishedAt)
         curatedAt = try container.decode(Date.self, forKey: .curatedAt)
+        leadID = Self.normalizedOptional(try container.decodeIfPresent(String.self, forKey: .leadID))
+        provenanceLabel = Self.normalizedOptional(try container.decodeIfPresent(String.self, forKey: .provenanceLabel))
+    }
+
+    public var isLeadDiscovered: Bool {
+        !(leadID ?? "").isEmpty && !(provenanceLabel ?? "").isEmpty
     }
 
     public var displayTitle: String {
@@ -189,6 +205,10 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     private static func normalizedBody(_ raw: String?) -> String? {
+        normalizedOptional(raw)
+    }
+
+    private static func normalizedOptional(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed

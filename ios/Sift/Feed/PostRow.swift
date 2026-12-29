@@ -8,6 +8,8 @@ struct PostRow: View {
     var onVideoStarted: () -> Void = {}
     var onVideoStopped: () -> Void = {}
     var onVideoThreshold: () -> Void = {}
+    var onMoreLikeThis: () -> Void = {}
+    var onDismissLead: () -> Void = {}
 
     @State private var lightboxIndex: Int?
 
@@ -76,9 +78,40 @@ struct PostRow: View {
             footer
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onOpen)
+
+            if post.isLeadDiscovered {
+                provenanceControls
+            }
         }
         .padding(.vertical, 8)
         .contentShape(Rectangle())
+    }
+
+    private var provenanceControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(post.provenanceLabel ?? "")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.secondary.opacity(0.12), in: Capsule())
+                .accessibilityLabel(post.provenanceLabel ?? "Discovered source")
+
+            HStack(spacing: 12) {
+                Button("More like this", action: onMoreLikeThis)
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityHint("Boosts this discovered source")
+                Button("Dismiss Lead", role: .destructive, action: onDismissLead)
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityHint("Mutes this discovered source and removes the card")
+                Spacer(minLength: 0)
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     private var header: some View {

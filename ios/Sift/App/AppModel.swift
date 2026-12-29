@@ -112,6 +112,7 @@ final class AppModel {
     var engagementSnapshot = EngagementSnapshot.empty
     var leadLedger = LeadLedger()
     var dismissedPostIDs: Set<String> = []
+    var schedulerPreset: SchedulerPreset = .default
     var cardAppearElapsed: [String: TimeInterval] = [:]
     var dwellRecordedPostIDs: Set<String> = []
     var lightboxRecordedPostIDs: Set<String> = []
@@ -257,19 +258,36 @@ final class AppModel {
 
 final class LeadWorkTaskBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var tasks: [Task<Void, Never>] = []
+    private var tasks: [UUID: Task<Void, Never>] = [:]
 
-    func add(_ task: Task<Void, Never>) {
+    var pendingCount: Int {
         lock.lock()
-        tasks.removeAll { $0.isCancelled }
-        tasks.append(task)
+        defer { lock.unlock() }
+        return tasks.count
+    }
+
+    func add(_ operation: @escaping @Sendable () async -> Void) {
+        let id = UUID()
+        let task = Task { [weak self] in
+            await operation()
+            self?.remove(id)
+        }
+        lock.lock()
+        tasks[id] = task
         lock.unlock()
     }
 
     func cancel() {
         lock.lock()
-        tasks.forEach { $0.cancel() }
+        let running = Array(tasks.values)
         tasks.removeAll()
+        lock.unlock()
+        running.forEach { $0.cancel() }
+    }
+
+    private func remove(_ id: UUID) {
+        lock.lock()
+        tasks.removeValue(forKey: id)
         lock.unlock()
     }
 }

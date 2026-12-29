@@ -12,6 +12,10 @@ public enum EngagementLimits {
     public static let leadFetchCooldown: TimeInterval = 30 * 60
     /// Hard cap on expansion-lead fetches in one background/engagement cycle.
     public static let maxLeadsPerFetchCycle = 4
+    /// Default fetch-cycle size used by the Lean budget allocator.
+    public static let defaultFetchCycleSize = EngagementMath.defaultFetchCycleSize
+    /// Bound on provenance post IDs stored per lead.
+    public static let maxProvenancePostIDs = 8
 }
 
 /// Intentional on-device engagement signals. Fast scrolls are ignored and never stored.
@@ -72,12 +76,13 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
     public var id: String
     public var kind: LeadKind
     public var value: String
-    public var provenancePostID: String
+    public var provenancePostIDs: [String]
     public var provenanceLabel: String
     public var weight: Double
     public var lastEngagedAt: Date
     public var lastFetchedAt: Date?
     public var dismissed: Bool
+    public var metered: Bool
 
     public init(
         id: String,
@@ -88,20 +93,135 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         weight: Double,
         lastEngagedAt: Date,
         lastFetchedAt: Date? = nil,
-        dismissed: Bool = false
+        dismissed: Bool = false,
+        provenancePostIDs: [String] = [],
+        metered: Bool = false
     ) {
         self.id = id
         self.kind = kind
         self.value = value
-        self.provenancePostID = provenancePostID
+        self.provenancePostIDs = Self.boundedProvenance(
+            provenancePostIDs.isEmpty ? [provenancePostID] : provenancePostIDs
+        )
         self.provenanceLabel = provenanceLabel
         self.weight = weight
         self.lastEngagedAt = lastEngagedAt
         self.lastFetchedAt = lastFetchedAt
         self.dismissed = dismissed
+        self.metered = metered
+    }
+
+    /// First provenance post ID, kept for call sites that still read a single value.
+    public var provenancePostID: String {
+        get { provenancePostIDs.first ?? "" }
+        set {
+            var next = provenancePostIDs
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                if !next.isEmpty { next.removeFirst() }
+            } else if next.isEmpty {
+                next = [trimmed]
+            } else {
+                next[0] = trimmed
+            }
+            provenancePostIDs = Self.boundedProvenance(next)
+        }
     }
 
     public var isActive: Bool { !dismissed }
+
+    public func mergingProvenance(from other: ExpansionLead) -> ExpansionLead {
+        var merged = self
+        merged.provenancePostIDs = Self.boundedProvenance(provenancePostIDs + other.provenancePostIDs)
+        if merged.provenanceLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            merged.provenanceLabel = other.provenanceLabel
+        }
+        return merged
+    }
+
+    public func referencesProvenancePost(_ postID: String) -> Bool {
+        let trimmed = postID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return provenancePostIDs.contains(trimmed)
+    }
+
+    public func currentMicroWeight(
+        now: Date = Date(),
+        halfLifeNs: UInt64 = EngagementMath.defaultHalfLifeNs
+    ) -> UInt64 {
+        EngagementMath.decayLeadWeight(
+            weight: EngagementMath.microWeight(fromUnit: weight),
+            now: now,
+            lastEngagedAt: lastEngagedAt,
+            halfLifeNs: halfLifeNs
+        )
+    }
+
+    public func isDormant(
+        now: Date = Date(),
+        halfLifeNs: UInt64 = EngagementMath.defaultHalfLifeNs,
+        threshold: UInt64 = EngagementMath.defaultPruneThreshold
+    ) -> Bool {
+        dismissed || EngagementMath.shouldPrune(weight: currentMicroWeight(now: now, halfLifeNs: halfLifeNs), threshold: threshold)
+    }
+
+    public func isSchedulable(
+        now: Date = Date(),
+        halfLifeNs: UInt64 = EngagementMath.defaultHalfLifeNs,
+        threshold: UInt64 = EngagementMath.defaultPruneThreshold
+    ) -> Bool {
+        isActive && !isDormant(now: now, halfLifeNs: halfLifeNs, threshold: threshold)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, value, provenancePostID, provenancePostIDs, provenanceLabel
+        case weight, lastEngagedAt, lastFetchedAt, dismissed, metered
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        kind = try container.decode(LeadKind.self, forKey: .kind)
+        value = try container.decode(String.self, forKey: .value)
+        let decodedIDs = try container.decodeIfPresent([String].self, forKey: .provenancePostIDs) ?? []
+        let legacyID = try container.decodeIfPresent(String.self, forKey: .provenancePostID) ?? ""
+        provenancePostIDs = Self.boundedProvenance(decodedIDs.isEmpty ? [legacyID] : decodedIDs)
+        provenanceLabel = try container.decodeIfPresent(String.self, forKey: .provenanceLabel) ?? ""
+        weight = try container.decodeIfPresent(Double.self, forKey: .weight) ?? 0
+        lastEngagedAt = try container.decodeIfPresent(Date.self, forKey: .lastEngagedAt) ?? Date(timeIntervalSince1970: 0)
+        lastFetchedAt = try container.decodeIfPresent(Date.self, forKey: .lastFetchedAt)
+        dismissed = try container.decodeIfPresent(Bool.self, forKey: .dismissed) ?? false
+        metered = try container.decodeIfPresent(Bool.self, forKey: .metered) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(value, forKey: .value)
+        try container.encode(provenancePostID, forKey: .provenancePostID)
+        try container.encode(provenancePostIDs, forKey: .provenancePostIDs)
+        try container.encode(provenanceLabel, forKey: .provenanceLabel)
+        try container.encode(weight, forKey: .weight)
+        try container.encode(lastEngagedAt, forKey: .lastEngagedAt)
+        try container.encodeIfPresent(lastFetchedAt, forKey: .lastFetchedAt)
+        try container.encode(dismissed, forKey: .dismissed)
+        try container.encode(metered, forKey: .metered)
+    }
+
+    public static func boundedProvenance(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        var bounded: [String] = []
+        for raw in ids {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            bounded.append(trimmed)
+            if bounded.count == EngagementLimits.maxProvenancePostIDs {
+                break
+            }
+        }
+        return bounded
+    }
 }
 
 /// Per-user on-device engagement snapshot. Raw events never leave the device.
@@ -113,19 +233,23 @@ public struct EngagementSnapshot: Codable, Equatable, Sendable {
     public var dismissedLeadIDs: [String]
     /// Handle (`@name`) to canonical `UC…` channel ID aliases.
     public var youtubeChannelAliases: [String: String]
+    /// Per-user fetch-budget preset. Missing values fall back to Balanced.
+    public var schedulerPreset: SchedulerPreset
 
     public init(
         events: [EngagementEvent] = [],
         leads: [ExpansionLead] = [],
         dismissedPostIDs: [String] = [],
         dismissedLeadIDs: [String] = [],
-        youtubeChannelAliases: [String: String] = [:]
+        youtubeChannelAliases: [String: String] = [:],
+        schedulerPreset: SchedulerPreset = .default
     ) {
         self.events = events
         self.leads = leads
         self.dismissedPostIDs = dismissedPostIDs
         self.dismissedLeadIDs = dismissedLeadIDs
         self.youtubeChannelAliases = youtubeChannelAliases
+        self.schedulerPreset = schedulerPreset
     }
 
     public init(from decoder: Decoder) throws {
@@ -135,6 +259,23 @@ public struct EngagementSnapshot: Codable, Equatable, Sendable {
         dismissedPostIDs = try container.decodeIfPresent([String].self, forKey: .dismissedPostIDs) ?? []
         dismissedLeadIDs = try container.decodeIfPresent([String].self, forKey: .dismissedLeadIDs) ?? []
         youtubeChannelAliases = try container.decodeIfPresent([String: String].self, forKey: .youtubeChannelAliases) ?? [:]
+        schedulerPreset = SchedulerPreset.resolved(
+            from: try container.decodeIfPresent(String.self, forKey: .schedulerPreset)
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(events, forKey: .events)
+        try container.encode(leads, forKey: .leads)
+        try container.encode(dismissedPostIDs, forKey: .dismissedPostIDs)
+        try container.encode(dismissedLeadIDs, forKey: .dismissedLeadIDs)
+        try container.encode(youtubeChannelAliases, forKey: .youtubeChannelAliases)
+        try container.encode(schedulerPreset, forKey: .schedulerPreset)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case events, leads, dismissedPostIDs, dismissedLeadIDs, youtubeChannelAliases, schedulerPreset
     }
 
     public static let empty = EngagementSnapshot()
@@ -253,9 +394,7 @@ public struct LeadLedger: Equatable, Sendable {
             }
             existing.weight = min(1.0, max(existing.weight, incoming.weight) + incoming.weight * 0.25)
             existing.lastEngagedAt = max(existing.lastEngagedAt, incoming.lastEngagedAt)
-            if existing.provenancePostID.isEmpty {
-                existing.provenancePostID = incoming.provenancePostID
-            }
+            existing = existing.mergingProvenance(from: incoming)
             if existing.lastFetchedAt == nil {
                 existing.lastFetchedAt = incoming.lastFetchedAt
             }
@@ -297,6 +436,12 @@ public struct LeadLedger: Equatable, Sendable {
         if let seed {
             dismissedIDs.insert(canonicalLeadID(for: seed))
         }
+        if dismissedIDs.count > EngagementLimits.maxDismissedLeads {
+            let overflow = dismissedIDs.count - EngagementLimits.maxDismissedLeads
+            for extra in dismissedIDs.sorted().suffix(overflow) where extra != id {
+                dismissedIDs.remove(extra)
+            }
+        }
         expandDismissedAliases()
         if let index = leads.firstIndex(where: { $0.id == id }) {
             leads[index].dismissed = true
@@ -312,7 +457,9 @@ public struct LeadLedger: Equatable, Sendable {
             provenanceLabel: seed?.provenanceLabel ?? "Dismissed",
             weight: 0,
             lastEngagedAt: seed?.lastEngagedAt ?? Date(),
-            dismissed: true
+            dismissed: true,
+            provenancePostIDs: seed?.provenancePostIDs ?? [],
+            metered: seed?.metered ?? false
         )
         leads.append(muted)
         leads = Self.bounded(leads)
@@ -321,10 +468,52 @@ public struct LeadLedger: Equatable, Sendable {
     }
 
     /// Synchronously hard-mutes every stored lead discovered from this post.
+    /// Shared leads are muted when any of their provenance posts is dismissed.
     public mutating func dismissLeads(provenancePostID: String) {
-        let matching = leads.filter { $0.provenancePostID == provenancePostID }
+        let matching = leads.filter { $0.referencesProvenancePost(provenancePostID) }
         for lead in matching {
             dismiss(id: lead.id, seed: lead)
+        }
+    }
+
+    /// Explicit user re-add. Automated rediscovery must never call this.
+    @discardableResult
+    public mutating func revive(_ incoming: ExpansionLead) -> ExpansionLead? {
+        let incoming = canonicalized(incoming)
+        dismissedIDs.remove(incoming.id)
+        dismissedIDs.remove(canonicalLeadID(for: incoming))
+        if let index = leads.firstIndex(where: { $0.id == incoming.id }) {
+            leads[index].dismissed = false
+            leads[index].weight = incoming.weight
+            leads[index].lastEngagedAt = incoming.lastEngagedAt
+            leads[index] = leads[index].mergingProvenance(from: incoming)
+            return leads[index]
+        }
+        var revived = incoming
+        revived.dismissed = false
+        leads.append(revived)
+        leads = Self.bounded(leads)
+        return revived
+    }
+
+    public mutating func reengage(id: String, boost: Double = 1.0, now: Date = Date()) {
+        guard let index = leads.firstIndex(where: { $0.id == id }) else { return }
+        guard !leads[index].dismissed, !isDismissed(id) else { return }
+        let next = EngagementMath.reengage(
+            weight: EngagementMath.microWeight(fromUnit: leads[index].weight),
+            boost: EngagementMath.microWeight(fromUnit: boost)
+        )
+        leads[index].weight = EngagementMath.unitWeight(fromMicro: next)
+        leads[index].lastEngagedAt = now
+    }
+
+    public mutating func markDormantLeads(now: Date = Date()) {
+        for index in leads.indices where leads[index].isActive {
+            if leads[index].isDormant(now: now) {
+                leads[index].weight = EngagementMath.unitWeight(
+                    fromMicro: leads[index].currentMicroWeight(now: now)
+                )
+            }
         }
     }
 
@@ -393,7 +582,8 @@ public struct LeadLedger: Equatable, Sendable {
         let active = leads.filter { !$0.dismissed }
             .sorted { lhs, rhs in
                 if lhs.weight != rhs.weight { return lhs.weight > rhs.weight }
-                return lhs.lastEngagedAt > rhs.lastEngagedAt
+                if lhs.lastEngagedAt != rhs.lastEngagedAt { return lhs.lastEngagedAt > rhs.lastEngagedAt }
+                return lhs.id < rhs.id
             }
         // Evict oldest/lowest-weight active leads first. Dismissed records stay until
         // the dedicated dismissed-ID set is persisted; never drop a mute to make room.
@@ -411,27 +601,43 @@ public struct LeadLedger: Equatable, Sendable {
 
 /// Selects which active leads may be fetched in one cycle.
 public enum LeadFetchScheduler: Sendable {
+    public static func rankedDueLeads(
+        from ledger: LeadLedger,
+        now: Date = Date()
+    ) -> [ExpansionLead] {
+        ledger.activeLeads
+            .filter { ledger.shouldFetch($0, now: now) && $0.isSchedulable(now: now) }
+            .sorted { lhs, rhs in
+                let left = lhs.currentMicroWeight(now: now)
+                let right = rhs.currentMicroWeight(now: now)
+                if left != right { return left > right }
+                if lhs.lastEngagedAt != rhs.lastEngagedAt { return lhs.lastEngagedAt > rhs.lastEngagedAt }
+                return lhs.id < rhs.id
+            }
+    }
+
     public static func dueLeads(
         from ledger: LeadLedger,
         now: Date = Date(),
-        limit: Int = EngagementLimits.maxLeadsPerFetchCycle
+        limit: Int = EngagementLimits.maxLeadsPerFetchCycle,
+        preset: SchedulerPreset = .default,
+        coreIDs: [String] = [],
+        cycleSize: Int = EngagementLimits.defaultFetchCycleSize
     ) -> [ExpansionLead] {
-        let due = ledger.activeLeads
-            .filter { ledger.shouldFetch($0, now: now) }
-            .sorted { lhs, rhs in
-                switch (lhs.lastFetchedAt, rhs.lastFetchedAt) {
-                case (nil, nil):
-                    return lhs.weight > rhs.weight
-                case (nil, _?):
-                    return true
-                case (_?, nil):
-                    return false
-                case (let left?, let right?):
-                    if left != right { return left < right }
-                    return lhs.weight > rhs.weight
-                }
-            }
         guard limit > 0 else { return [] }
-        return Array(due.prefix(limit))
+        let ranked = rankedDueLeads(from: ledger, now: now)
+        let free = ranked.filter { !$0.metered }.map(\.id)
+        let metered = ranked.filter(\.metered).map(\.id)
+        let allocation = FetchBudgetAllocator.allocate(
+            n: max(cycleSize, coreIDs.count),
+            leadShare: preset.leadShare,
+            meteredShare: preset.meteredShare,
+            core: coreIDs,
+            free: free,
+            metered: metered
+        )
+        let allowed = Set(allocation.inferred)
+        let selected = ranked.filter { allowed.contains($0.id) }
+        return Array(selected.prefix(limit))
     }
 }

@@ -60,11 +60,32 @@ extension AppModel {
         recordEngagement(post, kind: .boost)
     }
 
+    func moreLikeThis(_ post: Post) {
+        recordEngagement(post, kind: .boost)
+        if let leadID = post.leadID {
+            leadLedger.reengage(id: leadID, boost: 1.0)
+            persistEngagement()
+        }
+    }
+
     func dismissPost(_ post: Post) {
         recordEngagement(post, kind: .dismiss)
-        dismissedPostIDs.insert(post.id)
+        rememberDismissedPost(post.id)
         posts.removeAll { $0.id == post.id }
         pendingPosts.removeAll { $0.id == post.id }
+        persistEngagement()
+    }
+
+    func dismissLead(for post: Post) {
+        if let leadID = post.leadID {
+            leadLedger.dismiss(id: leadID)
+        }
+        dismissPost(post)
+    }
+
+    func setSchedulerPreset(_ preset: SchedulerPreset) {
+        schedulerPreset = preset
+        engagementSnapshot.schedulerPreset = preset
         persistEngagement()
     }
 
@@ -88,14 +109,14 @@ extension AppModel {
             persistEngagement()
             let session = settingsGeneration
             let auth = authGeneration
-            leadTaskBox.add(Task { [weak self] in
+            leadTaskBox.add { [weak self] in
                 await self?.muteDiscoveredLeads(
                     from: post,
                     session: session,
                     auth: auth,
                     userID: userID
                 )
-            })
+            }
             return
         }
 
@@ -105,7 +126,7 @@ extension AppModel {
         let session = settingsGeneration
         let auth = authGeneration
         let weight = kind.weight ?? 0
-        leadTaskBox.add(Task { [weak self] in
+        leadTaskBox.add { [weak self] in
             await self?.extractAndBufferLeads(
                 from: post,
                 weight: weight,
@@ -113,7 +134,7 @@ extension AppModel {
                 auth: auth,
                 userID: userID
             )
-        })
+        }
     }
 
     private func muteLeads(from post: Post) {
@@ -165,18 +186,21 @@ extension AppModel {
         userID: String
     ) async {
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        guard !dismissedPostIDs.contains(post.id) else { return }
 
         var html: String?
         if shouldFetchPageHTML(for: post.url) {
             html = try? await leadFetcher.fetchHTML(from: post.url)
         }
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        guard !dismissedPostIDs.contains(post.id) else { return }
 
         if html == nil, let videoID = MediaClassifier.youtubeVideoID(from: post),
            let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)") {
             html = try? await leadFetcher.fetchHTML(from: watchURL)
         }
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        guard !dismissedPostIDs.contains(post.id) else { return }
         if Task.isCancelled { return }
         linkYouTubeAliases(fromHTML: html)
 
@@ -188,18 +212,20 @@ extension AppModel {
         )
         var upserted: [ExpansionLead] = []
         for lead in extracted {
-            if leadLedger.isDismissed(lead.id) {
+            // Automated rediscovery must never revive a hard-muted lead.
+            if leadLedger.isDismissed(lead.id) || leadLedger.isDismissed(leadLedger.canonicalLeadID(for: lead)) {
                 continue
             }
             if let stored = leadLedger.upsert(lead), stored.isActive {
                 upserted.append(stored)
             }
         }
+        leadLedger.markDormantLeads()
         syncLeadsIntoSnapshot()
         persistEngagement()
 
         await fetchAndEnqueue(
-            leads: LeadFetchScheduler.dueLeads(from: leadLedger).filter { due in
+            leads: scheduledLeads().filter { due in
                 upserted.contains(where: { $0.id == due.id })
             },
             session: session,
@@ -226,11 +252,21 @@ extension AppModel {
 
     func bufferExpansionLeadPostsInBackground(session: Int, auth: Int, userID: String?) async {
         guard let userID, isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        leadLedger.markDormantLeads()
         await fetchAndEnqueue(
-            leads: LeadFetchScheduler.dueLeads(from: leadLedger),
+            leads: scheduledLeads(),
             session: session,
             auth: auth,
             userID: userID
+        )
+    }
+
+    private func scheduledLeads(now: Date = Date()) -> [ExpansionLead] {
+        LeadFetchScheduler.dueLeads(
+            from: leadLedger,
+            now: now,
+            preset: schedulerPreset,
+            coreIDs: feedSources.filter(\.isEnabled).map(\.id.uuidString)
         )
     }
 
@@ -281,9 +317,13 @@ extension AppModel {
                 continue
             }
             guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+            guard !leadLedger.isDismissed(lead.id) else { continue }
             guard !kept.isEmpty else { continue }
             pendingPosts = PendingFeedQueue.enqueue(
-                incoming: kept.filter { !dismissedPostIDs.contains($0.id) },
+                incoming: kept.filter { post in
+                    !dismissedPostIDs.contains(post.id)
+                        && post.leadID.map { !leadLedger.isDismissed($0) } ?? true
+                },
                 visible: posts,
                 existingPending: pendingPosts
             )
@@ -298,6 +338,7 @@ extension AppModel {
             youtubeChannelAliases: engagementSnapshot.youtubeChannelAliases
         )
         dismissedPostIDs = Set(engagementSnapshot.dismissedPostIDs)
+        schedulerPreset = engagementSnapshot.schedulerPreset
         dwellRecordedPostIDs = []
         lightboxRecordedPostIDs = []
         videoRecordedPostIDs = []
@@ -309,19 +350,34 @@ extension AppModel {
         guard let userID = feedSourcesUserID else { return }
         syncLeadsIntoSnapshot()
         engagementSnapshot.dismissedPostIDs = Array(dismissedPostIDs)
+        engagementSnapshot.schedulerPreset = schedulerPreset
         try? settingsStore.saveEngagementSnapshot(engagementSnapshot, forUserID: userID)
+    }
+
+    private func rememberDismissedPost(_ postID: String) {
+        let trimmed = postID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        dismissedPostIDs.insert(trimmed)
+        if dismissedPostIDs.count > EngagementLimits.maxDismissedPosts {
+            let overflow = dismissedPostIDs.count - EngagementLimits.maxDismissedPosts
+            for id in dismissedPostIDs.sorted().prefix(overflow) {
+                dismissedPostIDs.remove(id)
+            }
+        }
     }
 
     private func syncLeadsIntoSnapshot() {
         engagementSnapshot.leads = leadLedger.leads
         engagementSnapshot.dismissedLeadIDs = Array(leadLedger.dismissedIDs)
         engagementSnapshot.youtubeChannelAliases = leadLedger.youtubeChannelAliases
+        engagementSnapshot.schedulerPreset = schedulerPreset
     }
 
     func clearEngagement() {
         engagementSnapshot = .empty
         leadLedger = LeadLedger()
         dismissedPostIDs = []
+        schedulerPreset = .default
         cardAppearElapsed = [:]
         dwellRecordedPostIDs = []
         lightboxRecordedPostIDs = []

@@ -25,6 +25,19 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Fetch mix", selection: schedulerPresetBinding) {
+                        ForEach(SchedulerPreset.allCases, id: \.rawValue) { preset in
+                            Text(preset.title).tag(preset)
+                        }
+                    }
+                    .disabled(!model.isSignedIn)
+                } header: {
+                    Text("Discovery Mix")
+                } footer: {
+                    Text(model.schedulerPreset.subtitle + ". Lead scores decay with a 3-day half-life and stay on this device.")
+                }
+
+                Section {
                     NavigationLink {
                         SourcesView()
                     } label: {
@@ -103,6 +116,13 @@ struct SettingsView: View {
         Binding(
             get: { model.decisionModelMode },
             set: { model.setDecisionModelMode($0) }
+        )
+    }
+
+    private var schedulerPresetBinding: Binding<SchedulerPreset> {
+        Binding(
+            get: { model.schedulerPreset },
+            set: { model.setSchedulerPreset($0) }
         )
     }
 

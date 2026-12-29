@@ -342,7 +342,12 @@ public enum LocalPostMerge {
 }
 
 extension CandidatePost {
-    public func curatedPost(summary: String, curatedAt: Date = Date()) -> Post {
+    public func curatedPost(
+        summary: String,
+        curatedAt: Date = Date(),
+        leadID: String? = nil,
+        provenanceLabel: String? = nil
+    ) -> Post {
         let trimmedAuthor = author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let fallbackSummary = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return Post(
@@ -356,7 +361,9 @@ extension CandidatePost {
             body: body,
             thumbnailURL: thumbnailURL,
             publishedAt: publishedAt ?? curatedAt,
-            curatedAt: curatedAt
+            curatedAt: curatedAt,
+            leadID: leadID,
+            provenanceLabel: provenanceLabel
         )
     }
 }
