@@ -1178,6 +1178,19 @@ func TestUpsertURLLengthAndCredentialValidation(t *testing.T) {
 		t.Fatalf("2048-byte URL status = %d, want 200", ok.StatusCode)
 	}
 
+	okPostURL := samplePost(okURL, "post url length ok", curated)
+	okPostURLResp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{okPostURL},
+	}, true)
+	if okPostURLResp.StatusCode != http.StatusOK {
+		t.Fatalf("2048-byte post.url status = %d, want 200", okPostURLResp.StatusCode)
+	}
+	var accepted upsertPostsResponse
+	decodeBody(t, okPostURLResp, &accepted)
+	if accepted.Upserted != 1 || len(accepted.Posts) != 1 || accepted.Posts[0].URL != okURL {
+		t.Fatalf("2048-byte post.url was not accepted: %+v", accepted)
+	}
+
 	reject := func(t *testing.T, field string, mutate func(map[string]any), want string) {
 		t.Helper()
 		post := samplePost("https://example.com/url-reject-"+field, "url reject", curated)
@@ -1195,6 +1208,15 @@ func TestUpsertURLLengthAndCredentialValidation(t *testing.T) {
 		}
 	}
 
+	reject(t, "url", func(post map[string]any) {
+		post["url"] = tooLongURL
+	}, "url cannot exceed 2048 bytes")
+	reject(t, "url-padded", func(post map[string]any) {
+		post["url"] = "  " + tooLongURL + "  "
+	}, "url cannot exceed 2048 bytes")
+	reject(t, "url-huge", func(post map[string]any) {
+		post["url"] = sizedHTTPURL(900 * 1024)
+	}, "url cannot exceed 2048 bytes")
 	reject(t, "thumbnail_url", func(post map[string]any) {
 		post["thumbnail_url"] = tooLongURL
 	}, "thumbnail_url cannot exceed 2048 bytes")
