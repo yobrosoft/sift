@@ -598,9 +598,13 @@ extension AppModel {
             if snapshot.containsNewPosts(in: page.posts) {
                 feedGeneration += 1
                 isLoadingMore = false
-                posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
-                pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
-                nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
+                if shouldPreserveLoadedPagesDuringRefreshPoll(against: page) {
+                    applyRefreshPollPagePreservingLoadedPages(page)
+                } else {
+                    posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
+                    pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                    nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
+                }
                 feedState = .loaded
                 if !posts.isEmpty {
                     awaitingFirstCuration = false
@@ -620,6 +624,48 @@ extension AppModel {
                 applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
             }
         }
+    }
+
+    /// Later pages leave backend posts on screen that a fresh page-1 fetch does
+    /// not return. A full first page can also drop its tail when newer posts
+    /// arrive; that window still fits in one `defaultFeedLimit` page and keeps
+    /// the normal page-1 refresh path.
+    private func shouldPreserveLoadedPagesDuringRefreshPoll(against page: FeedPage) -> Bool {
+        let pageIDs = Set(page.posts.map(\.id))
+        let pageKeys = Set(page.posts.map { LocalPostID.canonicalKey(for: $0.url) })
+        var loadedBackendCount = 0
+        var hasBackendPostMissingFromPage = false
+        for post in posts {
+            if post.id.hasPrefix(LocalPostID.prefix) {
+                continue
+            }
+            loadedBackendCount += 1
+            if pageIDs.contains(post.id) {
+                continue
+            }
+            if pageKeys.contains(LocalPostID.canonicalKey(for: post.url)) {
+                continue
+            }
+            hasBackendPostMissingFromPage = true
+        }
+        guard hasBackendPostMissingFromPage else { return false }
+        if loadedBackendCount > SiftAPIClient.defaultFeedLimit {
+            return true
+        }
+        // Short pages cannot fill the default limit, so leftover backend posts
+        // are from later pages rather than a slid first-page window.
+        return page.posts.count < SiftAPIClient.defaultFeedLimit
+    }
+
+    /// Surfaces newly arrived page-1 posts while keeping already loaded later
+    /// pages and the deeper pagination cursor.
+    private func applyRefreshPollPagePreservingLoadedPages(_ page: FeedPage) {
+        let previouslyLoaded = posts
+        let preservedCursor = nextCursor
+        posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
+        posts = LocalPostMerge.appending(previouslyLoaded, onto: posts)
+        pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+        nextCursor = preservedCursor
     }
 
     @discardableResult
