@@ -546,12 +546,13 @@ extension AppModel {
                       session == self.settingsGeneration
                 else { return }
 
-                if self.refreshClock.monotonicElapsed - startedAt >= timeout {
-                    self.releaseRefreshLockIfCurrent(
-                        generation: generation,
-                        lockToken: lockToken,
-                        session: session
-                    )
+                if self.releaseRefreshPollLockIfTimedOut(
+                    startedAt: startedAt,
+                    timeout: timeout,
+                    generation: generation,
+                    lockToken: lockToken,
+                    session: session
+                ) {
                     return
                 }
 
@@ -569,8 +570,36 @@ extension AppModel {
                 if !self.isRefreshLocked {
                     return
                 }
+                if self.releaseRefreshPollLockIfTimedOut(
+                    startedAt: startedAt,
+                    timeout: timeout,
+                    generation: generation,
+                    lockToken: lockToken,
+                    session: session
+                ) {
+                    return
+                }
             }
         })
+    }
+
+    /// Releases the refresh lock when polling has reached `refreshSafetyTimeout`.
+    /// Call after sleep and again after a poll so a slow feed request cannot
+    /// keep the lock for an extra interval.
+    private func releaseRefreshPollLockIfTimedOut(
+        startedAt: TimeInterval,
+        timeout: TimeInterval,
+        generation: Int,
+        lockToken: Int,
+        session: Int
+    ) -> Bool {
+        guard refreshClock.monotonicElapsed - startedAt >= timeout else { return false }
+        releaseRefreshLockIfCurrent(
+            generation: generation,
+            lockToken: lockToken,
+            session: session
+        )
+        return true
     }
 
     private func pollFeedDuringRefresh(

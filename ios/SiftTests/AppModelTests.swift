@@ -888,6 +888,49 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
     }
 
+    func testRefreshLockReleasesImmediatelyWhenPollCrossesSafetyTimeout() async throws {
+        let clock = ControllableRefreshClock()
+        var advanceClockDuringPoll = false
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            if advanceClockDuringPoll {
+                clock.advance(by: 90)
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(feedJSON(id: "existing", summary: "existing post").utf8)
+            )
+        }
+
+        let model = makeModel(
+            refreshPollInterval: 5,
+            refreshSafetyTimeout: 90,
+            refreshClock: clock
+        )
+        try await signIn(model, baseURLString: "https://sift.test")
+        await model.loadFeed(reset: true)
+        await model.requestRefresh()
+        XCTAssertTrue(model.isRefreshLocked)
+
+        await waitForPendingSleep(clock)
+        advanceClockDuringPoll = true
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(clock.pendingSleepCount, 0)
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+        XCTAssertNil(model.refreshStatus)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+    }
+
     func testSignOutCancelsPollingAndClearsRefreshLock() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/auth/logout" {
