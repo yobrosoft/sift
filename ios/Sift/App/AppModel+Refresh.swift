@@ -28,10 +28,11 @@ extension AppModel {
                 return true
             }
             pendingPosts = PendingFeedQueue.enqueue(
-                incoming: page.posts,
+                incoming: excludingDismissedPosts(page.posts),
                 visible: posts,
                 existingPending: pendingPosts
             )
+            pendingPosts = excludingDismissedPosts(pendingPosts)
         } catch {
             guard session == settingsGeneration, auth == authGeneration else { return true }
             if isSessionExpired(error) {
@@ -261,9 +262,10 @@ extension AppModel {
             userID: userID
         )
 
-        let existingKeys = Set(
+        var existingKeys = Set(
             (posts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
         )
+        existingKeys.formUnion(dismissedCanonicalURLs)
         let unseenCandidates = DecisionPromptBuilder.boundedCandidates(
             fetchResult.candidates,
             excludingCanonicalKeys: existingKeys
@@ -319,6 +321,9 @@ extension AppModel {
                 continue
             }
             mergedKeys.insert(key)
+            if isPostDismissed(post) {
+                continue
+            }
             newPosts.append(post)
         }
         newPosts.sort { lhs, rhs in
@@ -331,7 +336,7 @@ extension AppModel {
         if !newPosts.isEmpty {
             localPosts = Array((newPosts + localPosts).prefix(DecisionEngineLimits.maxLocalPosts))
             persistLocalPosts()
-            posts = LocalPostMerge.merge(backend: posts, local: newPosts)
+            posts = excludingDismissedPosts(LocalPostMerge.merge(backend: posts, local: newPosts))
             feedState = .loaded
             awaitingFirstCuration = false
         }
@@ -438,9 +443,10 @@ extension AppModel {
             userID: userID
         )
 
-        let existingKeys = Set(
+        var existingKeys = Set(
             (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
         )
+        existingKeys.formUnion(dismissedCanonicalURLs)
         let unseenCandidates = DecisionPromptBuilder.boundedCandidates(
             fetchResult.candidates,
             excludingCanonicalKeys: existingKeys
@@ -468,14 +474,18 @@ extension AppModel {
                 continue
             }
             mergedKeys.insert(key)
+            if isPostDismissed(post) {
+                continue
+            }
             newPosts.append(post)
         }
         guard !newPosts.isEmpty else { return }
         pendingPosts = PendingFeedQueue.enqueue(
-            incoming: newPosts,
+            incoming: excludingDismissedPosts(newPosts),
             visible: posts,
             existingPending: pendingPosts
         )
+        pendingPosts = excludingDismissedPosts(pendingPosts)
     }
 
     private static func statusWithPartialFetchNote(
@@ -601,8 +611,10 @@ extension AppModel {
                 if shouldPreserveLoadedPagesDuringRefreshPoll(against: page) {
                     applyRefreshPollPagePreservingLoadedPages(page)
                 } else {
-                    posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
-                    pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                    posts = excludingDismissedPosts(LocalPostMerge.merge(backend: page.posts, local: localPosts))
+                    pendingPosts = excludingDismissedPosts(
+                        PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                    )
                     nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
                     clearLoadedBackendPaginationSession()
                     recordLoadedBackendPosts(page.posts)
@@ -649,9 +661,11 @@ extension AppModel {
     private func applyRefreshPollPagePreservingLoadedPages(_ page: FeedPage) {
         let previouslyLoaded = posts
         let preservedCursor = nextCursor
-        posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
-        posts = LocalPostMerge.appending(previouslyLoaded, onto: posts)
-        pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+        let merged = LocalPostMerge.merge(backend: page.posts, local: localPosts)
+        posts = excludingDismissedPosts(LocalPostMerge.appending(previouslyLoaded, onto: merged))
+        pendingPosts = excludingDismissedPosts(
+            PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+        )
         nextCursor = preservedCursor
         recordLoadedBackendPosts(page.posts)
     }

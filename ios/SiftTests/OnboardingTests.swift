@@ -182,7 +182,7 @@ final class OnboardingTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(id: "cached").utf8)
+                    body: Data(feedJSON(id: "cached").utf8)
                 )
             default:
                 return .init(status: 500, headers: [:], body: Data())
@@ -433,7 +433,7 @@ final class OnboardingTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(id: "fresh").utf8)
+                    body: Data(feedJSON(id: "fresh").utf8)
                 )
             default:
                 return .init(status: 500, headers: [:], body: Data())
@@ -555,7 +555,7 @@ final class OnboardingTests: XCTestCase {
                     return .init(
                         status: 200,
                         headers: ["Content-Type": "application/json"],
-                        body: Data(Self.feedJSON(id: feedID).utf8)
+                        body: Data(feedJSON(id: feedID).utf8)
                     )
                 }
                 return .init(
@@ -569,45 +569,4 @@ final class OnboardingTests: XCTestCase {
         }
     }
 
-    private func makeModel() -> AppModel {
-        let secrets = InMemorySecretStore()
-        return AppModel(
-            settingsStore: SettingsStore(
-                secrets: secrets,
-                persistence: InMemorySettingsPersistence()
-            ),
-            secrets: secrets,
-            session: MockURLProtocol.makeSession(),
-            refreshClock: ControllableRefreshClock()
-        )
-    }
-
-    private func signIn(_ model: AppModel, baseURLString: String) async throws {
-        try await model.saveSettings(baseURLString: baseURLString)
-        try await model.applyAuthenticatedSessionForTesting(
-            accessToken: "test-access-token",
-            refreshToken: "test-refresh-token"
-        )
-    }
-
-    private static func feedJSON(id: String) -> String {
-        """
-        {
-          "posts": [
-            {
-              "id": "\(id)",
-              "platform": "web",
-              "url": "https://example.com/\(id)",
-              "author_name": "Ada",
-              "author_handle": "@ada",
-              "summary": "Summary",
-              "tags": [],
-              "published_at": "2026-12-25T12:00:00Z",
-              "curated_at": "2026-12-26T02:20:00Z"
-            }
-          ],
-          "next_cursor": null
-        }
-        """
-    }
 }

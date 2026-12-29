@@ -201,13 +201,11 @@ struct SourcesView: View {
     private func saveXBearerToken() {
         xTokenError = nil
         xTokenSavedMessage = nil
-        do {
-            try model.saveXBearerToken(xBearerTokenDraft)
-            xBearerTokenDraft = ""
-            xTokenSavedMessage = "Token saved."
-        } catch {
-            xBearerTokenDraft = ""
-            xTokenError = error.localizedDescription
+        if let failure = model.saveXBearerTokenFailureMessage(xBearerTokenDraft) {
+            xTokenError = failure
+            return
         }
+        xBearerTokenDraft = ""
+        xTokenSavedMessage = "Token saved."
     }
 }

@@ -130,6 +130,9 @@ final class AppModel {
     var engagementSnapshot = EngagementSnapshot.empty
     var leadLedger = LeadLedger()
     var dismissedPostIDs: Set<String> = []
+    /// Canonical URL keys for dismissed posts, kept in insertion order for FIFO eviction.
+    var dismissedCanonicalURLs: Set<String> = []
+    var dismissedCanonicalURLOrder: [String] = []
     var schedulerPreset: SchedulerPreset = .default
     var cardAppearElapsed: [String: TimeInterval] = [:]
     var dwellRecordedPostIDs: Set<String> = []

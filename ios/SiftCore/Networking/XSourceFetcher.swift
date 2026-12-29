@@ -288,6 +288,7 @@ public actor XSourceFetcher: SourceFetching {
             URLQueryItem(name: "tweet.fields", value: XFetchLimits.tweetFields),
             URLQueryItem(name: "expansions", value: XFetchLimits.expansions),
             URLQueryItem(name: "user.fields", value: XFetchLimits.userFields),
+            URLQueryItem(name: "media.fields", value: XFetchLimits.mediaFields),
         ]
         if let sinceID, isNumericID(sinceID) {
             items.append(URLQueryItem(name: "since_id", value: sinceID))
@@ -332,11 +333,23 @@ public actor XSourceFetcher: SourceFetching {
             usersByID[id] = user
         }
 
+        var mediaByKey: [String: XMedia] = [:]
+        for media in payload.includes?.media ?? [] {
+            let key = media.mediaKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !key.isEmpty else { continue }
+            mediaByKey[key] = media
+        }
+
         var posts: [Post] = []
         posts.reserveCapacity(min(payload.data?.count ?? 0, max(limit, 0)))
         for tweet in payload.data ?? [] {
             guard posts.count < limit || limit <= 0 else { break }
-            guard let post = post(from: tweet, usersByID: usersByID, curatedAt: curatedAt) else {
+            guard let post = post(
+                from: tweet,
+                usersByID: usersByID,
+                mediaByKey: mediaByKey,
+                curatedAt: curatedAt
+            ) else {
                 continue
             }
             posts.append(post)
@@ -344,11 +357,16 @@ public actor XSourceFetcher: SourceFetching {
         return posts
     }
 
-    static func post(from tweet: XTweet, usersByID: [String: XUser], curatedAt: Date) -> Post? {
+    static func post(
+        from tweet: XTweet,
+        usersByID: [String: XUser],
+        mediaByKey: [String: XMedia] = [:],
+        curatedAt: Date
+    ) -> Post? {
         let tweetID = tweet.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isNumericID(tweetID) else { return nil }
 
-        let text = tweet.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = preferredText(from: tweet)
         guard !text.isEmpty else { return nil }
 
         let user = tweet.authorID.flatMap { usersByID[$0] }
@@ -370,6 +388,7 @@ public actor XSourceFetcher: SourceFetching {
 
         let publishedAt = tweet.createdAt.flatMap(RFC3339.parse) ?? curatedAt
         let summary = HTMLText.plainExcerpt(from: text, limit: SourceFetchLimits.excerptLength) ?? text
+        let mediaURLs = mediaURLs(for: tweet, mediaByKey: mediaByKey)
 
         return Post(
             id: tweetID,
@@ -380,9 +399,53 @@ public actor XSourceFetcher: SourceFetching {
             title: summary,
             summary: summary,
             body: text,
+            thumbnailURL: mediaURLs.first,
+            mediaURLs: mediaURLs,
             publishedAt: publishedAt,
             curatedAt: curatedAt
         )
+    }
+
+    /// Prefers non-empty `note_tweet.text` so long posts are not truncated to the 280-character `text`.
+    static func preferredText(from tweet: XTweet) -> String {
+        let note = tweet.noteTweet?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !note.isEmpty {
+            return note
+        }
+        return tweet.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    static func mediaURLs(for tweet: XTweet, mediaByKey: [String: XMedia]) -> [URL] {
+        var urls: [URL] = []
+        var seen: Set<String> = []
+        for rawKey in tweet.attachments?.mediaKeys ?? [] {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, let media = mediaByKey[key] else { continue }
+            guard let url = displayURL(for: media) else { continue }
+            let identity = url.absoluteString
+            guard seen.insert(identity).inserted else { continue }
+            urls.append(url)
+            if urls.count >= XFetchLimits.maxMediaURLsPerPost {
+                break
+            }
+        }
+        return urls
+    }
+
+    static func displayURL(for media: XMedia) -> URL? {
+        let type = media.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        switch type {
+        case "video", "animated_gif":
+            return httpsMediaURL(from: media.previewImageURL) ?? httpsMediaURL(from: media.url)
+        default:
+            return httpsMediaURL(from: media.url) ?? httpsMediaURL(from: media.previewImageURL)
+        }
+    }
+
+    static func httpsMediaURL(from raw: String?) -> URL? {
+        guard let url = WebURL.httpURL(from: raw ?? "") else { return nil }
+        guard url.scheme?.lowercased() == "https" else { return nil }
+        return url
     }
 
     static func candidate(from post: Post, sourceID: UUID) -> CandidatePost {
@@ -400,6 +463,7 @@ public actor XSourceFetcher: SourceFetching {
             url: post.url,
             author: author,
             body: post.body,
+            thumbnailURL: post.thumbnailURL ?? post.mediaURLs.first,
             publishedAt: post.publishedAt,
             sourceID: sourceID
         )
@@ -466,6 +530,7 @@ struct XRecentSearchResponse: Decodable, Sendable {
 
 struct XIncludes: Decodable, Sendable {
     var users: [XUser]?
+    var media: [XMedia]?
 }
 
 struct XUser: Decodable, Sendable {
@@ -474,17 +539,47 @@ struct XUser: Decodable, Sendable {
     var name: String?
 }
 
+struct XMedia: Decodable, Sendable {
+    var mediaKey: String?
+    var type: String?
+    var url: String?
+    var previewImageURL: String?
+
+    enum CodingKeys: String, CodingKey {
+        case mediaKey = "media_key"
+        case type
+        case url
+        case previewImageURL = "preview_image_url"
+    }
+}
+
+struct XNoteTweet: Decodable, Sendable {
+    var text: String?
+}
+
+struct XAttachments: Decodable, Sendable {
+    var mediaKeys: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case mediaKeys = "media_keys"
+    }
+}
+
 struct XTweet: Decodable, Sendable {
     var id: String
     var text: String?
     var createdAt: String?
     var authorID: String?
+    var noteTweet: XNoteTweet?
+    var attachments: XAttachments?
 
     enum CodingKeys: String, CodingKey {
         case id
         case text
         case createdAt = "created_at"
         case authorID = "author_id"
+        case noteTweet = "note_tweet"
+        case attachments
     }
 }
 

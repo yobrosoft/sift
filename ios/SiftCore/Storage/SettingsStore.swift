@@ -384,11 +384,20 @@ public final class SettingsStore: @unchecked Sendable {
                 .filter { !$0.isEmpty }
                 .suffix(EngagementLimits.maxDismissedPosts)
         )
+        var seenCanonicalURLs = Set<String>()
+        var dismissedCanonicalURLs: [String] = []
+        for raw in snapshot.dismissedCanonicalURLs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seenCanonicalURLs.insert(trimmed).inserted else { continue }
+            dismissedCanonicalURLs.append(trimmed)
+        }
+        dismissedCanonicalURLs = Array(dismissedCanonicalURLs.suffix(EngagementLimits.maxDismissedCanonicalURLs))
         let dismissedLeadIDs = Array(ledger.dismissedIDs).sorted()
         return EngagementSnapshot(
             events: events,
             leads: ledger.leads,
             dismissedPostIDs: dismissedPosts,
+            dismissedCanonicalURLs: dismissedCanonicalURLs,
             dismissedLeadIDs: Array(dismissedLeadIDs.prefix(EngagementLimits.maxDismissedLeads)),
             youtubeChannelAliases: ledger.youtubeChannelAliases,
             schedulerPreset: snapshot.schedulerPreset

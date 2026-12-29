@@ -29,13 +29,13 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["visible"], nextCursor: nil).utf8)
+                    body: Data(feedJSON(ids: ["visible"], nextCursor: nil).utf8)
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: [], nextCursor: "scan-2").utf8)
+                body: Data(feedJSON(ids: [], nextCursor: "scan-2").utf8)
             )
         }
 
@@ -57,19 +57,19 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: [], nextCursor: "scan-3").utf8)
+                    body: Data(feedJSON(ids: [], nextCursor: "scan-3").utf8)
                 )
             case "scan-3":
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["later"], nextCursor: nil).utf8)
+                    body: Data(feedJSON(ids: ["later"], nextCursor: nil).utf8)
                 )
             default:
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["first"], nextCursor: "scan-2").utf8)
+                    body: Data(feedJSON(ids: ["first"], nextCursor: "scan-2").utf8)
                 )
             }
         }
@@ -95,13 +95,13 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["page-2"], nextCursor: nil).utf8)
+                    body: Data(feedJSON(ids: ["page-2"], nextCursor: nil).utf8)
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: ["only-one"], nextCursor: "scan-2").utf8)
+                body: Data(feedJSON(ids: ["only-one"], nextCursor: "scan-2").utf8)
             )
         }
 
@@ -126,7 +126,7 @@ final class FeedPaginationTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: [], nextCursor: "\(cursor)-next").utf8)
+                body: Data(feedJSON(ids: [], nextCursor: "\(cursor)-next").utf8)
             )
         }
 
@@ -151,19 +151,19 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["hn-2"], platform: "hackernews", nextCursor: "page-3").utf8)
+                    body: Data(feedJSON(ids: ["hn-2"], platform: "hackernews", nextCursor: "page-3").utf8)
                 )
             case "page-3":
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["jack-3"], platform: "jack", nextCursor: nil).utf8)
+                    body: Data(feedJSON(ids: ["jack-3"], platform: "jack", nextCursor: nil).utf8)
                 )
             default:
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["hn-1"], platform: "hackernews", nextCursor: "page-2").utf8)
+                    body: Data(feedJSON(ids: ["hn-1"], platform: "hackernews", nextCursor: "page-2").utf8)
                 )
             }
         }
@@ -192,19 +192,19 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["hn-2"], platform: "hackernews", nextCursor: "page-3").utf8)
+                    body: Data(feedJSON(ids: ["hn-2"], platform: "hackernews", nextCursor: "page-3").utf8)
                 )
             case "page-3":
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["jack-3"], platform: "jack", nextCursor: nil).utf8)
+                    body: Data(feedJSON(ids: ["jack-3"], platform: "jack", nextCursor: nil).utf8)
                 )
             default:
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["jack-1"], platform: "jack", nextCursor: "page-2").utf8)
+                    body: Data(feedJSON(ids: ["jack-1"], platform: "jack", nextCursor: "page-2").utf8)
                 )
             }
         }
@@ -231,7 +231,7 @@ final class FeedPaginationTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: ["hn-\(requests)"], platform: "hackernews", nextCursor: next).utf8)
+                body: Data(feedJSON(ids: ["hn-\(requests)"], platform: "hackernews", nextCursor: next).utf8)
             )
         }
 
@@ -259,7 +259,7 @@ final class FeedPaginationTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: ["hn-\(requests)"], platform: "hackernews", nextCursor: next).utf8)
+                body: Data(feedJSON(ids: ["hn-\(requests)"], platform: "hackernews", nextCursor: next).utf8)
             )
         }
 
@@ -296,13 +296,13 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["jack-2"], platform: "jack", nextCursor: nil).utf8)
+                    body: Data(feedJSON(ids: ["jack-2"], platform: "jack", nextCursor: nil).utf8)
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: ["hn-1"], platform: "hackernews", nextCursor: "page-2").utf8)
+                body: Data(feedJSON(ids: ["hn-1"], platform: "hackernews", nextCursor: "page-2").utf8)
             )
         }
 
@@ -345,7 +345,7 @@ final class FeedPaginationTests: XCTestCase {
                     return .init(
                         status: 200,
                         headers: ["Content-Type": "application/json"],
-                        body: Data(Self.feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8),
+                        body: Data(feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8),
                         hold: hold
                     )
                     #else
@@ -355,20 +355,20 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8)
+                    body: Data(feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8)
                 )
             }
             if cursor == "page-3" {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["page-3"], nextCursor: nil).utf8)
+                    body: Data(feedJSON(ids: ["page-3"], nextCursor: nil).utf8)
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: ["page-1"], nextCursor: "page-2").utf8)
+                body: Data(feedJSON(ids: ["page-1"], nextCursor: "page-2").utf8)
             )
         }
 
@@ -416,7 +416,7 @@ final class FeedPaginationTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: ["jack-cached"], platform: "jack", nextCursor: nil).utf8)
+                body: Data(feedJSON(ids: ["jack-cached"], platform: "jack", nextCursor: nil).utf8)
             )
         }
 
@@ -452,7 +452,7 @@ final class FeedPaginationTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: ["existing"], nextCursor: nil).utf8)
+                body: Data(feedJSON(ids: ["existing"], nextCursor: nil).utf8)
             )
         }
 
@@ -470,75 +470,11 @@ final class FeedPaginationTests: XCTestCase {
         XCTAssertTrue(model.isRefreshLocked)
     }
 
-    private func makeModel() -> AppModel {
-        let secrets = InMemorySecretStore()
-        return AppModel(
-            settingsStore: SettingsStore(
-                secrets: secrets,
-                persistence: InMemorySettingsPersistence()
-            ),
-            secrets: secrets,
-            session: MockURLProtocol.makeSession(),
-            refreshClock: ControllableRefreshClock()
-        )
-    }
-
-    private func signIn(_ model: AppModel) async throws {
-        try await model.saveSettings(baseURLString: "https://sift.test")
-        try await model.applyAuthenticatedSessionForTesting(
-            accessToken: "test-access-token",
-            refreshToken: "test-refresh-token"
-        )
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 2,
-        _ condition: @escaping () -> Bool
-    ) async {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() { return }
-            await Task.yield()
-        }
-        XCTAssertTrue(condition())
-    }
-
     private static func cursor(from request: URLRequest) -> String? {
         URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
             .queryItems?
             .first(where: { $0.name == "cursor" })?
             .value
-    }
-
-    private static func feedJSON(
-        ids: [String],
-        platform: String = "web",
-        nextCursor: String?
-    ) -> String {
-        let cursor = nextCursor.map { "\"\($0)\"" } ?? "null"
-        let posts = ids.map { id in
-            """
-            {
-              "id": "\(id)",
-              "platform": "\(platform)",
-              "url": "https://example.com/\(id)",
-              "author_name": "Ada",
-              "author_handle": "@ada",
-              "summary": "Summary",
-              "tags": [],
-              "published_at": "2026-12-25T12:00:00Z",
-              "curated_at": "2026-12-26T02:20:00Z"
-            }
-            """
-        }.joined(separator: ",")
-        return """
-        {
-          "posts": [
-            \(posts)
-          ],
-          "next_cursor": \(cursor)
-        }
-        """
     }
 
     func testRefreshPollPreservesLoadedPagesAndNextCursor() async throws {
@@ -557,34 +493,25 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8)
+                    body: Data(feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8)
                 )
             case "page-3":
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["page-3"], nextCursor: nil).utf8)
+                    body: Data(feedJSON(ids: ["page-3"], nextCursor: nil).utf8)
                 )
             default:
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: page1IDs, nextCursor: "page-2").utf8)
+                    body: Data(feedJSON(ids: page1IDs, nextCursor: "page-2").utf8)
                 )
             }
         }
 
         let clock = ControllableRefreshClock()
-        let secrets = InMemorySecretStore()
-        let model = AppModel(
-            settingsStore: SettingsStore(
-                secrets: secrets,
-                persistence: InMemorySettingsPersistence()
-            ),
-            secrets: secrets,
-            session: MockURLProtocol.makeSession(),
-            refreshClock: clock
-        )
+        let model = makeModel(refreshClock: clock)
         try await signIn(model)
         await model.loadFeed(reset: true)
         await model.loadFeed(reset: false)
@@ -598,7 +525,7 @@ final class FeedPaginationTests: XCTestCase {
         XCTAssertEqual(model.posts.map(\.id), ["page-1", "page-2"])
 
         page1IDs = ["fresh", "page-1"]
-        await waitUntil { clock.pendingSleepCount > 0 }
+        await waitForPendingSleep(clock)
         clock.advance(by: 5)
         await waitUntil { !model.isRefreshLocked }
 
@@ -628,21 +555,12 @@ final class FeedPaginationTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: page1IDs, nextCursor: page1Cursor).utf8)
+                body: Data(feedJSON(ids: page1IDs, nextCursor: page1Cursor).utf8)
             )
         }
 
         let clock = ControllableRefreshClock()
-        let secrets = InMemorySecretStore()
-        let model = AppModel(
-            settingsStore: SettingsStore(
-                secrets: secrets,
-                persistence: InMemorySettingsPersistence()
-            ),
-            secrets: secrets,
-            session: MockURLProtocol.makeSession(),
-            refreshClock: clock
-        )
+        let model = makeModel(refreshClock: clock)
         try await signIn(model)
         await model.loadFeed(reset: true)
 
@@ -654,7 +572,7 @@ final class FeedPaginationTests: XCTestCase {
 
         page1IDs = ["fresh", "existing"]
         page1Cursor = nil
-        await waitUntil { clock.pendingSleepCount > 0 }
+        await waitForPendingSleep(clock)
         clock.advance(by: 5)
         await waitUntil { !model.isRefreshLocked }
 
@@ -681,27 +599,18 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["p2-1", "p2-2", "p2-3"], nextCursor: "page-3").utf8)
+                    body: Data(feedJSON(ids: ["p2-1", "p2-2", "p2-3"], nextCursor: "page-3").utf8)
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: polledPage1IDs, nextCursor: "page-2").utf8)
+                body: Data(feedJSON(ids: polledPage1IDs, nextCursor: "page-2").utf8)
             )
         }
 
         let clock = ControllableRefreshClock()
-        let secrets = InMemorySecretStore()
-        let model = AppModel(
-            settingsStore: SettingsStore(
-                secrets: secrets,
-                persistence: InMemorySettingsPersistence()
-            ),
-            secrets: secrets,
-            session: MockURLProtocol.makeSession(),
-            refreshClock: clock
-        )
+        let model = makeModel(refreshClock: clock)
         try await signIn(model)
         await model.loadFeed(reset: true)
         await model.loadFeed(reset: false)
@@ -722,7 +631,7 @@ final class FeedPaginationTests: XCTestCase {
         XCTAssertTrue(model.isRefreshLocked)
 
         polledPage1IDs = ["fresh"] + page1IDs.filter { !dismissIDs.contains($0) }
-        await waitUntil { clock.pendingSleepCount > 0 }
+        await waitForPendingSleep(clock)
         clock.advance(by: 5)
         await waitUntil { !model.isRefreshLocked }
 
@@ -750,27 +659,18 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["page-2"], nextCursor: nil).utf8)
+                    body: Data(feedJSON(ids: ["page-2"], nextCursor: nil).utf8)
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: page1IDs, nextCursor: page1Cursor).utf8)
+                body: Data(feedJSON(ids: page1IDs, nextCursor: page1Cursor).utf8)
             )
         }
 
         let clock = ControllableRefreshClock()
-        let secrets = InMemorySecretStore()
-        let model = AppModel(
-            settingsStore: SettingsStore(
-                secrets: secrets,
-                persistence: InMemorySettingsPersistence()
-            ),
-            secrets: secrets,
-            session: MockURLProtocol.makeSession(),
-            refreshClock: clock
-        )
+        let model = makeModel(refreshClock: clock)
         try await signIn(model)
         await model.loadFeed(reset: true)
         await model.loadFeed(reset: false)
@@ -785,7 +685,7 @@ final class FeedPaginationTests: XCTestCase {
         let burstIDs = (1...20).map { "burst-\($0)" }
         page1IDs = burstIDs
         page1Cursor = "burst-2"
-        await waitUntil { clock.pendingSleepCount > 0 }
+        await waitForPendingSleep(clock)
         clock.advance(by: 5)
         await waitUntil { !model.isRefreshLocked }
 
@@ -813,27 +713,18 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["p2-1", "p2-2"], nextCursor: nil).utf8)
+                    body: Data(feedJSON(ids: ["p2-1", "p2-2"], nextCursor: nil).utf8)
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: polledPage1IDs, nextCursor: "page-2").utf8)
+                body: Data(feedJSON(ids: polledPage1IDs, nextCursor: "page-2").utf8)
             )
         }
 
         let clock = ControllableRefreshClock()
-        let secrets = InMemorySecretStore()
-        let model = AppModel(
-            settingsStore: SettingsStore(
-                secrets: secrets,
-                persistence: InMemorySettingsPersistence()
-            ),
-            secrets: secrets,
-            session: MockURLProtocol.makeSession(),
-            refreshClock: clock
-        )
+        let model = makeModel(refreshClock: clock)
         try await signIn(model)
         await model.loadFeed(reset: true)
         XCTAssertEqual(model.posts.map(\.id), page1IDs)
@@ -848,7 +739,7 @@ final class FeedPaginationTests: XCTestCase {
         XCTAssertTrue(model.isRefreshLocked)
 
         polledPage1IDs = ["fresh"] + Array(page1IDs.dropLast())
-        await waitUntil { clock.pendingSleepCount > 0 }
+        await waitForPendingSleep(clock)
         clock.advance(by: 5)
         await waitUntil { !model.isRefreshLocked }
 
@@ -877,27 +768,18 @@ final class FeedPaginationTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8)
+                    body: Data(feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8)
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: page1IDs, nextCursor: "page-2").utf8)
+                body: Data(feedJSON(ids: page1IDs, nextCursor: "page-2").utf8)
             )
         }
 
         let clock = ControllableRefreshClock()
-        let secrets = InMemorySecretStore()
-        let model = AppModel(
-            settingsStore: SettingsStore(
-                secrets: secrets,
-                persistence: InMemorySettingsPersistence()
-            ),
-            secrets: secrets,
-            session: MockURLProtocol.makeSession(),
-            refreshClock: clock
-        )
+        let model = makeModel(refreshClock: clock)
         try await signIn(model)
         await model.loadFeed(reset: true)
         await model.loadFeed(reset: false)
@@ -914,11 +796,13 @@ final class FeedPaginationTests: XCTestCase {
         XCTAssertTrue(model.isRefreshLocked)
 
         page1IDs = ["fresh", "page-1"]
-        await waitUntil { clock.pendingSleepCount > 0 }
+        await waitForPendingSleep(clock)
         clock.advance(by: 5)
         await waitUntil { !model.isRefreshLocked }
 
         XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertFalse(model.posts.contains(where: { $0.id == "page-1" }))
+        XCTAssertTrue(model.posts.contains(where: { $0.id == "fresh" }))
         XCTAssertTrue(model.posts.contains(where: { $0.id == "page-2" }))
         XCTAssertEqual(model.posts.filter { $0.id == "page-2" }.count, 1)
         XCTAssertEqual(model.nextCursor, "page-3")

@@ -70,10 +70,28 @@ extension AppModel {
 
     func dismissPost(_ post: Post) {
         recordEngagement(post, kind: .dismiss)
-        rememberDismissedPost(post.id)
-        posts.removeAll { $0.id == post.id }
-        pendingPosts.removeAll { $0.id == post.id }
+        rememberDismissed(post)
+        removeDismissedPostsFromFeed()
         persistEngagement()
+    }
+
+    /// Shared dismissal check: canonical URL when `CanonicalURL.key` succeeds, plus `post.id` fallback.
+    func isPostDismissed(_ post: Post) -> Bool {
+        if dismissedPostIDs.contains(post.id) {
+            return true
+        }
+        guard let key = Self.dismissalCanonicalKey(for: post.url) else { return false }
+        return dismissedCanonicalURLs.contains(key)
+    }
+
+    func excludingDismissedPosts(_ posts: [Post]) -> [Post] {
+        posts.filter { !isPostDismissed($0) }
+    }
+
+    static func dismissalCanonicalKey(for url: URL) -> String? {
+        guard let key = CanonicalURL.key(for: url) else { return nil }
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     func dismissLead(for post: Post) {
@@ -87,12 +105,12 @@ extension AppModel {
     private func purgePosts(sharingLeadID leadID: String) {
         let siblings = (posts + pendingPosts + localPosts).filter { $0.leadID == leadID }
         for sibling in siblings {
-            rememberDismissedPost(sibling.id)
+            rememberDismissed(sibling)
         }
-        posts.removeAll { $0.leadID == leadID }
-        pendingPosts.removeAll { $0.leadID == leadID }
+        posts.removeAll { $0.leadID == leadID || isPostDismissed($0) }
+        pendingPosts.removeAll { $0.leadID == leadID || isPostDismissed($0) }
         let localBefore = localPosts.count
-        localPosts.removeAll { $0.leadID == leadID }
+        localPosts.removeAll { $0.leadID == leadID || isPostDismissed($0) }
         if localPosts.count != localBefore {
             persistLocalPosts()
         }
@@ -201,21 +219,21 @@ extension AppModel {
         userID: String
     ) async {
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-        guard !dismissedPostIDs.contains(post.id) else { return }
+        guard !dismissedPostIDs.contains(post.id), !isPostDismissed(post) else { return }
 
         var html: String?
         if shouldFetchPageHTML(for: post.url) {
             html = try? await leadFetcher.fetchHTML(from: post.url)
         }
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-        guard !dismissedPostIDs.contains(post.id) else { return }
+        guard !dismissedPostIDs.contains(post.id), !isPostDismissed(post) else { return }
 
         if html == nil, let videoID = MediaClassifier.youtubeVideoID(from: post),
            let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)") {
             html = try? await leadFetcher.fetchHTML(from: watchURL)
         }
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-        guard !dismissedPostIDs.contains(post.id) else { return }
+        guard !dismissedPostIDs.contains(post.id), !isPostDismissed(post) else { return }
         if Task.isCancelled { return }
         linkYouTubeAliases(fromHTML: html)
 
@@ -336,7 +354,7 @@ extension AppModel {
             guard !kept.isEmpty else { continue }
             pendingPosts = PendingFeedQueue.enqueue(
                 incoming: kept.filter { post in
-                    !dismissedPostIDs.contains(post.id)
+                    !isPostDismissed(post)
                         && post.leadID.map { !leadLedger.isDismissed($0) } ?? true
                 },
                 visible: posts,
@@ -353,20 +371,29 @@ extension AppModel {
             youtubeChannelAliases: engagementSnapshot.youtubeChannelAliases
         )
         dismissedPostIDs = Set(engagementSnapshot.dismissedPostIDs)
+        dismissedCanonicalURLOrder = engagementSnapshot.dismissedCanonicalURLs
+        dismissedCanonicalURLs = Set(dismissedCanonicalURLOrder)
         schedulerPreset = engagementSnapshot.schedulerPreset
         dwellRecordedPostIDs = []
         lightboxRecordedPostIDs = []
         videoRecordedPostIDs = []
         cardAppearElapsed = [:]
         videoPlayStartedElapsed = [:]
+        dropDismissedLocalPostsIfNeeded()
     }
 
     private func persistEngagement() {
         guard let userID = feedSourcesUserID else { return }
         syncLeadsIntoSnapshot()
         engagementSnapshot.dismissedPostIDs = Array(dismissedPostIDs)
+        engagementSnapshot.dismissedCanonicalURLs = dismissedCanonicalURLOrder
         engagementSnapshot.schedulerPreset = schedulerPreset
         try? settingsStore.saveEngagementSnapshot(engagementSnapshot, forUserID: userID)
+    }
+
+    private func rememberDismissed(_ post: Post) {
+        rememberDismissedPost(post.id)
+        rememberDismissedCanonicalURL(for: post.url)
     }
 
     private func rememberDismissedPost(_ postID: String) {
@@ -381,6 +408,31 @@ extension AppModel {
         }
     }
 
+    private func rememberDismissedCanonicalURL(for url: URL) {
+        guard let key = Self.dismissalCanonicalKey(for: url) else { return }
+        if dismissedCanonicalURLs.insert(key).inserted {
+            dismissedCanonicalURLOrder.append(key)
+        }
+        while dismissedCanonicalURLOrder.count > EngagementLimits.maxDismissedCanonicalURLs {
+            let oldest = dismissedCanonicalURLOrder.removeFirst()
+            dismissedCanonicalURLs.remove(oldest)
+        }
+    }
+
+    private func removeDismissedPostsFromFeed() {
+        posts.removeAll { isPostDismissed($0) }
+        pendingPosts.removeAll { isPostDismissed($0) }
+        dropDismissedLocalPostsIfNeeded()
+    }
+
+    private func dropDismissedLocalPostsIfNeeded() {
+        let before = localPosts.count
+        localPosts.removeAll { isPostDismissed($0) }
+        if localPosts.count != before {
+            persistLocalPosts()
+        }
+    }
+
     private func syncLeadsIntoSnapshot() {
         engagementSnapshot.leads = leadLedger.leads
         engagementSnapshot.dismissedLeadIDs = Array(leadLedger.dismissedIDs)
@@ -392,6 +444,8 @@ extension AppModel {
         engagementSnapshot = .empty
         leadLedger = LeadLedger()
         dismissedPostIDs = []
+        dismissedCanonicalURLs = []
+        dismissedCanonicalURLOrder = []
         schedulerPreset = .default
         cardAppearElapsed = [:]
         dwellRecordedPostIDs = []
