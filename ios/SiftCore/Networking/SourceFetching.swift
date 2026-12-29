@@ -32,7 +32,6 @@ public enum SourceFetchError: Error, Equatable, LocalizedError, Sendable {
     case xUnauthorized
     case xForbidden
     case xRateLimited
-    case xDailyCapReached
     case invalidXQuery
     case oversizedXQuery
     case xBatchLimitExceeded
@@ -67,8 +66,6 @@ public enum SourceFetchError: Error, Equatable, LocalizedError, Sendable {
             return "The X API denied access for this Bearer Token."
         case .xRateLimited:
             return "The X API rate limit was reached."
-        case .xDailyCapReached:
-            return "The daily X post-read budget was reached."
         case .invalidXQuery:
             return "That X source query is invalid."
         case .oversizedXQuery:

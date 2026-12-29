@@ -92,7 +92,6 @@ final class AppModel {
     let xFetchStateStore: any XFetchStateStoring
     let xFetchPersistenceGate = XFetchPersistenceGate()
     let sourceSession: URLSession?
-    let xDailyPostReadCap: Int
     let wallClockNow: @Sendable () -> Date
     var cachedOnDeviceFetcher: FeedSourceFetcher?
     var cachedOnDeviceFetcherUserID: String?
@@ -151,7 +150,6 @@ final class AppModel {
         feedSourceFetcher: (any FeedSourceFetching)? = nil,
         xFetchStateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
         sourceSession: URLSession? = nil,
-        xDailyPostReadCap: Int = XFetchLimits.defaultDailyPostReadCap,
         wallClockNow: @escaping @Sendable () -> Date = { Date() },
         decisionEngine: any PostDecisionEngine = AppleIntelligenceDecisionEngine(),
         leadFetcher: (any ExpansionLeadFetching)? = nil,
@@ -166,7 +164,6 @@ final class AppModel {
         self.injectedFeedSourceFetcher = feedSourceFetcher
         self.xFetchStateStore = xFetchStateStore
         self.sourceSession = sourceSession
-        self.xDailyPostReadCap = xDailyPostReadCap
         self.wallClockNow = wallClockNow
         self.lastKnownUserID = try? secrets.string(for: AuthSessionManager.userIDAccount)
         self.decisionEngine = decisionEngine
@@ -198,9 +195,19 @@ final class AppModel {
     /// Covers both the in-flight `POST /v1/refresh` and the post-refresh feed polling window.
     var isRefreshLocked: Bool { isRefreshing }
 
+    /// Top orange warning shown on the feed. Currently the X source notice.
+    var feedTopWarningBanner: String? {
+        FeedWarningBanner.topMessage(xSourceNotice: xSourceNotice)
+    }
+
     /// Bottom-bar copy: transient errors stay visible, then the in-flight refresh label.
+    /// Hidden when the same message is already on the top warning banner.
     var bottomBarText: String? {
-        bannerError ?? refreshStatus
+        FeedWarningBanner.footerMessage(
+            bannerError: bannerError,
+            refreshStatus: refreshStatus,
+            topBanner: feedTopWarningBanner
+        )
     }
 
     func makeClient() throws -> SiftAPIClient {
@@ -363,5 +370,27 @@ struct RefreshFeedSnapshot: Equatable {
 
     func containsNewPosts(in posts: [Post]) -> Bool {
         posts.contains(where: { !postIDs.contains($0.id) })
+    }
+}
+
+/// Keeps the feed warning banner and footer from showing the same message twice.
+enum FeedWarningBanner {
+    static func topMessage(xSourceNotice: String?) -> String? {
+        guard let xSourceNotice else { return nil }
+        let trimmed = xSourceNotice.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : xSourceNotice
+    }
+
+    static func footerMessage(
+        bannerError: String?,
+        refreshStatus: String?,
+        topBanner: String?
+    ) -> String? {
+        let footer = bannerError ?? refreshStatus
+        guard let footer else { return nil }
+        if let topBanner, footer == topBanner {
+            return nil
+        }
+        return footer
     }
 }

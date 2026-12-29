@@ -75,6 +75,30 @@ final class UISnapshotTests: XCTestCase {
             .environment(sourcesModel)
         )
 
+        let noticeModel = makePreviewModel()
+        noticeModel.xSourceNotice = XSourceNotice.unauthorized
+        noticeModel.bannerError = XSourceNotice.unauthorized
+        noticeModel.refreshStatus = XSourceNotice.unauthorized
+        try writeSnapshot(
+            named: "feed-x-notice.png",
+            directory: directory,
+            root: NavigationStack {
+                FeedView()
+                    .safeAreaInset(edge: .bottom) {
+                        if let label = noticeModel.bottomBarText {
+                            Text(label)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(.bar)
+                        }
+                    }
+            }
+            .environment(noticeModel)
+            .environment(\.feedSnapshotImages, images)
+        )
+
         let pendingModel = makePreviewModel()
         pendingModel.pendingPosts = pendingShowcasePosts()
         pendingModel.setFeedFilter(.all)
