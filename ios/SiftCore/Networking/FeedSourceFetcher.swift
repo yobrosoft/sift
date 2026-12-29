@@ -34,7 +34,10 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
     /// Enables on-device X fetching with the given bearer-token provider.
     public init(
         session: URLSession = SourceHTTPSession.make(),
+        xSession: URLSession? = nil,
         xTokenProvider: any XBearerTokenProviding,
+        xUserID: String,
+        xStateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
         xMaxResults: Int = XFetchLimits.defaultMaxResults,
         xDailyPostReadCap: Int = XFetchLimits.defaultDailyPostReadCap,
         now: @escaping @Sendable () -> Date = { Date() }
@@ -42,8 +45,10 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
         self.hackerNews = HackerNewsSourceFetcher(session: session)
         self.youtube = YouTubeSourceFetcher(session: session)
         self.x = XSourceFetcher(
-            session: session,
+            session: xSession ?? XHTTPSession.make(),
             tokenProvider: xTokenProvider,
+            userID: xUserID,
+            stateStore: xStateStore,
             maxResults: xMaxResults,
             dailyPostReadCap: xDailyPostReadCap,
             now: now

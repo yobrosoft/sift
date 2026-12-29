@@ -3,30 +3,69 @@ import Foundation
 import FoundationNetworking
 #endif
 
+/// Refuses every HTTP redirect so `Authorization: Bearer` cannot follow to another origin or `http://`.
+public final class XRedirectDenyingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+public enum XHTTPSession {
+    public static func make() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = SourceFetchLimits.requestTimeout
+        configuration.timeoutIntervalForResource = SourceFetchLimits.resourceTimeout
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpShouldSetCookies = false
+        return URLSession(
+            configuration: configuration,
+            delegate: XRedirectDenyingDelegate(),
+            delegateQueue: nil
+        )
+    }
+}
+
 /// On-device X recent-search fetcher with Keychain bearer auth, `since_id` tracking, and spend caps.
 public actor XSourceFetcher: SourceFetching {
     private let session: URLSession
     private let tokenProvider: any XBearerTokenProviding
+    private let userID: String
+    private let stateStore: any XFetchStateStoring
     private let defaultMaxResults: Int
     private let dailyPostReadCap: Int
     private let now: @Sendable () -> Date
 
-    private var sinceIDs: [String: String] = [:]
+    private var sinceIDs: [String: String]
     private var budgetDay: String?
-    private var postsReadToday = 0
+    private var postsReadToday: Int
+    private var reservedToday = 0
 
     public init(
-        session: URLSession = SourceHTTPSession.make(),
-        tokenProvider: any XBearerTokenProviding = SecretStoreXBearerTokenProvider(),
+        session: URLSession = XHTTPSession.make(),
+        tokenProvider: any XBearerTokenProviding = SecretStoreXBearerTokenProvider(userID: ""),
+        userID: String,
+        stateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
         maxResults: Int = XFetchLimits.defaultMaxResults,
         dailyPostReadCap: Int = XFetchLimits.defaultDailyPostReadCap,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.session = session
         self.tokenProvider = tokenProvider
+        self.userID = userID
+        self.stateStore = stateStore
         self.defaultMaxResults = XFetchLimits.clampedMaxResults(maxResults)
         self.dailyPostReadCap = XFetchLimits.clampedDailyCap(dailyPostReadCap)
         self.now = now
+        let loaded = stateStore.load(userID: userID).bounded()
+        self.sinceIDs = loaded.sinceIDs
+        self.budgetDay = loaded.budgetDay
+        self.postsReadToday = max(loaded.postsReadToday, 0)
     }
 
     public func fetchCandidates(for source: FeedSource, limit: Int) async throws -> [CandidatePost] {
@@ -56,28 +95,57 @@ public actor XSourceFetcher: SourceFetching {
     }
 
     func fetchPosts(query: String, limit: Int) async throws -> [Post] {
+        try await fetchPosts(query: query, limit: limit, allowSinceIDRetry: true)
+    }
+
+    private func fetchPosts(query: String, limit: Int, allowSinceIDRetry: Bool) async throws -> [Post] {
         guard query.count <= XFetchLimits.maxQueryLength else {
             throw XSourceFetchError.oversizedQuery
         }
 
         let token = try resolvedToken()
-        refreshBudgetIfNeeded()
+        let reserved = try reserveBudget(limit: limit)
+        let sinceID = sinceIDs[query]
 
-        let remaining = dailyPostReadCap - postsReadToday
-        guard remaining >= XFetchLimits.minMaxResults else {
-            throw XSourceFetchError.dailyCapReached
+        do {
+            let payload = try await performSearch(
+                query: query,
+                maxResults: reserved,
+                sinceID: sinceID,
+                token: token
+            )
+            let posts = reconcileSuccess(query: query, payload: payload, reserved: reserved, limit: limit)
+            return posts
+        } catch let error as XSourceFetchError {
+            releaseReservation(reserved)
+            if allowSinceIDRetry, case .httpStatus(400) = error, sinceID != nil {
+                sinceIDs.removeValue(forKey: query)
+                persistState()
+                return try await fetchPosts(query: query, limit: limit, allowSinceIDRetry: false)
+            }
+            throw error
+        } catch is CancellationError {
+            releaseReservation(reserved)
+            throw CancellationError()
+        } catch {
+            releaseReservation(reserved)
+            if SourceHTTPClient.isCancellation(error) {
+                throw CancellationError()
+            }
+            throw XSourceFetchError.transport
         }
+    }
 
-        let desired = XFetchLimits.clampedMaxResults(limit)
-        let maxResults = min(desired, remaining, XFetchLimits.maxMaxResults)
-        guard maxResults >= XFetchLimits.minMaxResults else {
-            throw XSourceFetchError.dailyCapReached
-        }
-
+    private func performSearch(
+        query: String,
+        maxResults: Int,
+        sinceID: String?,
+        token: String
+    ) async throws -> XRecentSearchResponse {
         let url = try Self.searchURL(
             query: query,
             maxResults: maxResults,
-            sinceID: sinceIDs[query]
+            sinceID: sinceID
         )
 
         let data: Data
@@ -100,16 +168,43 @@ public actor XSourceFetcher: SourceFetching {
             throw XSourceFetchError.transport
         }
 
-        let payload: XRecentSearchResponse
         do {
-            payload = try JSONDecoder().decode(XRecentSearchResponse.self, from: data)
+            return try JSONDecoder().decode(XRecentSearchResponse.self, from: data)
         } catch {
             throw XSourceFetchError.decoding
         }
+    }
 
-        let curatedAt = now()
-        let posts = Self.posts(from: payload, curatedAt: curatedAt, limit: max(limit, 0) == 0 ? maxResults : limit)
+    private func reserveBudget(limit: Int) throws -> Int {
+        refreshBudgetIfNeeded()
+        let remaining = dailyPostReadCap - postsReadToday - reservedToday
+        guard remaining >= XFetchLimits.minMaxResults else {
+            throw XSourceFetchError.dailyCapReached
+        }
+
+        let desired = XFetchLimits.clampedMaxResults(limit)
+        let maxResults = min(desired, remaining, XFetchLimits.maxMaxResults)
+        guard maxResults >= XFetchLimits.minMaxResults else {
+            throw XSourceFetchError.dailyCapReached
+        }
+        reservedToday += maxResults
+        return maxResults
+    }
+
+    private func reconcileSuccess(
+        query: String,
+        payload: XRecentSearchResponse,
+        reserved: Int,
+        limit: Int
+    ) -> [Post] {
+        reservedToday = max(reservedToday - reserved, 0)
         postsReadToday += payload.data?.count ?? 0
+        let curatedAt = now()
+        let posts = Self.posts(
+            from: payload,
+            curatedAt: curatedAt,
+            limit: max(limit, 0) == 0 ? reserved : limit
+        )
 
         if let advanced = Self.advancedSinceID(from: payload) {
             if let existing = sinceIDs[query] {
@@ -120,8 +215,12 @@ public actor XSourceFetcher: SourceFetching {
                 sinceIDs[query] = advanced
             }
         }
-
+        persistState()
         return posts
+    }
+
+    private func releaseReservation(_ reserved: Int) {
+        reservedToday = max(reservedToday - reserved, 0)
     }
 
     private func resolvedToken() throws -> String {
@@ -142,7 +241,19 @@ public actor XSourceFetcher: SourceFetching {
         if budgetDay != day {
             budgetDay = day
             postsReadToday = 0
+            reservedToday = 0
+            persistState()
         }
+    }
+
+    private func persistState() {
+        let state = XFetchPersistedState(
+            sinceIDs: sinceIDs,
+            budgetDay: budgetDay,
+            postsReadToday: postsReadToday
+        ).bounded()
+        sinceIDs = state.sinceIDs
+        stateStore.save(state, userID: userID)
     }
 
     static func searchURL(query: String, maxResults: Int, sinceID: String?) throws -> URL {

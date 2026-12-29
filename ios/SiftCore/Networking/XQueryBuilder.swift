@@ -7,6 +7,7 @@ public enum XFetchLimits {
     public static let minMaxResults = 10
     public static let maxMaxResults = 100
     public static let defaultDailyPostReadCap = 100
+    public static let maxPersistedSinceIDs = 200
     public static let retweetFilter = "-is:retweet"
     public static let searchHost = "api.x.com"
     public static let searchPath = "/2/tweets/search/recent"
@@ -127,11 +128,28 @@ public enum XQueryBuilder {
             return "from:\(handle)"
         }
 
-        let collapsed = trimmed
+        guard let topic = sanitizedTopic(trimmed) else {
+            throw XSourceFetchError.invalidQuery
+        }
+        return topic
+    }
+
+    /// Quotes a topic phrase after stripping quotes and control characters so operators cannot escape.
+    public static func sanitizedTopic(_ raw: String) -> String? {
+        let stripped = raw.unicodeScalars.compactMap { scalar -> Character? in
+            if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) {
+                return " "
+            }
+            if scalar == "\"" || scalar == "\\" {
+                return nil
+            }
+            return Character(scalar)
+        }
+        let collapsed = String(stripped)
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
         guard !collapsed.isEmpty else { return nil }
-        return collapsed
+        return "\"\(collapsed)\""
     }
 
     /// Builds a single recent-search query, appending `-is:retweet` and enforcing the 512-character cap.

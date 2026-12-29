@@ -7,8 +7,19 @@ public protocol XBearerTokenProviding: Sendable {
     func bearerToken() throws -> String?
 }
 
+public enum XBearerTokenError: Error, Equatable, LocalizedError, Sendable {
+    case blankUserID
+
+    public var errorDescription: String? {
+        switch self {
+        case .blankUserID:
+            return "A signed-in user is required to store the X API Bearer Token."
+        }
+    }
+}
+
 public enum XBearerToken {
-    public static let keychainAccount = "sift.xBearerToken"
+    public static let keychainAccountPrefix = "sift.xBearerToken."
 
     /// Trims whitespace and treats empty or whitespace-only values as missing.
     public static func normalized(_ raw: String?) -> String? {
@@ -16,57 +27,73 @@ public enum XBearerToken {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
+
+    public static func normalizedUserID(_ userID: String) -> String? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Per-user Keychain account. Blank user IDs are rejected.
+    public static func keychainAccount(forUserID userID: String) throws -> String {
+        guard let trimmed = normalizedUserID(userID) else {
+            throw XBearerTokenError.blankUserID
+        }
+        return keychainAccountPrefix + trimmed
+    }
 }
 
 /// Reads the X API Bearer Token from a `SecretStore`. Production defaults to Keychain.
 public struct SecretStoreXBearerTokenProvider: XBearerTokenProviding {
     private let store: any SecretStore
-    private let account: String
+    private let userID: String
 
     public init(
         store: any SecretStore = KeychainSecretStore(),
-        account: String = XBearerToken.keychainAccount
+        userID: String
     ) {
         self.store = store
-        self.account = account
+        self.userID = userID
     }
 
     public func bearerToken() throws -> String? {
-        XBearerToken.normalized(try store.string(for: account))
+        try store.xBearerToken(forUserID: userID)
     }
 }
 
 extension SecretStore {
-    /// Reads the X API Bearer Token, trimming whitespace and treating blanks as missing.
-    public func xBearerToken(account: String = XBearerToken.keychainAccount) throws -> String? {
-        XBearerToken.normalized(try string(for: account))
+    /// Reads the X API Bearer Token for `userID`, trimming whitespace and treating blanks as missing.
+    public func xBearerToken(forUserID userID: String) throws -> String? {
+        let account = try XBearerToken.keychainAccount(forUserID: userID)
+        return XBearerToken.normalized(try string(for: account))
     }
 
-    /// Stores a trimmed X API Bearer Token. Empty or whitespace-only values delete the item.
+    /// Stores a trimmed X API Bearer Token for `userID`. Empty values delete the item.
     /// `KeychainSecretStore` writes with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
-    public func setXBearerToken(_ raw: String, account: String = XBearerToken.keychainAccount) throws {
+    public func setXBearerToken(_ raw: String, forUserID userID: String) throws {
+        let account = try XBearerToken.keychainAccount(forUserID: userID)
         guard let token = XBearerToken.normalized(raw) else {
-            try removeXBearerToken(account: account)
+            try removeXBearerToken(forUserID: userID)
             return
         }
         try set(token, for: account)
     }
 
-    public func removeXBearerToken(account: String = XBearerToken.keychainAccount) throws {
+    public func removeXBearerToken(forUserID userID: String) throws {
+        let account = try XBearerToken.keychainAccount(forUserID: userID)
         try remove(account: account)
     }
 }
 
 extension KeychainSecretStore {
-    public func storeXBearerToken(_ raw: String) throws {
-        try setXBearerToken(raw)
+    public func storeXBearerToken(_ raw: String, forUserID userID: String) throws {
+        try setXBearerToken(raw, forUserID: userID)
     }
 
-    public func readXBearerToken() throws -> String? {
-        try xBearerToken()
+    public func readXBearerToken(forUserID userID: String) throws -> String? {
+        try xBearerToken(forUserID: userID)
     }
 
-    public func deleteXBearerToken() throws {
-        try removeXBearerToken()
+    public func deleteXBearerToken(forUserID userID: String) throws {
+        try removeXBearerToken(forUserID: userID)
     }
 }
