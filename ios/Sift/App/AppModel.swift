@@ -47,6 +47,12 @@ final class AppModel {
     /// Newly arrived posts held off the visible timeline until the user taps the pill.
     var pendingPosts: [Post] = []
     var nextCursor: String?
+    /// True after `loadFeed(reset: false)` has appended at least one later page.
+    var hasLoadedAdditionalFeedPages = false
+    /// Backend post IDs loaded during the current pagination session, including later dismissals.
+    var loadedBackendPostIDs: Set<String> = []
+    /// Canonical URLs for backend posts loaded during the current pagination session.
+    var loadedBackendCanonicalKeys: Set<String> = []
     var feedFilter: FeedFilter = .all
     var feedState: LoadState = .idle
     var isLoadingMore = false
@@ -230,6 +236,7 @@ final class AppModel {
         posts = []
         pendingPosts = []
         nextCursor = nil
+        clearLoadedBackendPaginationSession()
         feedFilter = .all
         feedPagingPaused = false
         instructions = nil

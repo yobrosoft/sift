@@ -608,11 +608,17 @@ extension AppModel {
             if snapshot.containsNewPosts(in: page.posts) {
                 feedGeneration += 1
                 isLoadingMore = false
-                posts = excludingDismissedPosts(LocalPostMerge.merge(backend: page.posts, local: localPosts))
-                pendingPosts = excludingDismissedPosts(
-                    PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
-                )
-                nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
+                if shouldPreserveLoadedPagesDuringRefreshPoll(against: page) {
+                    applyRefreshPollPagePreservingLoadedPages(page)
+                } else {
+                    posts = excludingDismissedPosts(LocalPostMerge.merge(backend: page.posts, local: localPosts))
+                    pendingPosts = excludingDismissedPosts(
+                        PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                    )
+                    nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
+                    clearLoadedBackendPaginationSession()
+                    recordLoadedBackendPosts(page.posts)
+                }
                 feedState = .loaded
                 if !posts.isEmpty {
                     awaitingFirstCuration = false
@@ -632,6 +638,36 @@ extension AppModel {
                 applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
             }
         }
+    }
+
+    /// Preserve later pages only when they were actually loaded and the fresh
+    /// page 1 still overlaps backend posts from this pagination session,
+    /// including posts the user later dismissed. A disjoint page 1 (for
+    /// example a burst larger than `defaultFeedLimit`) falls back to the
+    /// normal page-1 refresh so posts ranked 21...N stay reachable.
+    private func shouldPreserveLoadedPagesDuringRefreshPoll(against page: FeedPage) -> Bool {
+        hasLoadedAdditionalFeedPages && refreshPollPageOverlapsLoadedBackendPosts(page)
+    }
+
+    private func refreshPollPageOverlapsLoadedBackendPosts(_ page: FeedPage) -> Bool {
+        page.posts.contains { post in
+            loadedBackendPostIDs.contains(post.id)
+                || loadedBackendCanonicalKeys.contains(LocalPostID.canonicalKey(for: post.url))
+        }
+    }
+
+    /// Surfaces newly arrived page-1 posts while keeping already loaded later
+    /// pages and the deeper pagination cursor.
+    private func applyRefreshPollPagePreservingLoadedPages(_ page: FeedPage) {
+        let previouslyLoaded = posts
+        let preservedCursor = nextCursor
+        let merged = LocalPostMerge.merge(backend: page.posts, local: localPosts)
+        posts = excludingDismissedPosts(LocalPostMerge.appending(previouslyLoaded, onto: merged))
+        pendingPosts = excludingDismissedPosts(
+            PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+        )
+        nextCursor = preservedCursor
+        recordLoadedBackendPosts(page.posts)
     }
 
     @discardableResult

@@ -476,4 +476,337 @@ final class FeedPaginationTests: XCTestCase {
             .first(where: { $0.name == "cursor" })?
             .value
     }
+
+    func testRefreshPollPreservesLoadedPagesAndNextCursor() async throws {
+        var page1IDs = ["page-1"]
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            let cursor = Self.cursor(from: request)
+            switch cursor {
+            case "page-2":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8)
+                )
+            case "page-3":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(ids: ["page-3"], nextCursor: nil).utf8)
+                )
+            default:
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(ids: page1IDs, nextCursor: "page-2").utf8)
+                )
+            }
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        await model.loadFeed(reset: false)
+
+        XCTAssertEqual(model.posts.map(\.id), ["page-1", "page-2"])
+        XCTAssertEqual(model.nextCursor, "page-3")
+        XCTAssertTrue(model.hasMorePages)
+
+        await model.requestRefresh(reloadFeed: false)
+        XCTAssertTrue(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), ["page-1", "page-2"])
+
+        page1IDs = ["fresh", "page-1"]
+        await waitForPendingSleep(clock)
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh", "page-1", "page-2"])
+        XCTAssertEqual(model.posts.filter { $0.id == "page-2" }.count, 1)
+        XCTAssertEqual(model.nextCursor, "page-3")
+        XCTAssertTrue(model.hasMorePages)
+        XCTAssertEqual(model.feedState, .loaded)
+
+        await model.loadFeed(reset: false)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh", "page-1", "page-2", "page-3"])
+        XCTAssertNil(model.nextCursor)
+    }
+
+    func testRefreshPollOnFirstPageStillUpdatesPostsAndNextCursor() async throws {
+        var page1IDs = ["existing"]
+        var page1Cursor: String? = "page-2"
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(feedJSON(ids: page1IDs, nextCursor: page1Cursor).utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+        XCTAssertEqual(model.nextCursor, "page-2")
+
+        await model.requestRefresh(reloadFeed: false)
+        XCTAssertTrue(model.isRefreshLocked)
+
+        page1IDs = ["fresh", "existing"]
+        page1Cursor = nil
+        await waitForPendingSleep(clock)
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertNil(model.nextCursor)
+        XCTAssertFalse(model.hasMorePages)
+        XCTAssertEqual(model.feedState, .loaded)
+    }
+
+    func testRefreshPollPreservesPageTwoAfterDismissingDownToOnePage() async throws {
+        let page1IDs = (1...20).map { "p1-\($0)" }
+        var polledPage1IDs = page1IDs
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            let cursor = Self.cursor(from: request)
+            if cursor == "page-2" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(ids: ["p2-1", "p2-2", "p2-3"], nextCursor: "page-3").utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(feedJSON(ids: polledPage1IDs, nextCursor: "page-2").utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        await model.loadFeed(reset: false)
+
+        XCTAssertEqual(model.posts.count, 23)
+        XCTAssertEqual(model.nextCursor, "page-3")
+
+        let dismissIDs = ["p1-1", "p1-2", "p1-3", "p1-4"]
+        for id in dismissIDs {
+            let post = try XCTUnwrap(model.posts.first(where: { $0.id == id }))
+            model.dismissPost(post)
+        }
+        XCTAssertEqual(model.posts.count, 19)
+        XCTAssertLessThanOrEqual(model.posts.count, SiftAPIClient.defaultFeedLimit)
+        XCTAssertEqual(model.posts.suffix(3).map(\.id), ["p2-1", "p2-2", "p2-3"])
+
+        await model.requestRefresh(reloadFeed: false)
+        XCTAssertTrue(model.isRefreshLocked)
+
+        polledPage1IDs = ["fresh"] + page1IDs.filter { !dismissIDs.contains($0) }
+        await waitForPendingSleep(clock)
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertTrue(model.posts.contains(where: { $0.id == "fresh" }))
+        XCTAssertEqual(model.posts.filter { $0.id.hasPrefix("p2-") }.map(\.id), ["p2-1", "p2-2", "p2-3"])
+        XCTAssertEqual(model.nextCursor, "page-3")
+        XCTAssertTrue(model.hasMorePages)
+        XCTAssertTrue(model.hasLoadedAdditionalFeedPages)
+    }
+
+    func testRefreshPollFallsBackWhenFreshPageOneDoesNotOverlapLoadedPosts() async throws {
+        var page1IDs = ["page-1"]
+        var page1Cursor: String? = "page-2"
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            let cursor = Self.cursor(from: request)
+            if cursor == "page-2" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(ids: ["page-2"], nextCursor: nil).utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(feedJSON(ids: page1IDs, nextCursor: page1Cursor).utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        await model.loadFeed(reset: false)
+
+        XCTAssertEqual(model.posts.map(\.id), ["page-1", "page-2"])
+        XCTAssertNil(model.nextCursor)
+        XCTAssertTrue(model.hasLoadedAdditionalFeedPages)
+
+        await model.requestRefresh(reloadFeed: false)
+        XCTAssertTrue(model.isRefreshLocked)
+
+        let burstIDs = (1...20).map { "burst-\($0)" }
+        page1IDs = burstIDs
+        page1Cursor = "burst-2"
+        await waitForPendingSleep(clock)
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.map(\.id), burstIDs)
+        XCTAssertFalse(model.posts.contains(where: { $0.id == "page-1" || $0.id == "page-2" }))
+        XCTAssertEqual(model.nextCursor, "burst-2")
+        XCTAssertTrue(model.hasMorePages)
+        XCTAssertFalse(model.hasLoadedAdditionalFeedPages)
+    }
+
+    func testRefreshPollPreservesFullFirstPageAndExhaustedCursor() async throws {
+        let page1IDs = (1...20).map { "p1-\($0)" }
+        var polledPage1IDs = page1IDs
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            let cursor = Self.cursor(from: request)
+            if cursor == "page-2" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(ids: ["p2-1", "p2-2"], nextCursor: nil).utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(feedJSON(ids: polledPage1IDs, nextCursor: "page-2").utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.posts.map(\.id), page1IDs)
+        XCTAssertEqual(model.posts.count, SiftAPIClient.defaultFeedLimit)
+
+        await model.loadFeed(reset: false)
+        XCTAssertEqual(model.posts.map(\.id), page1IDs + ["p2-1", "p2-2"])
+        XCTAssertNil(model.nextCursor)
+        XCTAssertFalse(model.hasMorePages)
+
+        await model.requestRefresh(reloadFeed: false)
+        XCTAssertTrue(model.isRefreshLocked)
+
+        polledPage1IDs = ["fresh"] + Array(page1IDs.dropLast())
+        await waitForPendingSleep(clock)
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertEqual(model.posts.first?.id, "fresh")
+        XCTAssertTrue(model.posts.contains(where: { $0.id == "p2-1" }))
+        XCTAssertTrue(model.posts.contains(where: { $0.id == "p2-2" }))
+        XCTAssertEqual(model.posts.filter { $0.id == "p2-1" }.count, 1)
+        XCTAssertNil(model.nextCursor)
+        XCTAssertFalse(model.hasMorePages)
+        XCTAssertTrue(model.hasLoadedAdditionalFeedPages)
+    }
+
+    func testRefreshPollPreservesPageTwoAfterDismissingAllOfPageOne() async throws {
+        var page1IDs = ["page-1"]
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            let cursor = Self.cursor(from: request)
+            if cursor == "page-2" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(feedJSON(ids: page1IDs, nextCursor: "page-2").utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let model = makeModel(refreshClock: clock)
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        await model.loadFeed(reset: false)
+
+        XCTAssertEqual(model.posts.map(\.id), ["page-1", "page-2"])
+        XCTAssertEqual(model.nextCursor, "page-3")
+
+        let pageOne = try XCTUnwrap(model.posts.first(where: { $0.id == "page-1" }))
+        model.dismissPost(pageOne)
+        XCTAssertEqual(model.posts.map(\.id), ["page-2"])
+        XCTAssertEqual(model.nextCursor, "page-3")
+
+        await model.requestRefresh(reloadFeed: false)
+        XCTAssertTrue(model.isRefreshLocked)
+
+        page1IDs = ["fresh", "page-1"]
+        await waitForPendingSleep(clock)
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertFalse(model.posts.contains(where: { $0.id == "page-1" }))
+        XCTAssertTrue(model.posts.contains(where: { $0.id == "fresh" }))
+        XCTAssertTrue(model.posts.contains(where: { $0.id == "page-2" }))
+        XCTAssertEqual(model.posts.filter { $0.id == "page-2" }.count, 1)
+        XCTAssertEqual(model.nextCursor, "page-3")
+        XCTAssertTrue(model.hasMorePages)
+        XCTAssertTrue(model.hasLoadedAdditionalFeedPages)
+    }
 }

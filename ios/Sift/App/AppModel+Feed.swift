@@ -41,6 +41,7 @@ extension AppModel {
             posts = []
             pendingPosts = []
             nextCursor = nil
+            clearLoadedBackendPaginationSession()
             feedFilter = .all
             feedPagingPaused = false
             return
@@ -83,6 +84,8 @@ extension AppModel {
                 pendingPosts = excludingDismissedPosts(
                     PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
                 )
+                clearLoadedBackendPaginationSession()
+                recordLoadedBackendPosts(page.posts)
             } else {
                 var appended = LocalPostMerge.appending(page.posts, onto: posts)
                 appended = LocalPostMerge.appending(localPosts, onto: appended)
@@ -91,6 +94,8 @@ extension AppModel {
                 pendingPosts = excludingDismissedPosts(
                     PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
                 )
+                hasLoadedAdditionalFeedPages = true
+                recordLoadedBackendPosts(page.posts)
             }
             nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
             // Pause on raw server/merge progress so an all-dismissed page with a
@@ -235,6 +240,19 @@ extension AppModel {
     func persistLocalPosts() {
         guard let userID = feedSourcesUserID else { return }
         try? settingsStore.saveLocalPosts(localPosts, forUserID: userID)
+    }
+
+    func recordLoadedBackendPosts(_ backendPosts: [Post]) {
+        for post in backendPosts where !post.id.hasPrefix(LocalPostID.prefix) {
+            loadedBackendPostIDs.insert(post.id)
+            loadedBackendCanonicalKeys.insert(LocalPostID.canonicalKey(for: post.url))
+        }
+    }
+
+    func clearLoadedBackendPaginationSession() {
+        hasLoadedAdditionalFeedPages = false
+        loadedBackendPostIDs = []
+        loadedBackendCanonicalKeys = []
     }
 
     private func persistLocalPostsFromPending(_ incoming: [Post]) {
