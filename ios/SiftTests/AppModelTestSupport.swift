@@ -77,6 +77,8 @@ func signIn(_ model: AppModel, baseURLString: String = "https://sift.test") asyn
 @MainActor
 func waitUntil(
     timeout: TimeInterval = 2,
+    file: StaticString = #filePath,
+    line: UInt = #line,
     _ condition: @escaping () -> Bool
 ) async {
     let deadline = Date().addingTimeInterval(timeout)
@@ -84,13 +86,17 @@ func waitUntil(
         if condition() { return }
         await Task.yield()
     }
-    XCTAssertTrue(condition())
+    XCTAssertTrue(condition(), file: file, line: line)
 }
 
 @MainActor
-func waitForPendingSleep(_ clock: ControllableRefreshClock) async {
-    await waitUntil { clock.pendingSleepCount > 0 }
-    XCTAssertGreaterThan(clock.pendingSleepCount, 0)
+func waitForPendingSleep(
+    _ clock: ControllableRefreshClock,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async {
+    await waitUntil(file: file, line: line) { clock.pendingSleepCount > 0 }
+    XCTAssertGreaterThan(clock.pendingSleepCount, 0, file: file, line: line)
 }
 
 func feedJSON(
