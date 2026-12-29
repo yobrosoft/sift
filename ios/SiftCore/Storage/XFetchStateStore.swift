@@ -18,7 +18,7 @@ public struct XFetchPersistedState: Codable, Equatable, Sendable {
 
     public static let empty = XFetchPersistedState()
 
-    /// Drops oldest-inserted overflow so persisted `since_id` maps cannot grow without bound.
+    /// Drops alphabetically first overflow keys so persisted `since_id` maps cannot grow without bound.
     public func bounded(maxSinceIDs: Int = XFetchLimits.maxPersistedSinceIDs) -> XFetchPersistedState {
         guard sinceIDs.count > maxSinceIDs else { return self }
         let overflow = sinceIDs.count - maxSinceIDs

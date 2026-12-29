@@ -433,6 +433,71 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertEqual(otherPosts.count, 10)
     }
 
+    func testOverlappingFetchersHonorPersistedSpendFromSiblingInstance() async throws {
+        MockURLProtocol.setHandler { _ in
+            .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.tenTweetPayload)
+        }
+
+        let store = InMemoryXFetchStateStore()
+        let first = makeFetcher(dailyPostReadCap: 10, userID: "user-a", stateStore: store)
+        let second = makeFetcher(dailyPostReadCap: 10, userID: "user-a", stateStore: store)
+        let source = FeedSource(kind: .x, identifier: "@OpenAI")
+
+        _ = try await first.fetchCandidates(for: source, limit: 10)
+        do {
+            _ = try await second.fetchCandidates(for: source, limit: 10)
+            XCTFail("second live fetcher must observe the sibling's persisted spend")
+        } catch let error as XSourceFetchError {
+            XCTAssertEqual(error, .dailyCapReached)
+        }
+        let secondRead = await second.postsReadTodayCount()
+        XCTAssertEqual(secondRead, 10)
+    }
+
+    func testMidnightRolloverDoesNotReconcileYesterdaysReservationIntoToday() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let started = DispatchSemaphore(value: 0)
+        MockURLProtocol.onRequestStarted = { _ in started.signal() }
+        MockURLProtocol.setHandler { _ in
+            .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Self.tenTweetPayload,
+                hold: hold
+            )
+        }
+
+        let clockBox = ClockBox(now: Date(timeIntervalSince1970: 1_798_329_599)) // 2026-12-26 23:59:59 UTC
+        let fetcher = XSourceFetcher(
+            session: MockURLProtocol.makeSession(),
+            tokenProvider: StaticXBearerTokenProvider(token: secretToken),
+            userID: "user-a",
+            stateStore: InMemoryXFetchStateStore(),
+            dailyPostReadCap: 10,
+            now: { clockBox.now }
+        )
+        let source = FeedSource(kind: .x, identifier: "@OpenAI")
+        let inFlight = Task {
+            try await fetcher.fetchCandidates(for: source, limit: 10)
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
+
+        clockBox.now = Date(timeIntervalSince1970: 1_798_329_600) // 2026-12-27 00:00:00 UTC
+        hold.signal()
+        let posts = try await inFlight.value
+        XCTAssertEqual(posts.count, 10)
+        let readAfterMidnight = await fetcher.postsReadTodayCount()
+        XCTAssertEqual(readAfterMidnight, 0)
+
+        MockURLProtocol.setHandler { _ in
+            .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.tenTweetPayload)
+        }
+        let nextDay = try await fetcher.fetchCandidates(for: source, limit: 10)
+        XCTAssertEqual(nextDay.count, 10)
+        let readNextDay = await fetcher.postsReadTodayCount()
+        XCTAssertEqual(readNextDay, 10)
+    }
+
     func testUserDefaultsStateStoreNeverPersistsBearerToken() throws {
         let suite = "sift.x.state.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -644,5 +709,13 @@ private struct StaticXBearerTokenProvider: XBearerTokenProviding {
 
     func bearerToken() throws -> String? {
         token
+    }
+}
+
+private final class ClockBox: @unchecked Sendable {
+    var now: Date
+
+    init(now: Date) {
+        self.now = now
     }
 }

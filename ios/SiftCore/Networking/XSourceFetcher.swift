@@ -46,9 +46,14 @@ public actor XSourceFetcher: SourceFetching {
     private var postsReadToday: Int
     private var reservedToday = 0
 
+    private struct BudgetReservation {
+        var count: Int
+        var day: String
+    }
+
     public init(
         session: URLSession = XHTTPSession.make(),
-        tokenProvider: any XBearerTokenProviding = SecretStoreXBearerTokenProvider(userID: ""),
+        tokenProvider: (any XBearerTokenProviding)? = nil,
         userID: String,
         stateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
         maxResults: Int = XFetchLimits.defaultMaxResults,
@@ -56,7 +61,7 @@ public actor XSourceFetcher: SourceFetching {
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.session = session
-        self.tokenProvider = tokenProvider
+        self.tokenProvider = tokenProvider ?? SecretStoreXBearerTokenProvider(userID: userID)
         self.userID = userID
         self.stateStore = stateStore
         self.defaultMaxResults = XFetchLimits.clampedMaxResults(maxResults)
@@ -110,7 +115,7 @@ public actor XSourceFetcher: SourceFetching {
         do {
             let payload = try await performSearch(
                 query: query,
-                maxResults: reserved,
+                maxResults: reserved.count,
                 sinceID: sinceID,
                 token: token
             )
@@ -175,8 +180,9 @@ public actor XSourceFetcher: SourceFetching {
         }
     }
 
-    private func reserveBudget(limit: Int) throws -> Int {
+    private func reserveBudget(limit: Int) throws -> BudgetReservation {
         refreshBudgetIfNeeded()
+        syncPersistedSpend()
         let remaining = dailyPostReadCap - postsReadToday - reservedToday
         guard remaining >= XFetchLimits.minMaxResults else {
             throw XSourceFetchError.dailyCapReached
@@ -188,22 +194,25 @@ public actor XSourceFetcher: SourceFetching {
             throw XSourceFetchError.dailyCapReached
         }
         reservedToday += maxResults
-        return maxResults
+        return BudgetReservation(count: maxResults, day: budgetDay ?? Self.utcDay(now()))
     }
 
     private func reconcileSuccess(
         query: String,
         payload: XRecentSearchResponse,
-        reserved: Int,
+        reserved: BudgetReservation,
         limit: Int
     ) -> [Post] {
-        reservedToday = max(reservedToday - reserved, 0)
-        postsReadToday += payload.data?.count ?? 0
+        refreshBudgetIfNeeded()
+        if reserved.day == budgetDay {
+            reservedToday = max(reservedToday - reserved.count, 0)
+            postsReadToday += payload.data?.count ?? 0
+        }
         let curatedAt = now()
         let posts = Self.posts(
             from: payload,
             curatedAt: curatedAt,
-            limit: max(limit, 0) == 0 ? reserved : limit
+            limit: max(limit, 0) == 0 ? reserved.count : limit
         )
 
         if let advanced = Self.advancedSinceID(from: payload) {
@@ -219,8 +228,17 @@ public actor XSourceFetcher: SourceFetching {
         return posts
     }
 
-    private func releaseReservation(_ reserved: Int) {
-        reservedToday = max(reservedToday - reserved, 0)
+    private func releaseReservation(_ reserved: BudgetReservation) {
+        refreshBudgetIfNeeded()
+        guard reserved.day == budgetDay else { return }
+        reservedToday = max(reservedToday - reserved.count, 0)
+    }
+
+    /// Another live fetcher for the same user may have persisted a higher spend.
+    private func syncPersistedSpend() {
+        let loaded = stateStore.load(userID: userID)
+        guard loaded.budgetDay == budgetDay else { return }
+        postsReadToday = max(postsReadToday, max(loaded.postsReadToday, 0))
     }
 
     private func resolvedToken() throws -> String {
@@ -243,10 +261,13 @@ public actor XSourceFetcher: SourceFetching {
             postsReadToday = 0
             reservedToday = 0
             persistState()
+        } else {
+            syncPersistedSpend()
         }
     }
 
     private func persistState() {
+        syncPersistedSpend()
         let state = XFetchPersistedState(
             sinceIDs: sinceIDs,
             budgetDay: budgetDay,
