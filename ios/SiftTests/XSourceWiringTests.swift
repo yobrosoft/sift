@@ -302,7 +302,7 @@ final class XSourceWiringTests: XCTestCase {
             userID: "user-a"
         )
         try model.addSource(kind: .x, identifier: "@alice")
-        try model.saveXBearerToken("token-for-user-a")
+        XCTAssertTrue(model.saveXBearerToken("token-for-user-a"))
         XCTAssertTrue(model.xBearerTokenConfigured)
 
         await model.signOut()
@@ -517,6 +517,45 @@ final class XSourceWiringTests: XCTestCase {
         XCTAssertTrue(model.posts.isEmpty)
     }
 
+    func testSaveXBearerTokenReturnsFalseOnFailureAndTrueOnSuccess() async throws {
+        let secrets = InMemorySecretStore()
+        let model = AppModel(
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            secrets: secrets,
+            session: MockURLProtocol.makeSession(),
+            feedSourceFetcher: XWiringFeedSourceFetcher(),
+            xFetchStateStore: InMemoryXFetchStateStore(),
+            decisionEngine: XWiringDecisionEngine(decisions: [])
+        )
+
+        XCTAssertFalse(model.saveXBearerToken(secretToken))
+        XCTAssertFalse(model.xBearerTokenConfigured)
+
+        try await signIn(model)
+        XCTAssertFalse(model.saveXBearerToken("   "))
+        XCTAssertFalse(model.saveXBearerToken("Bearer   "))
+        XCTAssertFalse(model.xBearerTokenConfigured)
+        XCTAssertNil(try secrets.xBearerToken(forUserID: "joel"))
+
+        XCTAssertTrue(model.saveXBearerToken("  Bearer   \(secretToken)  "))
+        XCTAssertTrue(model.xBearerTokenConfigured)
+        XCTAssertEqual(try secrets.xBearerToken(forUserID: "joel"), secretToken)
+
+        let failing = FailingXTokenSecretStore()
+        let failingModel = AppModel(
+            settingsStore: SettingsStore(secrets: failing, persistence: InMemorySettingsPersistence()),
+            secrets: failing,
+            session: MockURLProtocol.makeSession(),
+            feedSourceFetcher: XWiringFeedSourceFetcher(),
+            xFetchStateStore: InMemoryXFetchStateStore(),
+            decisionEngine: XWiringDecisionEngine(decisions: [])
+        )
+        try await signIn(failingModel)
+        XCTAssertFalse(failingModel.saveXBearerToken(secretToken))
+        XCTAssertFalse(failingModel.xBearerTokenConfigured)
+        XCTAssertNil(try failing.xBearerToken(forUserID: "joel"))
+    }
+
     func testCadencePersistsPerUser() async throws {
         let persistence = InMemorySettingsPersistence()
         let secrets = InMemorySecretStore()
@@ -577,7 +616,7 @@ final class XSourceWiringTests: XCTestCase {
     }
 
     private func saveToken(on model: AppModel) throws {
-        try model.saveXBearerToken(secretToken)
+        XCTAssertTrue(model.saveXBearerToken(secretToken))
         XCTAssertTrue(model.xBearerTokenConfigured)
         XCTAssertFalse(model.xSourceNotice?.contains(secretToken) ?? false)
     }
@@ -722,6 +761,25 @@ actor XWiringFeedSourceFetcher: FeedSourceFetching {
         holdUntilReleased = false
         continuation?.resume()
         continuation = nil
+    }
+}
+
+private final class FailingXTokenSecretStore: SecretStore, @unchecked Sendable {
+    private let inner = InMemorySecretStore()
+
+    func string(for account: String) throws -> String? {
+        try inner.string(for: account)
+    }
+
+    func set(_ value: String, for account: String) throws {
+        if account.hasPrefix(XBearerToken.keychainAccountPrefix) {
+            throw SecretStoreError.unavailable
+        }
+        try inner.set(value, for: account)
+    }
+
+    func remove(account: String) throws {
+        try inner.remove(account: account)
     }
 }
 

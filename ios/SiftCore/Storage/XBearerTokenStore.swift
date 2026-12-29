@@ -21,11 +21,34 @@ public enum XBearerTokenError: Error, Equatable, LocalizedError, Sendable {
 public enum XBearerToken {
     public static let keychainAccountPrefix = "sift.xBearerToken."
 
-    /// Trims whitespace and treats empty or whitespace-only values as missing.
+    /// Trims whitespace, strips a leading `Bearer` auth prefix, and treats empty values as missing.
     public static func normalized(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        trimmed = strippingBearerPrefix(trimmed)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Drops a leading case-insensitive `Bearer` prefix when it is the whole value or is followed by whitespace.
+    /// Tokens that merely start with the letters `Bearer` (for example `BearerFoo`) are left unchanged.
+    private static func strippingBearerPrefix(_ value: String) -> String {
+        let prefix = "bearer"
+        guard value.count >= prefix.count else { return value }
+        let head = value.prefix(prefix.count)
+        guard head.lowercased() == prefix else { return value }
+        let remainder = value.dropFirst(prefix.count)
+        if remainder.isEmpty {
+            return ""
+        }
+        guard let first = remainder.first, first.isWhitespace else {
+            return value
+        }
+        return String(remainder).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public static func normalizedUserID(_ userID: String) -> String? {

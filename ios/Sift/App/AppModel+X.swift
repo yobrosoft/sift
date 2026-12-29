@@ -113,7 +113,18 @@ extension AppModel {
         refreshXSourceNoticeForCurrentConfiguration()
     }
 
-    func saveXBearerToken(_ raw: String) throws {
+    /// Persists a normalized X Bearer Token. Returns `true` only when the Keychain write succeeds.
+    @discardableResult
+    func saveXBearerToken(_ raw: String) -> Bool {
+        do {
+            try persistXBearerToken(raw)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func persistXBearerToken(_ raw: String) throws {
         guard let userID = feedSourcesUserID else {
             throw XBearerTokenSaveError.notSignedIn
         }
