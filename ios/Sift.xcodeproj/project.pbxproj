@@ -93,6 +93,8 @@
 		E41B00000000000000000005 /* ExpansionLeadFetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpansionLeadFetcher.swift; sourceTree = "<group>"; };
 		E41B00000000000000000006 /* DeterministicDecisionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeterministicDecisionEngine.swift; sourceTree = "<group>"; };
 		E41B00000000000000000007 /* EngagementTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngagementTimelineTests.swift; sourceTree = "<group>"; };
+		E41B00000000000000000008 /* EngagementScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngagementScheduler.swift; sourceTree = "<group>"; };
+		E41B00000000000000000009 /* EngagementSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngagementSchedulerTests.swift; sourceTree = "<group>"; };
 		C0FFEE000000000000000004 /* Sift.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Sift.entitlements; sourceTree = "<group>"; };
 		C0FFEE000000000000000005 /* AuthSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionTests.swift; sourceTree = "<group>"; };
 		B9C33CFCB22C810D1D92D03B /* libSiftCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libSiftCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -153,6 +155,8 @@
 		E41B00000000000000000015 /* ExpansionLeadFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000005 /* ExpansionLeadFetcher.swift */; };
 		E41B00000000000000000016 /* DeterministicDecisionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000006 /* DeterministicDecisionEngine.swift */; };
 		E41B00000000000000000017 /* EngagementTimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000007 /* EngagementTimelineTests.swift */; };
+		E41B00000000000000000018 /* EngagementScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000008 /* EngagementScheduler.swift */; };
+		E41B00000000000000000019 /* EngagementSchedulerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000009 /* EngagementSchedulerTests.swift */; };
 		C0FFEE000000000000000015 /* AuthSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000005 /* AuthSessionTests.swift */; };
 		D484E3BF14FD0B9A9153546B /* KeychainSecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 347B8521B5724C0001A83456 /* KeychainSecretStore.swift */; };
 		EA09181FF44AEAE504B46326 /* SecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9962881C58FA8346CE1127 /* SecretStore.swift */; };
@@ -260,6 +264,7 @@
 				A40FEED00000000000000001 /* PendingFeedQueue.swift */,
 				E41B00000000000000000002 /* LeadExtractor.swift */,
 				E41B00000000000000000003 /* LeadFilterGate.swift */,
+				E41B00000000000000000008 /* EngagementScheduler.swift */,
 				BEEF00000000000000000001 /* MediaClassifier.swift */,
 			);
 			path = Support;
@@ -389,6 +394,7 @@
 				A40FEED00000000000000007 /* PendingPostsAppModelTests.swift */,
 				BEEF00000000000000000002 /* MediaClassifierTests.swift */,
 				E41B00000000000000000007 /* EngagementTimelineTests.swift */,
+				E41B00000000000000000009 /* EngagementSchedulerTests.swift */,
 			);
 			path = SiftTests;
 			sourceTree = "<group>";
@@ -452,6 +458,7 @@
 				E41B00000000000000000011 /* EngagementModels.swift in Sources */,
 				E41B00000000000000000012 /* LeadExtractor.swift in Sources */,
 				E41B00000000000000000013 /* LeadFilterGate.swift in Sources */,
+				E41B00000000000000000018 /* EngagementScheduler.swift in Sources */,
 				E41B00000000000000000014 /* RSSFeedParser.swift in Sources */,
 				E41B00000000000000000015 /* ExpansionLeadFetcher.swift in Sources */,
 				E41B00000000000000000016 /* DeterministicDecisionEngine.swift in Sources */,
@@ -517,6 +524,7 @@
 				A40FEED00000000000000008 /* PendingPostsAppModelTests.swift in Sources */,
 				BEEF00000000000000000012 /* MediaClassifierTests.swift in Sources */,
 				E41B00000000000000000017 /* EngagementTimelineTests.swift in Sources */,
+				E41B00000000000000000019 /* EngagementSchedulerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

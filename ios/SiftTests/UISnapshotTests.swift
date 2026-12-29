@@ -67,6 +67,17 @@ final class UISnapshotTests: XCTestCase {
             .environment(pendingModel)
             .environment(\.feedSnapshotImages, images)
         )
+
+        let provenanceModel = makePreviewModel(posts: provenanceShowcasePosts())
+        try writeSnapshot(
+            named: "feed-provenance.png",
+            directory: directory,
+            root: NavigationStack {
+                FeedView()
+            }
+            .environment(provenanceModel)
+            .environment(\.feedSnapshotImages, images)
+        )
     }
 
     private func makePreviewModel(posts: [Post]? = nil) -> AppModel {
@@ -148,6 +159,37 @@ final class UISnapshotTests: XCTestCase {
                 curatedAt: now.addingTimeInterval(TimeInterval(index))
             )
         }
+    }
+
+    private func provenanceShowcasePosts() -> [Post] {
+        let now = Date()
+        return [
+            Post(
+                id: "lead-github-1",
+                platform: .web,
+                url: URL(string: "https://github.com/yobrosoft/sift")!,
+                authorName: "Yobrosoft",
+                authorHandle: "yobrosoft",
+                title: "Sift keeps ranking on device",
+                summary: "A discovered repository card with a muted provenance pill.",
+                body: "This card was found from a GitHub link you opened. More like this boosts the lead; Dismiss Lead mutes it.",
+                publishedAt: now.addingTimeInterval(-900),
+                curatedAt: now,
+                leadID: "github:yobrosoft/sift",
+                provenanceLabel: "From a GitHub link you opened"
+            ),
+            Post(
+                id: "hn-plain",
+                platform: .hackernews,
+                url: URL(string: "https://news.ycombinator.com/item?id=2")!,
+                authorName: "Ada Lovelace",
+                authorHandle: "ada",
+                title: "A regular curated post",
+                summary: "This card has no provenance pill.",
+                publishedAt: now.addingTimeInterval(-1_800),
+                curatedAt: now
+            ),
+        ]
     }
 
     private func mediaShowcasePosts() -> [Post] {

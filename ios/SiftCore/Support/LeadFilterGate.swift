@@ -55,7 +55,9 @@ public enum LeadFilterGate: Sendable {
         )
         var kept: [Post] = []
         for decision in decisions where decision.keep {
-            let post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
+            var post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
+            post.leadID = lead.id
+            post.provenanceLabel = LeadProvenance.displayLabel(lead.provenanceLabel, kind: lead.kind)
             let key = LocalPostID.canonicalKey(for: post.url)
             if mergedKeys.contains(key) {
                 continue
