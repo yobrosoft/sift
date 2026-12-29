@@ -403,16 +403,45 @@ public actor XSourceFetcher: SourceFetching {
         var items: [XResolvedMedia] = []
         var seen: Set<String> = []
         for entity in tweet.entities?.urls ?? [] {
-            for image in entity.images ?? [] {
-                guard let url = httpsMediaURL(from: image.url) else { continue }
-                guard seen.insert(url.absoluteString).inserted else { continue }
-                items.append(XResolvedMedia(url: url, thumbnailURL: url))
-                if items.count >= XFetchLimits.maxMediaURLsPerPost {
-                    return items
-                }
+            guard let url = preferredLinkCardImage(from: entity.images ?? []) else { continue }
+            guard seen.insert(url.absoluteString).inserted else { continue }
+            items.append(XResolvedMedia(url: url, thumbnailURL: url))
+            if items.count >= XFetchLimits.maxMediaURLsPerPost {
+                break
             }
         }
         return items
+    }
+
+    /// X returns size variants of the same preview on one `entities.urls` entry.
+    /// Prefer the largest positive `width * height`; otherwise the first valid HTTPS image.
+    static func preferredLinkCardImage(from images: [XURLImage]) -> URL? {
+        var firstValid: URL?
+        var bestSized: (url: URL, area: Int)?
+        for image in images {
+            guard let url = httpsMediaURL(from: image.url) else { continue }
+            if firstValid == nil {
+                firstValid = url
+            }
+            guard let area = linkCardImageArea(image) else { continue }
+            if let current = bestSized {
+                if area > current.area {
+                    bestSized = (url, area)
+                }
+            } else {
+                bestSized = (url, area)
+            }
+        }
+        return bestSized?.url ?? firstValid
+    }
+
+    static func linkCardImageArea(_ image: XURLImage) -> Int? {
+        guard let width = image.width, let height = image.height, width > 0, height > 0 else {
+            return nil
+        }
+        let (area, overflow) = width.multipliedReportingOverflow(by: height)
+        guard !overflow else { return nil }
+        return area
     }
 
     static func resolvedItem(for media: XMedia) -> XResolvedMedia? {
@@ -493,11 +522,19 @@ public actor XSourceFetcher: SourceFetching {
             url: post.url,
             author: author,
             body: post.body,
-            thumbnailURL: post.thumbnailURL ?? post.mediaURLs.first,
+            thumbnailURL: candidateThumbnailURL(from: post),
             mediaURLs: post.mediaURLs.map(\.absoluteString),
             publishedAt: post.publishedAt,
             sourceID: sourceID
         )
+    }
+
+    /// Candidate thumbnails stay image URLs. A playable `.mp4` is never used as a poster fallback.
+    static func candidateThumbnailURL(from post: Post) -> URL? {
+        if let thumbnail = post.thumbnailURL, !MediaClassifier.isDirectVideoURL(thumbnail) {
+            return thumbnail
+        }
+        return post.mediaURLs.first { !MediaClassifier.isDirectVideoURL($0) }
     }
 
     static func statusURL(tweetID: String, username: String) -> URL? {
@@ -621,6 +658,8 @@ struct XURLEntity: Decodable, Sendable {
 
 struct XURLImage: Decodable, Sendable {
     var url: String?
+    var width: Int?
+    var height: Int?
 }
 
 struct XTweet: Decodable, Sendable {

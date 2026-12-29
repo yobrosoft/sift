@@ -756,14 +756,15 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertEqual(
             posts[0].mediaURLs.map(\.absoluteString),
             [
-                "https://cdn.example.com/card-a.jpg",
+                "https://cdn.example.com/card-a-large.jpg",
                 "https://cdn.example.com/card-b.jpg",
                 "https://cdn.example.com/card-c.jpg",
                 "https://cdn.example.com/card-d.jpg",
             ]
         )
         XCTAssertEqual(posts[0].mediaURLs.count, XFetchLimits.maxMediaURLsPerPost)
-        XCTAssertEqual(posts[0].thumbnailURL?.absoluteString, "https://cdn.example.com/card-a.jpg")
+        XCTAssertEqual(posts[0].thumbnailURL?.absoluteString, "https://cdn.example.com/card-a-large.jpg")
+        XCTAssertFalse(posts[0].mediaURLs.map(\.absoluteString).contains("https://cdn.example.com/card-a-small.jpg"))
         XCTAssertFalse(posts[0].mediaURLs.map(\.absoluteString).contains("https://cdn.example.com/card-e.jpg"))
         XCTAssertFalse(posts[0].mediaURLs.map(\.absoluteString).contains("http://cdn.example.com/insecure.jpg"))
         XCTAssertFalse(posts[0].mediaURLs.contains { $0.user != nil || $0.password != nil })
@@ -773,6 +774,92 @@ final class XSourceFetcherTests: XCTestCase {
 
         XCTAssertEqual(posts[2].mediaURLs.map(\.absoluteString), ["https://pbs.twimg.com/media/quoted-card.jpg"])
         XCTAssertFalse(posts[2].mediaURLs.map(\.absoluteString).contains("https://cdn.example.com/also-ignored.jpg"))
+    }
+
+    func testVideoWithoutPreviewKeepsMP4AndNilImageThumbnail() async throws {
+        MockURLProtocol.setHandler { _ in
+            .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.videoWithoutPreviewPayload)
+        }
+
+        let fetcher = makeFetcher()
+        let source = FeedSource(id: sourceID, kind: .x, identifier: "@OpenAI")
+        let posts = try await fetcher.fetchPosts(for: source, limit: 10)
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(
+            posts[0].mediaURLs.map(\.absoluteString),
+            ["https://video.twimg.com/ext_tw_video/99/pu/vid/avc1/720x1280/nopreview.mp4?tag=12"]
+        )
+        XCTAssertNil(posts[0].thumbnailURL)
+        XCTAssertEqual(
+            MediaClassifier.classify(posts[0]).directVideoURL?.absoluteString,
+            "https://video.twimg.com/ext_tw_video/99/pu/vid/avc1/720x1280/nopreview.mp4?tag=12"
+        )
+
+        let candidates = try await fetcher.fetchCandidates(for: source, limit: 10)
+        XCTAssertEqual(
+            candidates[0].mediaURLs,
+            ["https://video.twimg.com/ext_tw_video/99/pu/vid/avc1/720x1280/nopreview.mp4?tag=12"]
+        )
+        XCTAssertNil(candidates[0].thumbnailURL)
+        let curated = candidates[0].curatedPost(summary: "No preview video.", curatedAt: clock)
+        XCTAssertNil(curated.thumbnailURL)
+        XCTAssertEqual(curated.mediaURLs.map(\.absoluteString), candidates[0].mediaURLs)
+    }
+
+    func testMixedPhotoAndVideoKeepsOrderAndImageThumbnail() async throws {
+        MockURLProtocol.setHandler { _ in
+            .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.mixedPhotoAndVideoPayload)
+        }
+
+        let fetcher = makeFetcher()
+        let source = FeedSource(id: sourceID, kind: .x, identifier: "@OpenAI")
+        let posts = try await fetcher.fetchPosts(for: source, limit: 10)
+        XCTAssertEqual(posts.count, 2)
+
+        XCTAssertEqual(
+            posts[0].mediaURLs.map(\.absoluteString),
+            [
+                "https://pbs.twimg.com/media/mixed-photo.jpg",
+                "https://video.twimg.com/ext_tw_video/77/pu/vid/avc1/1280x720/mixed.mp4?tag=12",
+            ]
+        )
+        XCTAssertEqual(posts[0].thumbnailURL?.absoluteString, "https://pbs.twimg.com/media/mixed-photo.jpg")
+        XCTAssertFalse(MediaClassifier.isDirectVideoURL(posts[0].thumbnailURL!))
+
+        XCTAssertEqual(
+            posts[1].mediaURLs.map(\.absoluteString),
+            [
+                "https://video.twimg.com/ext_tw_video/78/pu/vid/avc1/1280x720/lead.mp4?tag=12",
+                "https://pbs.twimg.com/media/after-video.jpg",
+            ]
+        )
+        XCTAssertEqual(posts[1].thumbnailURL?.absoluteString, "https://pbs.twimg.com/media/lead-preview.jpg")
+        XCTAssertFalse(posts[1].thumbnailURL.map(MediaClassifier.isDirectVideoURL) ?? true)
+
+        let candidates = try await fetcher.fetchCandidates(for: source, limit: 10)
+        XCTAssertEqual(candidates[0].thumbnailURL?.absoluteString, "https://pbs.twimg.com/media/mixed-photo.jpg")
+        XCTAssertEqual(candidates[1].thumbnailURL?.absoluteString, "https://pbs.twimg.com/media/lead-preview.jpg")
+        XCTAssertFalse(candidates.contains { candidate in
+            candidate.thumbnailURL.map(MediaClassifier.isDirectVideoURL) ?? false
+        })
+    }
+
+    func testMissingQuotedTweetFallsThroughToLinkCardPreview() async throws {
+        MockURLProtocol.setHandler { _ in
+            .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.missingQuotedTweetPayload)
+        }
+
+        let fetcher = makeFetcher()
+        let source = FeedSource(kind: .x, identifier: "@OpenAI")
+        let posts = try await fetcher.fetchPosts(for: source, limit: 10)
+        XCTAssertEqual(posts.map(\.id), ["801", "802"])
+        XCTAssertEqual(
+            posts[0].mediaURLs.map(\.absoluteString),
+            ["https://cdn.example.com/missing-quote-card.jpg"]
+        )
+        XCTAssertEqual(posts[0].thumbnailURL?.absoluteString, "https://cdn.example.com/missing-quote-card.jpg")
+        XCTAssertTrue(posts[1].mediaURLs.isEmpty)
+        XCTAssertNil(posts[1].thumbnailURL)
     }
 
     func testRedirectDelegateRefusesFollowOnRequests() {
@@ -1144,18 +1231,32 @@ final class XSourceFetcherTests: XCTestCase {
                 "urls": [
                   {
                     "images": [
-                      {"url": "https://cdn.example.com/card-a.jpg"},
-                      {"url": "http://cdn.example.com/insecure.jpg"},
-                      {"url": "https://user:pass@cdn.example.com/cred.jpg"},
-                      {"url": "https://cdn.example.com/card-a.jpg"},
-                      {"url": "https://cdn.example.com/card-b.jpg"}
+                      {"url": "https://cdn.example.com/card-a-small.jpg", "width": 150, "height": 150},
+                      {"url": "http://cdn.example.com/insecure.jpg", "width": 2000, "height": 2000},
+                      {"url": "https://user:pass@cdn.example.com/cred.jpg", "width": 1800, "height": 1800},
+                      {"url": "https://cdn.example.com/card-a-large.jpg", "width": 1128, "height": 600},
+                      {"url": "https://cdn.example.com/card-a-small.jpg", "width": 150, "height": 150}
                     ]
                   },
                   {
                     "images": [
-                      {"url": "https://cdn.example.com/card-c.jpg"},
-                      {"url": "https://cdn.example.com/card-d.jpg"},
-                      {"url": "https://cdn.example.com/card-e.jpg"}
+                      {"url": "https://cdn.example.com/card-b.jpg", "width": 800, "height": 418}
+                    ]
+                  },
+                  {
+                    "images": [
+                      {"url": "https://cdn.example.com/card-c.jpg"}
+                    ]
+                  },
+                  {
+                    "images": [
+                      {"url": "https://cdn.example.com/card-d.jpg", "width": 0, "height": 600},
+                      {"url": "https://cdn.example.com/card-d.jpg"}
+                    ]
+                  },
+                  {
+                    "images": [
+                      {"url": "https://cdn.example.com/card-e.jpg", "width": 640, "height": 360}
                     ]
                   }
                 ]
@@ -1203,6 +1304,125 @@ final class XSourceFetcherTests: XCTestCase {
             ]
           },
           "meta": {"newest_id": "603", "result_count": 3}
+        }
+        """.utf8
+    )
+
+    private static let videoWithoutPreviewPayload = Data(
+        """
+        {
+          "data": [
+            {
+              "id": "704",
+              "text": "Video without a preview image",
+              "created_at": "2026-12-25T12:00:00.000Z",
+              "author_id": "42",
+              "attachments": {"media_keys": ["nopreview"]}
+            }
+          ],
+          "includes": {
+            "users": [
+              {"id": "42", "username": "OpenAI", "name": "OpenAI"}
+            ],
+            "media": [
+              {
+                "media_key": "nopreview",
+                "type": "video",
+                "variants": [
+                  {"bit_rate": 832000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/99/pu/vid/avc1/720x1280/nopreview.mp4?tag=12"}
+                ]
+              }
+            ]
+          },
+          "meta": {"newest_id": "704", "result_count": 1}
+        }
+        """.utf8
+    )
+
+    private static let mixedPhotoAndVideoPayload = Data(
+        """
+        {
+          "data": [
+            {
+              "id": "705",
+              "text": "Photo then video",
+              "created_at": "2026-12-25T12:00:00.000Z",
+              "author_id": "42",
+              "attachments": {"media_keys": ["mixed_photo", "mixed_video"]}
+            },
+            {
+              "id": "706",
+              "text": "Video then photo",
+              "created_at": "2026-12-25T12:01:00.000Z",
+              "author_id": "42",
+              "attachments": {"media_keys": ["lead_video", "after_video"]}
+            }
+          ],
+          "includes": {
+            "users": [
+              {"id": "42", "username": "OpenAI", "name": "OpenAI"}
+            ],
+            "media": [
+              {"media_key": "mixed_photo", "type": "photo", "url": "https://pbs.twimg.com/media/mixed-photo.jpg"},
+              {
+                "media_key": "mixed_video",
+                "type": "video",
+                "preview_image_url": "https://pbs.twimg.com/media/mixed-preview.jpg",
+                "variants": [
+                  {"bit_rate": 832000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/77/pu/vid/avc1/1280x720/mixed.mp4?tag=12"}
+                ]
+              },
+              {
+                "media_key": "lead_video",
+                "type": "video",
+                "preview_image_url": "https://pbs.twimg.com/media/lead-preview.jpg",
+                "variants": [
+                  {"bit_rate": 832000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/78/pu/vid/avc1/1280x720/lead.mp4?tag=12"}
+                ]
+              },
+              {"media_key": "after_video", "type": "photo", "url": "https://pbs.twimg.com/media/after-video.jpg"}
+            ]
+          },
+          "meta": {"newest_id": "706", "result_count": 2}
+        }
+        """.utf8
+    )
+
+    private static let missingQuotedTweetPayload = Data(
+        """
+        {
+          "data": [
+            {
+              "id": "801",
+              "text": "Quote missing from includes",
+              "created_at": "2026-12-25T12:00:00.000Z",
+              "author_id": "42",
+              "referenced_tweets": [{"type": "quoted", "id": "999"}],
+              "entities": {
+                "urls": [
+                  {
+                    "images": [
+                      {"url": "https://cdn.example.com/missing-quote-small.jpg", "width": 150, "height": 150},
+                      {"url": "https://cdn.example.com/missing-quote-card.jpg", "width": 1128, "height": 600}
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "802",
+              "text": "Quote missing and no link card",
+              "created_at": "2026-12-25T12:01:00.000Z",
+              "author_id": "42",
+              "referenced_tweets": [{"type": "quoted", "id": "998"}]
+            }
+          ],
+          "includes": {
+            "users": [
+              {"id": "42", "username": "OpenAI", "name": "OpenAI"}
+            ]
+          },
+          "meta": {"newest_id": "802", "result_count": 2}
         }
         """.utf8
     )
