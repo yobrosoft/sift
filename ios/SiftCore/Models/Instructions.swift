@@ -47,20 +47,6 @@ public struct InstructionsDocument: Codable, Equatable, Sendable, CooldownDecodi
         retryAfterSeconds = try container.decodeIfPresent(Int.self, forKey: .retryAfterSeconds)
         refresh = try container.decodeIfPresent(RefreshOutcome.self, forKey: .refresh)
     }
-
-    public var cooldown: CooldownSnapshot {
-        var snapshot = cooldownSnapshot
-        if snapshot.retryAfterSeconds == nil {
-            snapshot.retryAfterSeconds = refresh?.retryAfterSeconds
-        }
-        if snapshot.retryAt == nil {
-            snapshot.retryAt = refresh?.retryAt
-        }
-        if snapshot.cooldownSeconds == nil {
-            snapshot.cooldownSeconds = refresh?.cooldownSeconds
-        }
-        return snapshot
-    }
 }
 
 public struct PutInstructionsRequest: Codable, Equatable, Sendable {
@@ -105,14 +91,6 @@ public struct RefreshOutcome: Codable, Equatable, Sendable {
         case retryAt = "retry_at"
         case cooldownSeconds = "cooldown_seconds"
         case error
-    }
-
-    public var cooldown: CooldownSnapshot {
-        CooldownSnapshot(
-            retryAt: retryAt,
-            cooldownSeconds: cooldownSeconds,
-            retryAfterSeconds: retryAfterSeconds
-        )
     }
 
     public var userFacingMessage: String {

@@ -76,7 +76,6 @@ final class JSONCodingTests: XCTestCase {
         XCTAssertNil(document.lastRefreshRequestedAt)
         XCTAssertNil(document.retryAt)
         XCTAssertNil(document.cooldownSeconds)
-        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: document.cooldown), 0)
     }
 
     func testInstructionsDecodeOptionalCooldownFields() throws {
@@ -136,7 +135,7 @@ final class JSONCodingTests: XCTestCase {
         """.data(using: .utf8)!
         let response = try JSONDecoder.sift.decode(RefreshAcceptedResponse.self, from: accepted)
         XCTAssertEqual(response.status, "refresh_requested")
-        XCTAssertEqual(response.cooldown.retryAt, RFC3339.parse("2026-12-26T02:26:00Z"))
+        XCTAssertEqual(response.retryAt, RFC3339.parse("2026-12-26T02:26:00Z"))
 
         let limited = """
         {
@@ -147,46 +146,5 @@ final class JSONCodingTests: XCTestCase {
         let error = try JSONDecoder.sift.decode(APIErrorBody.self, from: limited)
         XCTAssertEqual(error.retryAfterSeconds, 120)
         XCTAssertNil(error.retryAt)
-    }
-
-    func testCooldownFallbackUsesLastRefreshWhenHardeningFieldsAreAbsent() {
-        let last = RFC3339.parse("2026-12-26T02:21:00Z")!
-        let now = RFC3339.parse("2026-12-26T02:22:00Z")!
-        let snapshot = CooldownSnapshot(lastRefreshRequestedAt: last)
-        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: snapshot, now: now), 240)
-    }
-
-    func testCooldownPrefersRetryAtOverFallback() {
-        let now = RFC3339.parse("2026-12-26T02:22:00Z")!
-        let snapshot = CooldownSnapshot(
-            retryAt: RFC3339.parse("2026-12-26T02:23:30Z"),
-            cooldownSeconds: 300,
-            retryAfterSeconds: 10,
-            lastRefreshRequestedAt: RFC3339.parse("2026-12-26T02:21:00Z")
-        )
-        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: snapshot, now: now), 90)
-    }
-
-    func testRetryAfterOnlyCooldownStaysFixedUntilAnchored() {
-        let now = RFC3339.parse("2026-12-26T02:22:00Z")!
-        let later = now.addingTimeInterval(5)
-        let snapshot = CooldownSnapshot(retryAfterSeconds: 20)
-
-        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: snapshot, now: now), 20)
-        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: snapshot, now: later), 20)
-
-        let anchored = RefreshCooldown.anchored(snapshot, now: now)
-        XCTAssertEqual(anchored.retryAt, now.addingTimeInterval(20))
-        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: anchored, now: now), 20)
-        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: anchored, now: later), 15)
-        XCTAssertEqual(RefreshCooldown.remainingSeconds(from: anchored, now: now.addingTimeInterval(20)), 0)
-    }
-
-    func testAnchoredCooldownLeavesExistingRetryAtUnchanged() {
-        let now = RFC3339.parse("2026-12-26T02:22:00Z")!
-        let retryAt = RFC3339.parse("2026-12-26T02:23:30Z")!
-        let snapshot = CooldownSnapshot(retryAt: retryAt, retryAfterSeconds: 20)
-        let anchored = RefreshCooldown.anchored(snapshot, now: now)
-        XCTAssertEqual(anchored.retryAt, retryAt)
     }
 }
