@@ -28,8 +28,6 @@ public struct RefreshAcceptedResponse: Codable, Equatable, Sendable, CooldownDec
         case cooldownSeconds = "cooldown_seconds"
         case retryAfterSeconds = "retry_after_seconds"
     }
-
-    public var cooldown: CooldownSnapshot { cooldownSnapshot }
 }
 
 public struct APIErrorBody: Codable, Equatable, Sendable, CooldownDecoding {
