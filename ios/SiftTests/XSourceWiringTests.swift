@@ -534,6 +534,14 @@ final class XSourceWiringTests: XCTestCase {
         try await signIn(model)
         XCTAssertFalse(model.saveXBearerToken("   "))
         XCTAssertFalse(model.saveXBearerToken("Bearer   "))
+        XCTAssertEqual(
+            model.saveXBearerTokenFailureMessage("Bearer   "),
+            XBearerTokenSaveError.empty.localizedDescription
+        )
+        XCTAssertEqual(
+            model.saveXBearerTokenFailureMessage("tok\u{0007}en"),
+            XBearerTokenSaveError.invalidCharacters.localizedDescription
+        )
         XCTAssertFalse(model.xBearerTokenConfigured)
         XCTAssertNil(try secrets.xBearerToken(forUserID: "joel"))
 
@@ -552,6 +560,10 @@ final class XSourceWiringTests: XCTestCase {
         )
         try await signIn(failingModel)
         XCTAssertFalse(failingModel.saveXBearerToken(secretToken))
+        XCTAssertEqual(
+            failingModel.saveXBearerTokenFailureMessage(secretToken),
+            XBearerTokenSaveError.storageFailed.localizedDescription
+        )
         XCTAssertFalse(failingModel.xBearerTokenConfigured)
         XCTAssertNil(try failing.xBearerToken(forUserID: "joel"))
     }

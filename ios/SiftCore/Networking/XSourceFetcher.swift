@@ -443,11 +443,8 @@ public actor XSourceFetcher: SourceFetching {
     }
 
     static func httpsMediaURL(from raw: String?) -> URL? {
-        guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed) else { return nil }
+        guard let url = WebURL.httpURL(from: raw ?? "") else { return nil }
         guard url.scheme?.lowercased() == "https" else { return nil }
-        guard let host = url.host, !host.isEmpty else { return nil }
         return url
     }
 

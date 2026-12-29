@@ -438,6 +438,8 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertEqual(posts[0].mediaURLs.count, XFetchLimits.maxMediaURLsPerPost)
         XCTAssertFalse(posts[0].mediaURLs.map(\.absoluteString).contains("https://pbs.twimg.com/media/e.jpg"))
         XCTAssertFalse(posts[0].mediaURLs.contains { ($0.host ?? "").isEmpty })
+        XCTAssertFalse(posts[0].mediaURLs.contains { $0.user != nil || $0.password != nil })
+        XCTAssertFalse(posts[0].mediaURLs.contains { $0.absoluteString.count > WebURL.maxHTTPURLLength })
     }
 
     func testBearerTokenAccountsAreIsolatedByUserID() throws {
@@ -844,7 +846,7 @@ final class XSourceFetcherTests: XCTestCase {
               "created_at": "2026-12-25T12:00:00.000Z",
               "author_id": "42",
               "attachments": {
-                "media_keys": ["a", "http", "b", "dup", "c", "d", "e", "nohost"]
+                "media_keys": ["cred", "long", "a", "http", "b", "dup", "c", "d", "e", "nohost"]
               }
             }
           ],
@@ -853,6 +855,8 @@ final class XSourceFetcherTests: XCTestCase {
               {"id": "42", "username": "OpenAI", "name": "OpenAI"}
             ],
             "media": [
+              {"media_key": "cred", "type": "photo", "url": "https://user:pass@pbs.twimg.com/media/cred.jpg"},
+              {"media_key": "long", "type": "photo", "url": "https://pbs.twimg.com/media/\(String(repeating: "x", count: 2_100)).jpg"},
               {"media_key": "a", "type": "photo", "url": "https://pbs.twimg.com/media/a.jpg"},
               {"media_key": "http", "type": "photo", "url": "http://pbs.twimg.com/media/http.jpg"},
               {"media_key": "b", "type": "photo", "url": "https://pbs.twimg.com/media/b.jpg"},

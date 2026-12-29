@@ -201,24 +201,11 @@ struct SourcesView: View {
     private func saveXBearerToken() {
         xTokenError = nil
         xTokenSavedMessage = nil
-        guard model.saveXBearerToken(xBearerTokenDraft) else {
-            xTokenError = xBearerTokenSaveFailureMessage(for: xBearerTokenDraft)
+        if let failure = model.saveXBearerTokenFailureMessage(xBearerTokenDraft) {
+            xTokenError = failure
             return
         }
         xBearerTokenDraft = ""
         xTokenSavedMessage = "Token saved."
-    }
-
-    private func xBearerTokenSaveFailureMessage(for raw: String) -> String {
-        if !model.isSignedIn || model.feedSourcesUserID == nil {
-            return XBearerTokenSaveError.notSignedIn.localizedDescription
-        }
-        guard let token = XBearerToken.normalized(raw) else {
-            return XBearerTokenSaveError.empty.localizedDescription
-        }
-        if token.count > XSourceNotice.maxBearerTokenLength {
-            return XBearerTokenSaveError.tooLong.localizedDescription
-        }
-        return "Could not save the X API Bearer Token."
     }
 }

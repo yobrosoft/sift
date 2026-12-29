@@ -13,6 +13,8 @@ enum XBearerTokenSaveError: Error, Equatable, LocalizedError, Sendable {
     case notSignedIn
     case empty
     case tooLong
+    case invalidCharacters
+    case storageFailed
 
     var errorDescription: String? {
         switch self {
@@ -22,6 +24,10 @@ enum XBearerTokenSaveError: Error, Equatable, LocalizedError, Sendable {
             return "Enter an X API Bearer Token."
         case .tooLong:
             return "Keep the X API Bearer Token under \(XSourceNotice.maxBearerTokenLength) characters."
+        case .invalidCharacters:
+            return "The X API Bearer Token contains invalid characters."
+        case .storageFailed:
+            return "Could not save the X API Bearer Token."
         }
     }
 }
@@ -116,11 +122,18 @@ extension AppModel {
     /// Persists a normalized X Bearer Token. Returns `true` only when the Keychain write succeeds.
     @discardableResult
     func saveXBearerToken(_ raw: String) -> Bool {
+        saveXBearerTokenFailureMessage(raw) == nil
+    }
+
+    /// Saves the token and returns a user-facing error on failure. Success returns `nil`.
+    func saveXBearerTokenFailureMessage(_ raw: String) -> String? {
         do {
             try persistXBearerToken(raw)
-            return true
+            return nil
+        } catch let error as XBearerTokenSaveError {
+            return error.localizedDescription
         } catch {
-            return false
+            return XBearerTokenSaveError.storageFailed.localizedDescription
         }
     }
 
@@ -128,13 +141,20 @@ extension AppModel {
         guard let userID = feedSourcesUserID else {
             throw XBearerTokenSaveError.notSignedIn
         }
-        guard let token = XBearerToken.normalized(raw) else {
+        guard let token = XBearerToken.stripped(raw) else {
             throw XBearerTokenSaveError.empty
+        }
+        guard !XBearerToken.containsControlCharacters(token) else {
+            throw XBearerTokenSaveError.invalidCharacters
         }
         guard token.count <= XSourceNotice.maxBearerTokenLength else {
             throw XBearerTokenSaveError.tooLong
         }
-        try secrets.setXBearerToken(token, forUserID: userID)
+        do {
+            try secrets.setXBearerToken(token, forUserID: userID)
+        } catch {
+            throw XBearerTokenSaveError.storageFailed
+        }
         xBearerTokenConfigured = true
         refreshXSourceNoticeForCurrentConfiguration()
     }

@@ -23,15 +23,24 @@ public enum XBearerToken {
 
     /// Trims whitespace, strips a leading `Bearer` auth prefix, and treats empty values as missing.
     public static func normalized(_ raw: String?) -> String? {
+        guard let stripped = stripped(raw) else { return nil }
+        if containsControlCharacters(stripped) {
+            return nil
+        }
+        return stripped
+    }
+
+    /// Trimmed token after dropping a leading `Bearer` prefix. Control characters are preserved for callers that distinguish them from blanks.
+    public static func stripped(_ raw: String?) -> String? {
         guard let raw else { return nil }
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         trimmed = strippingBearerPrefix(trimmed)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            return nil
-        }
-        return trimmed
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public static func containsControlCharacters(_ token: String) -> Bool {
+        token.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
     }
 
     /// Drops a leading case-insensitive `Bearer` prefix when it is the whole value or is followed by whitespace.
