@@ -31,25 +31,16 @@ public enum XHTTPSession {
     }
 }
 
-/// On-device X recent-search fetcher with Keychain bearer auth, `since_id` tracking, and spend caps.
+/// On-device X recent-search fetcher with Keychain bearer auth and `since_id` tracking.
 public actor XSourceFetcher: SourceFetching {
     private let session: URLSession
     private let tokenProvider: any XBearerTokenProviding
     private let userID: String
     private let stateStore: any XFetchStateStoring
     private let defaultMaxResults: Int
-    private let dailyPostReadCap: Int
     private let now: @Sendable () -> Date
 
     private var sinceIDs: [String: String]
-    private var budgetDay: String?
-    private var postsReadToday: Int
-    private var reservedToday = 0
-
-    private struct BudgetReservation {
-        var count: Int
-        var day: String
-    }
 
     public init(
         session: URLSession = XHTTPSession.make(),
@@ -57,7 +48,6 @@ public actor XSourceFetcher: SourceFetching {
         userID: String,
         stateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
         maxResults: Int = XFetchLimits.defaultMaxResults,
-        dailyPostReadCap: Int = XFetchLimits.defaultDailyPostReadCap,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.session = session
@@ -65,12 +55,9 @@ public actor XSourceFetcher: SourceFetching {
         self.userID = userID
         self.stateStore = stateStore
         self.defaultMaxResults = XFetchLimits.clampedMaxResults(maxResults)
-        self.dailyPostReadCap = XFetchLimits.clampedDailyCap(dailyPostReadCap)
         self.now = now
         let loaded = stateStore.load(userID: userID).bounded()
         self.sinceIDs = loaded.sinceIDs
-        self.budgetDay = loaded.budgetDay
-        self.postsReadToday = max(loaded.postsReadToday, 0)
     }
 
     public func fetchCandidates(for source: FeedSource, limit: Int) async throws -> [CandidatePost] {
@@ -94,11 +81,6 @@ public actor XSourceFetcher: SourceFetching {
         return sinceIDs[query]
     }
 
-    public func postsReadTodayCount() -> Int {
-        refreshBudgetIfNeeded()
-        return postsReadToday
-    }
-
     func fetchPosts(query: String, limit: Int) async throws -> [Post] {
         try await fetchPosts(query: query, limit: limit, allowSinceIDRetry: true)
     }
@@ -109,20 +91,18 @@ public actor XSourceFetcher: SourceFetching {
         }
 
         let token = try resolvedToken()
-        let reserved = try reserveBudget(limit: limit)
+        let maxResults = XFetchLimits.clampedMaxResults(limit)
         let sinceID = sinceIDs[query]
 
         do {
             let payload = try await performSearch(
                 query: query,
-                maxResults: reserved.count,
+                maxResults: maxResults,
                 sinceID: sinceID,
                 token: token
             )
-            let posts = reconcileSuccess(query: query, payload: payload, reserved: reserved, limit: limit)
-            return posts
+            return reconcileSuccess(query: query, payload: payload, limit: limit, maxResults: maxResults)
         } catch let error as XSourceFetchError {
-            releaseReservation(reserved)
             if allowSinceIDRetry, case .httpStatus(400) = error, sinceID != nil {
                 sinceIDs.removeValue(forKey: query)
                 persistState()
@@ -130,10 +110,8 @@ public actor XSourceFetcher: SourceFetching {
             }
             throw error
         } catch is CancellationError {
-            releaseReservation(reserved)
             throw CancellationError()
         } catch {
-            releaseReservation(reserved)
             if SourceHTTPClient.isCancellation(error) {
                 throw CancellationError()
             }
@@ -180,39 +158,17 @@ public actor XSourceFetcher: SourceFetching {
         }
     }
 
-    private func reserveBudget(limit: Int) throws -> BudgetReservation {
-        refreshBudgetIfNeeded()
-        syncPersistedSpend()
-        let remaining = dailyPostReadCap - postsReadToday - reservedToday
-        guard remaining >= XFetchLimits.minMaxResults else {
-            throw XSourceFetchError.dailyCapReached
-        }
-
-        let desired = XFetchLimits.clampedMaxResults(limit)
-        let maxResults = min(desired, remaining, XFetchLimits.maxMaxResults)
-        guard maxResults >= XFetchLimits.minMaxResults else {
-            throw XSourceFetchError.dailyCapReached
-        }
-        reservedToday += maxResults
-        return BudgetReservation(count: maxResults, day: budgetDay ?? Self.utcDay(now()))
-    }
-
     private func reconcileSuccess(
         query: String,
         payload: XRecentSearchResponse,
-        reserved: BudgetReservation,
-        limit: Int
+        limit: Int,
+        maxResults: Int
     ) -> [Post] {
-        refreshBudgetIfNeeded()
-        if reserved.day == budgetDay {
-            reservedToday = max(reservedToday - reserved.count, 0)
-            postsReadToday += payload.data?.count ?? 0
-        }
         let curatedAt = now()
         let posts = Self.posts(
             from: payload,
             curatedAt: curatedAt,
-            limit: max(limit, 0) == 0 ? reserved.count : limit
+            limit: max(limit, 0) == 0 ? maxResults : limit
         )
 
         if let advanced = Self.advancedSinceID(from: payload) {
@@ -228,19 +184,6 @@ public actor XSourceFetcher: SourceFetching {
         return posts
     }
 
-    private func releaseReservation(_ reserved: BudgetReservation) {
-        refreshBudgetIfNeeded()
-        guard reserved.day == budgetDay else { return }
-        reservedToday = max(reservedToday - reserved.count, 0)
-    }
-
-    /// Another live fetcher for the same user may have persisted a higher spend.
-    private func syncPersistedSpend() {
-        let loaded = stateStore.load(userID: userID)
-        guard loaded.budgetDay == budgetDay else { return }
-        postsReadToday = max(postsReadToday, max(loaded.postsReadToday, 0))
-    }
-
     private func resolvedToken() throws -> String {
         let raw: String?
         do {
@@ -254,25 +197,8 @@ public actor XSourceFetcher: SourceFetching {
         return token
     }
 
-    private func refreshBudgetIfNeeded() {
-        let day = Self.utcDay(now())
-        if budgetDay != day {
-            budgetDay = day
-            postsReadToday = 0
-            reservedToday = 0
-            persistState()
-        } else {
-            syncPersistedSpend()
-        }
-    }
-
     private func persistState() {
-        syncPersistedSpend()
-        let state = XFetchPersistedState(
-            sinceIDs: sinceIDs,
-            budgetDay: budgetDay,
-            postsReadToday: postsReadToday
-        ).bounded()
+        let state = XFetchPersistedState(sinceIDs: sinceIDs).bounded()
         sinceIDs = state.sinceIDs
         stateStore.save(state, userID: userID)
     }
@@ -509,16 +435,6 @@ public actor XSourceFetcher: SourceFetching {
             return lhs.count > rhs.count
         }
         return lhs > rhs
-    }
-
-    static func utcDay(_ date: Date) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        let year = parts.year ?? 0
-        let month = parts.month ?? 0
-        let day = parts.day ?? 0
-        return String(format: "%04d-%02d-%02d", year, month, day)
     }
 }
 

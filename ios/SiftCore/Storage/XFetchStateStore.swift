@@ -1,19 +1,21 @@
 import Foundation
 
-/// Non-secret X fetch cursor and daily budget state. Bearer tokens are never stored here.
+/// Non-secret X fetch cursor state. Bearer tokens are never stored here.
+/// Decoding ignores leftover keys from older persisted payloads.
 public struct XFetchPersistedState: Codable, Equatable, Sendable {
     public var sinceIDs: [String: String]
-    public var budgetDay: String?
-    public var postsReadToday: Int
 
-    public init(
-        sinceIDs: [String: String] = [:],
-        budgetDay: String? = nil,
-        postsReadToday: Int = 0
-    ) {
+    public init(sinceIDs: [String: String] = [:]) {
         self.sinceIDs = sinceIDs
-        self.budgetDay = budgetDay
-        self.postsReadToday = postsReadToday
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sinceIDs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sinceIDs = try container.decodeIfPresent([String: String].self, forKey: .sinceIDs) ?? [:]
     }
 
     public static let empty = XFetchPersistedState()

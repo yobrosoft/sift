@@ -146,6 +146,8 @@ final class XSourceWiringTests: XCTestCase {
         XCTAssertEqual(kinds, [.hackernews])
         XCTAssertEqual(model.xSourceNotice, XSourceNotice.missingToken)
         XCTAssertEqual(model.bannerError, XSourceNotice.missingToken)
+        XCTAssertEqual(model.feedTopWarningBanner, XSourceNotice.missingToken)
+        XCTAssertNil(model.bottomBarText)
         XCTAssertEqual(model.posts.map(\.title), ["HN story"])
         XCTAssertFalse((model.xSourceNotice ?? "").contains(secretToken))
         XCTAssertFalse((model.bannerError ?? "").contains(secretToken))
@@ -169,13 +171,6 @@ final class XSourceWiringTests: XCTestCase {
         try await assertXErrorSurfaces(
             .xRateLimited,
             expected: XSourceNotice.rateLimited
-        )
-    }
-
-    func testXDailyCapSurfacesEvenWhenHackerNewsSucceeds() async throws {
-        try await assertXErrorSurfaces(
-            .xDailyCapReached,
-            expected: XSourceNotice.dailyCapReached
         )
     }
 
@@ -248,7 +243,7 @@ final class XSourceWiringTests: XCTestCase {
         try saveToken(on: model)
         model.setDecisionModelMode(.appleIntelligence)
         stateStore.save(
-            XFetchPersistedState(sinceIDs: ["from:openai": "99"], budgetDay: "2026-12-29", postsReadToday: 3),
+            XFetchPersistedState(sinceIDs: ["from:openai": "99"]),
             userID: "joel"
         )
         model.xSourceNotice = XSourceNotice.unauthorized
@@ -265,9 +260,7 @@ final class XSourceWiringTests: XCTestCase {
         XCTAssertNil(model.xSourceNotice)
         XCTAssertFalse(model.xBearerTokenConfigured)
         XCTAssertNil(try secrets.xBearerToken(forUserID: "joel"))
-        XCTAssertTrue(stateStore.load(userID: "joel").sinceIDs.isEmpty)
-        XCTAssertEqual(stateStore.load(userID: "joel").postsReadToday, 3)
-        XCTAssertEqual(stateStore.load(userID: "joel").budgetDay, "2026-12-29")
+        XCTAssertEqual(stateStore.load(userID: "joel"), .empty)
         XCTAssertNil(store.lastXRefreshAt(forUserID: "joel"))
         XCTAssertTrue(model.posts.isEmpty)
 
@@ -322,7 +315,7 @@ final class XSourceWiringTests: XCTestCase {
         XCTAssertNil(try secrets.xBearerToken(forUserID: "user-a"))
     }
 
-    func testConcurrentManualAndBackgroundRefreshReuseFetcherAndHonorDailyCap() async throws {
+    func testConcurrentManualAndBackgroundRefreshReuseFetcher() async throws {
         let hold = DispatchSemaphore(value: 0)
         MockURLProtocol.setHandler { request in
             if request.url?.host == "api.x.com" {
@@ -352,7 +345,6 @@ final class XSourceWiringTests: XCTestCase {
             session: MockURLProtocol.makeSession(),
             xFetchStateStore: stateStore,
             sourceSession: MockURLProtocol.makeSession(),
-            xDailyPostReadCap: 10,
             wallClockNow: { Date(timeIntervalSince1970: 1_798_200_000) },
             decisionEngine: XWiringDecisionEngine(decisions: [])
         )
@@ -368,13 +360,19 @@ final class XSourceWiringTests: XCTestCase {
         let background = Task { await model.checkForNewPostsInBackground() }
         await waitUntilAsync { model.backgroundCheckInFlight }
         hold.signal()
+        hold.signal()
         await manual.value
         _ = await background.value
 
         let xRequests = MockURLProtocol.recordedRequests.filter { $0.request.url?.host == "api.x.com" }
-        XCTAssertEqual(xRequests.count, 1)
-        XCTAssertLessThanOrEqual(stateStore.load(userID: "joel").postsReadToday, 10)
+        XCTAssertGreaterThanOrEqual(xRequests.count, 1)
         XCTAssertNotNil(model.cachedOnDeviceFetcher)
+        XCTAssertEqual(model.cachedOnDeviceFetcherUserID, "joel")
+        for request in xRequests {
+            let items = URLComponents(url: request.request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let maxResults = items.first(where: { $0.name == "max_results" })?.value
+            XCTAssertEqual(maxResults, "20")
+        }
     }
 
     func testTotalXFailureDoesNotAdvanceLastRefreshTimestamp() async throws {
@@ -440,7 +438,7 @@ final class XSourceWiringTests: XCTestCase {
         try secrets.setXBearerToken(secretToken, forUserID: "joel")
         let stateStore = InMemoryXFetchStateStore()
         stateStore.save(
-            XFetchPersistedState(sinceIDs: ["from:openai": "42"], budgetDay: "2026-12-29", postsReadToday: 7),
+            XFetchPersistedState(sinceIDs: ["from:openai": "42"]),
             userID: "joel"
         )
         let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
@@ -459,8 +457,7 @@ final class XSourceWiringTests: XCTestCase {
         XCTAssertFalse(model.isSignedIn)
         XCTAssertNil(model.feedSourcesUserID)
         XCTAssertNil(try secrets.xBearerToken(forUserID: "joel"))
-        XCTAssertTrue(stateStore.load(userID: "joel").sinceIDs.isEmpty)
-        XCTAssertEqual(stateStore.load(userID: "joel").postsReadToday, 7)
+        XCTAssertEqual(stateStore.load(userID: "joel"), .empty)
         XCTAssertNil(store.lastXRefreshAt(forUserID: "joel"))
     }
 
@@ -602,6 +599,39 @@ final class XSourceWiringTests: XCTestCase {
         XCTAssertFalse((model.bannerError ?? "").contains(secretToken))
         XCTAssertFalse((model.refreshStatus ?? "").contains(secretToken))
         XCTAssertFalse(expected.contains(secretToken))
+        XCTAssertEqual(model.feedTopWarningBanner, expected)
+        XCTAssertNil(model.bottomBarText)
+    }
+
+    func testFeedWarningBannerHidesFooterWhenItRepeatsTheTopNotice() {
+        XCTAssertEqual(
+            FeedWarningBanner.topMessage(xSourceNotice: XSourceNotice.unauthorized),
+            XSourceNotice.unauthorized
+        )
+        XCTAssertNil(
+            FeedWarningBanner.footerMessage(
+                bannerError: XSourceNotice.unauthorized,
+                refreshStatus: XSourceNotice.unauthorized,
+                topBanner: XSourceNotice.unauthorized
+            )
+        )
+        XCTAssertEqual(
+            FeedWarningBanner.footerMessage(
+                bannerError: "feed page failed",
+                refreshStatus: "Refreshing…",
+                topBanner: XSourceNotice.unauthorized
+            ),
+            "feed page failed"
+        )
+        XCTAssertEqual(
+            FeedWarningBanner.footerMessage(
+                bannerError: nil,
+                refreshStatus: "Refreshing…",
+                topBanner: nil
+            ),
+            "Refreshing…"
+        )
+        XCTAssertNil(FeedWarningBanner.topMessage(xSourceNotice: "   "))
     }
 
     private func makeReadyModel(

@@ -33,7 +33,7 @@ enum XBearerTokenSaveError: Error, Equatable, LocalizedError, Sendable {
 }
 
 /// Session gate so a late `XSourceFetcher.persistState()` cannot resurrect
-/// since-ids after sign-out, while still merging UTC-day spend.
+/// since-ids after sign-out.
 final class XFetchPersistenceGate: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0
@@ -65,7 +65,7 @@ final class XFetchPersistenceGate: @unchecked Sendable {
     }
 }
 
-/// Drops stale since-id writes after sign-out and keeps the higher UTC-day spend.
+/// Drops stale since-id writes after sign-out.
 struct GenerationGatedXFetchStateStore: XFetchStateStoring {
     let inner: any XFetchStateStoring
     let gate: XFetchPersistenceGate
@@ -76,28 +76,12 @@ struct GenerationGatedXFetchStateStore: XFetchStateStoring {
     }
 
     func save(_ state: XFetchPersistedState, userID: String) {
-        if gate.allowsWrites(generation: generation, userID: userID) {
-            inner.save(state, userID: userID)
-            return
-        }
-        mergeBudgetOnly(state, userID: userID)
+        guard gate.allowsWrites(generation: generation, userID: userID) else { return }
+        inner.save(state, userID: userID)
     }
 
     func clear(userID: String) {
         inner.clear(userID: userID)
-    }
-
-    private func mergeBudgetOnly(_ state: XFetchPersistedState, userID: String) {
-        let existing = inner.load(userID: userID)
-        guard let day = state.budgetDay ?? existing.budgetDay else { return }
-        let existingSpend = existing.budgetDay == day ? existing.postsReadToday : 0
-        let incomingSpend = state.budgetDay == day ? state.postsReadToday : 0
-        let merged = XFetchPersistedState(
-            sinceIDs: existing.sinceIDs,
-            budgetDay: day,
-            postsReadToday: max(existingSpend, incomingSpend, 0)
-        )
-        inner.save(merged, userID: userID)
     }
 }
 
@@ -216,7 +200,6 @@ extension AppModel {
             xTokenProvider: SecretStoreXBearerTokenProvider(store: secrets, userID: userID),
             xUserID: userID,
             xStateStore: gatedStore,
-            xDailyPostReadCap: xDailyPostReadCap,
             now: wallClockNow
         )
         cachedOnDeviceFetcher = created
@@ -289,7 +272,7 @@ extension AppModel {
         invalidateCachedOnDeviceFetcher()
         if let userID, !userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try? secrets.removeXBearerToken(forUserID: userID)
-            retainXBudgetClearingCursors(forUserID: userID)
+            xFetchStateStore.clear(userID: userID)
             settingsStore.saveLastXRefreshAt(nil, forUserID: userID)
         }
         xBearerTokenConfigured = false
@@ -301,18 +284,6 @@ extension AppModel {
         xFetchPersistenceGate.invalidate()
         cachedOnDeviceFetcher = nil
         cachedOnDeviceFetcherUserID = nil
-    }
-
-    func retainXBudgetClearingCursors(forUserID userID: String) {
-        let loaded = xFetchStateStore.load(userID: userID)
-        xFetchStateStore.save(
-            XFetchPersistedState(
-                sinceIDs: [:],
-                budgetDay: loaded.budgetDay,
-                postsReadToday: loaded.postsReadToday
-            ),
-            userID: userID
-        )
     }
 
     func hasStoredXBearerToken(forUserID userID: String) -> Bool {

@@ -39,7 +39,6 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
         xUserID: String,
         xStateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
         xMaxResults: Int = XFetchLimits.defaultMaxResults,
-        xDailyPostReadCap: Int = XFetchLimits.defaultDailyPostReadCap,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.hackerNews = HackerNewsSourceFetcher(session: session)
@@ -50,7 +49,6 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
             userID: xUserID,
             stateStore: xStateStore,
             maxResults: xMaxResults,
-            dailyPostReadCap: xDailyPostReadCap,
             now: now
         )
     }

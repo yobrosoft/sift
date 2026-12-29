@@ -13,7 +13,7 @@ struct FeedView: View {
                         selection: model.feedFilter,
                         onSelect: { model.setFeedFilter($0) }
                     )
-                    if let notice = model.xSourceNotice {
+                    if let notice = model.feedTopWarningBanner {
                         xSourceNoticeBanner(notice)
                     }
                 }

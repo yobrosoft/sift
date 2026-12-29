@@ -152,31 +152,30 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertEqual(XFetchLimits.clampedMaxResults(250), 100)
     }
 
-    func testDailyPostReadCapAndUTCRollover() async throws {
-        MockURLProtocol.setHandler { _ in
-            .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.tenTweetPayload)
+    func testRepeatedFetchesContinueAfterTenPosts() async throws {
+        MockURLProtocol.setHandler { request in
+            let items = Self.queryItems(request)
+            if items["since_id"] == nil {
+                return .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.tenTweetPayload)
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Self.tenTweetPayload
+            )
         }
 
-        let fetcher = makeFetcher(dailyPostReadCap: 10)
+        let fetcher = makeFetcher()
         let source = FeedSource(kind: .x, identifier: "@OpenAI")
         let first = try await fetcher.fetchCandidates(for: source, limit: 10)
         XCTAssertEqual(first.count, 10)
-        let readAfterFirst = await fetcher.postsReadTodayCount()
-        XCTAssertEqual(readAfterFirst, 10)
-
-        do {
-            _ = try await fetcher.fetchCandidates(for: source, limit: 10)
-            XCTFail("expected daily cap")
-        } catch let error as XSourceFetchError {
-            XCTAssertEqual(error, .dailyCapReached)
-            XCTAssertFalse(error.localizedDescription.contains(secretToken))
-        }
-
-        clock = clock.addingTimeInterval(24 * 60 * 60)
-        let afterRollover = try await fetcher.fetchCandidates(for: source, limit: 10)
-        XCTAssertEqual(afterRollover.count, 10)
-        let readAfterRollover = await fetcher.postsReadTodayCount()
-        XCTAssertEqual(readAfterRollover, 10)
+        let second = try await fetcher.fetchCandidates(for: source, limit: 10)
+        XCTAssertEqual(second.count, 10)
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 2)
+        XCTAssertEqual(XFetchLimits.maxQueryLength, 512)
+        XCTAssertEqual(XFetchLimits.maxBatchCount, 8)
+        XCTAssertEqual(XFetchLimits.minMaxResults, 10)
+        XCTAssertEqual(XFetchLimits.maxMaxResults, 100)
     }
 
     func testTypedErrorsForMissingTokenAuthAndRateLimit() async {
@@ -457,141 +456,57 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertEqual(try store.xBearerToken(forUserID: "user-b"), "token-b")
     }
 
-    func testConcurrentFetchesCannotExceedDailyCap() async throws {
-        let hold = DispatchSemaphore(value: 0)
-        let started = DispatchSemaphore(value: 0)
-        MockURLProtocol.onRequestStarted = { _ in started.signal() }
-        MockURLProtocol.setHandler { _ in
-            .init(
-                status: 200,
-                headers: ["Content-Type": "application/json"],
-                body: Self.tenTweetPayload,
-                hold: hold
-            )
-        }
-
-        let fetcher = makeFetcher(dailyPostReadCap: 10)
-        let source = FeedSource(kind: .x, identifier: "@OpenAI")
-        let first = Task {
-            try await fetcher.fetchCandidates(for: source, limit: 10)
-        }
-        XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
-
-        do {
-            _ = try await fetcher.fetchCandidates(for: source, limit: 10)
-            XCTFail("overlapping fetch must not exceed the reserved daily cap")
-        } catch let error as XSourceFetchError {
-            XCTAssertEqual(error, .dailyCapReached)
-        }
-
-        hold.signal()
-        let posts = try await first.value
-        XCTAssertEqual(posts.count, 10)
-        let read = await fetcher.postsReadTodayCount()
-        XCTAssertEqual(read, 10)
-        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
-    }
-
     func testPersistedStateSurvivesRelaunchAndIsolatesUsers() async throws {
         MockURLProtocol.setHandler { request in
             let items = Self.queryItems(request)
             if items["since_id"] == nil {
                 return .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.tenTweetPayload)
             }
+            XCTAssertEqual(items["since_id"], "1010")
             return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"meta":{"result_count":0}}"#.utf8))
         }
 
         let store = InMemoryXFetchStateStore()
-        let first = makeFetcher(dailyPostReadCap: 10, userID: "user-a", stateStore: store)
+        let first = makeFetcher(userID: "user-a", stateStore: store)
         let source = FeedSource(kind: .x, identifier: "@OpenAI")
         _ = try await first.fetchCandidates(for: source, limit: 10)
         let firstSince = try await first.sinceID(for: "@OpenAI")
         XCTAssertEqual(firstSince, "1010")
 
-        let relaunched = makeFetcher(dailyPostReadCap: 10, userID: "user-a", stateStore: store)
+        let relaunched = makeFetcher(userID: "user-a", stateStore: store)
         let relaunchedSince = try await relaunched.sinceID(for: "@OpenAI")
-        let relaunchedRead = await relaunched.postsReadTodayCount()
         XCTAssertEqual(relaunchedSince, "1010")
-        XCTAssertEqual(relaunchedRead, 10)
-        do {
-            _ = try await relaunched.fetchCandidates(for: source, limit: 10)
-            XCTFail("relaunched fetcher must honor the persisted daily cap")
-        } catch let error as XSourceFetchError {
-            XCTAssertEqual(error, .dailyCapReached)
-        }
+        let relaunchedPosts = try await relaunched.fetchCandidates(for: source, limit: 10)
+        XCTAssertTrue(relaunchedPosts.isEmpty)
 
-        let otherUser = makeFetcher(dailyPostReadCap: 10, userID: "user-b", stateStore: store)
+        let otherUser = makeFetcher(userID: "user-b", stateStore: store)
         let otherSince = try await otherUser.sinceID(for: "@OpenAI")
-        let otherRead = await otherUser.postsReadTodayCount()
         XCTAssertNil(otherSince)
-        XCTAssertEqual(otherRead, 0)
         let otherPosts = try await otherUser.fetchCandidates(for: source, limit: 10)
         XCTAssertEqual(otherPosts.count, 10)
     }
 
-    func testOverlappingFetchersHonorPersistedSpendFromSiblingInstance() async throws {
-        MockURLProtocol.setHandler { _ in
-            .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.tenTweetPayload)
-        }
-
-        let store = InMemoryXFetchStateStore()
-        let first = makeFetcher(dailyPostReadCap: 10, userID: "user-a", stateStore: store)
-        let second = makeFetcher(dailyPostReadCap: 10, userID: "user-a", stateStore: store)
-        let source = FeedSource(kind: .x, identifier: "@OpenAI")
-
-        _ = try await first.fetchCandidates(for: source, limit: 10)
-        do {
-            _ = try await second.fetchCandidates(for: source, limit: 10)
-            XCTFail("second live fetcher must observe the sibling's persisted spend")
-        } catch let error as XSourceFetchError {
-            XCTAssertEqual(error, .dailyCapReached)
-        }
-        let secondRead = await second.postsReadTodayCount()
-        XCTAssertEqual(secondRead, 10)
-    }
-
-    func testMidnightRolloverDoesNotReconcileYesterdaysReservationIntoToday() async throws {
-        let hold = DispatchSemaphore(value: 0)
-        let started = DispatchSemaphore(value: 0)
-        MockURLProtocol.onRequestStarted = { _ in started.signal() }
-        MockURLProtocol.setHandler { _ in
-            .init(
-                status: 200,
-                headers: ["Content-Type": "application/json"],
-                body: Self.tenTweetPayload,
-                hold: hold
-            )
-        }
-
-        let clockBox = ClockBox(now: Date(timeIntervalSince1970: 1_798_329_599)) // 2026-12-26 23:59:59 UTC
-        let fetcher = XSourceFetcher(
-            session: MockURLProtocol.makeSession(),
-            tokenProvider: StaticXBearerTokenProvider(token: secretToken),
-            userID: "user-a",
-            stateStore: InMemoryXFetchStateStore(),
-            dailyPostReadCap: 10,
-            now: { clockBox.now }
+    func testLegacyPersistedStateJSONDecodesIgnoringBudgetKeys() throws {
+        let json = Data(
+            """
+            {"sinceIDs":{"from:openai -is:retweet":"99"},"postsReadToday":3,"budgetDay":"2026-12-29"}
+            """.utf8
         )
-        let source = FeedSource(kind: .x, identifier: "@OpenAI")
-        let inFlight = Task {
-            try await fetcher.fetchCandidates(for: source, limit: 10)
-        }
-        XCTAssertEqual(started.wait(timeout: .now() + 2), .success)
+        let decoded = try JSONDecoder().decode(XFetchPersistedState.self, from: json)
+        XCTAssertEqual(decoded.sinceIDs["from:openai -is:retweet"], "99")
+        XCTAssertEqual(decoded, XFetchPersistedState(sinceIDs: ["from:openai -is:retweet": "99"]))
 
-        clockBox.now = Date(timeIntervalSince1970: 1_798_329_600) // 2026-12-27 00:00:00 UTC
-        hold.signal()
-        let posts = try await inFlight.value
-        XCTAssertEqual(posts.count, 10)
-        let readAfterMidnight = await fetcher.postsReadTodayCount()
-        XCTAssertEqual(readAfterMidnight, 0)
+        let suite = "sift.x.legacy.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = try XCTUnwrap(UserDefaultsXFetchStateStore.storageKey(forUserID: "user-a"))
+        defaults.set(json, forKey: key)
 
-        MockURLProtocol.setHandler { _ in
-            .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.tenTweetPayload)
-        }
-        let nextDay = try await fetcher.fetchCandidates(for: source, limit: 10)
-        XCTAssertEqual(nextDay.count, 10)
-        let readNextDay = await fetcher.postsReadTodayCount()
-        XCTAssertEqual(readNextDay, 10)
+        let store = UserDefaultsXFetchStateStore(defaults: defaults)
+        let loaded = store.load(userID: "user-a")
+        XCTAssertEqual(loaded.sinceIDs["from:openai -is:retweet"], "99")
+        XCTAssertEqual(loaded, decoded)
     }
 
     func testUserDefaultsStateStoreNeverPersistsBearerToken() throws {
@@ -602,12 +517,11 @@ final class XSourceFetcherTests: XCTestCase {
 
         let store = UserDefaultsXFetchStateStore(defaults: defaults)
         store.save(
-            XFetchPersistedState(sinceIDs: ["q": "200"], budgetDay: "2026-12-26", postsReadToday: 4),
+            XFetchPersistedState(sinceIDs: ["q": "200"]),
             userID: "user-a"
         )
         let loaded = store.load(userID: "user-a")
         XCTAssertEqual(loaded.sinceIDs["q"], "200")
-        XCTAssertEqual(loaded.postsReadToday, 4)
         XCTAssertEqual(store.load(userID: "user-b"), .empty)
         XCTAssertFalse(defaults.dictionaryRepresentation().values.contains { String(describing: $0).contains(secretToken) })
 
@@ -676,7 +590,6 @@ final class XSourceFetcherTests: XCTestCase {
     }
 
     private func makeFetcher(
-        dailyPostReadCap: Int = XFetchLimits.defaultDailyPostReadCap,
         userID: String = "user-a",
         stateStore: any XFetchStateStoring = InMemoryXFetchStateStore()
     ) -> XSourceFetcher {
@@ -685,7 +598,6 @@ final class XSourceFetcherTests: XCTestCase {
             tokenProvider: StaticXBearerTokenProvider(token: secretToken),
             userID: userID,
             stateStore: stateStore,
-            dailyPostReadCap: dailyPostReadCap,
             now: { self.clock }
         )
     }
@@ -895,13 +807,5 @@ private struct StaticXBearerTokenProvider: XBearerTokenProviding {
 
     func bearerToken() throws -> String? {
         token
-    }
-}
-
-private final class ClockBox: @unchecked Sendable {
-    var now: Date
-
-    init(now: Date) {
-        self.now = now
     }
 }

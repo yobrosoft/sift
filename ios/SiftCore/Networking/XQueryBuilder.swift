@@ -6,7 +6,6 @@ public enum XFetchLimits {
     public static let defaultMaxResults = 10
     public static let minMaxResults = 10
     public static let maxMaxResults = 100
-    public static let defaultDailyPostReadCap = 100
     public static let maxPersistedSinceIDs = 200
     public static let retweetFilter = "-is:retweet"
     public static let searchHost = "api.x.com"
@@ -23,10 +22,6 @@ public enum XFetchLimits {
         }
         return min(max(requested, minMaxResults), maxMaxResults)
     }
-
-    public static func clampedDailyCap(_ requested: Int) -> Int {
-        max(requested, 0)
-    }
 }
 
 public enum XSourceFetchError: Error, Equatable, LocalizedError, Sendable {
@@ -34,7 +29,6 @@ public enum XSourceFetchError: Error, Equatable, LocalizedError, Sendable {
     case unauthorized
     case forbidden
     case rateLimited
-    case dailyCapReached
     case invalidQuery
     case oversizedQuery
     case batchLimitExceeded
@@ -56,8 +50,6 @@ public enum XSourceFetchError: Error, Equatable, LocalizedError, Sendable {
             return "The X API denied access for this Bearer Token."
         case .rateLimited:
             return "The X API rate limit was reached."
-        case .dailyCapReached:
-            return "The daily X post-read budget was reached."
         case .invalidQuery:
             return "That X source query is invalid."
         case .oversizedQuery:
@@ -91,8 +83,6 @@ public enum XSourceFetchError: Error, Equatable, LocalizedError, Sendable {
             return .xForbidden
         case .rateLimited:
             return .xRateLimited
-        case .dailyCapReached:
-            return .xDailyCapReached
         case .invalidQuery:
             return .invalidXQuery
         case .oversizedQuery:

@@ -72,7 +72,6 @@ public enum XSourceNotice {
     public static let unauthorized = "The X API rejected the Bearer Token. Update it in Settings → Sources."
     public static let forbidden = "The X API denied access for this Bearer Token. Check Settings → Sources."
     public static let rateLimited = "The X API rate limit was reached. Try again later."
-    public static let dailyCapReached = "The daily X post-read budget was reached. X will resume after the UTC day resets."
     public static let networkFailure = "Could not reach the X API. Check your connection and try again."
     public static let genericFailure = "Could not fetch X posts. Check Settings → Sources and try again."
     public static let maxBearerTokenLength = 1_024
@@ -88,8 +87,6 @@ public enum XSourceNotice {
             return forbidden
         case .xRateLimited:
             return rateLimited
-        case .xDailyCapReached:
-            return dailyCapReached
         case .transport, .nonHTTPResponse:
             return networkFailure
         default:
