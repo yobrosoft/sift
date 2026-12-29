@@ -55,6 +55,26 @@ final class UISnapshotTests: XCTestCase {
                 .environment(model)
         )
 
+        let sourcesSecrets = InMemorySecretStore()
+        try sourcesSecrets.setXBearerToken("snapshot-token-must-not-appear", forUserID: "joel")
+        let sourcesModel = makePreviewModel(secrets: sourcesSecrets)
+        sourcesModel.feedSourcesUserID = "joel"
+        sourcesModel.feedSources = [
+            FeedSource(kind: .x, identifier: "@openai", isEnabled: true),
+            FeedSource(kind: .hackernews, identifier: "Top", isEnabled: true),
+        ]
+        sourcesModel.reloadXCredentialState()
+        sourcesModel.xRefreshCadence = .fourHours
+        sourcesModel.xSourceNotice = XSourceNotice.unauthorized
+        try writeSnapshot(
+            named: "settings-sources.png",
+            directory: directory,
+            root: NavigationStack {
+                SourcesView()
+            }
+            .environment(sourcesModel)
+        )
+
         let pendingModel = makePreviewModel()
         pendingModel.pendingPosts = pendingShowcasePosts()
         pendingModel.setFeedFilter(.all)
@@ -80,8 +100,7 @@ final class UISnapshotTests: XCTestCase {
         )
     }
 
-    private func makePreviewModel(posts: [Post]? = nil) -> AppModel {
-        let secrets = InMemorySecretStore()
+    private func makePreviewModel(posts: [Post]? = nil, secrets: InMemorySecretStore = InMemorySecretStore()) -> AppModel {
         let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
         let model = AppModel(
             settingsStore: SettingsStore(secrets: secrets, persistence: persistence),

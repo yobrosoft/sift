@@ -155,10 +155,12 @@ extension AppModel {
     }
 
     func applySignedOutState(message: String?) {
+        let signedOutUserID = feedSourcesUserID
         authGeneration += 1
         isSignedIn = false
         sessionMessage = message
         signInError = nil
+        clearXCredentialsAndState(forUserID: signedOutUserID)
         resetLoadedContent()
         feedState = .idle
     }
@@ -175,12 +177,16 @@ extension AppModel {
         feedSources = settingsStore.feedSources(forUserID: userID)
         localPosts = settingsStore.localPosts(forUserID: userID)
         loadEngagement(forUserID: userID)
+        reloadXCredentialState()
     }
 
     func clearFeedSources() {
         feedSources = []
         feedSourcesUserID = nil
         localPosts = []
+        xBearerTokenConfigured = false
+        xRefreshCadence = .default
+        xSourceNotice = nil
         clearEngagement()
     }
 }

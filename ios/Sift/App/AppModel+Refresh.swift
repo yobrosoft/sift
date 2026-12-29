@@ -138,9 +138,11 @@ extension AppModel {
     }
 
     private func startBackgroundRefreshAfterPull() {
-        Task { [weak self] in
+        let task = Task { [weak self] in
             await self?.requestRefresh(reloadFeed: false)
+            return
         }
+        pullRefreshTaskBox.replace(with: task)
     }
 
     @discardableResult
@@ -213,12 +215,15 @@ extension AppModel {
             return
         }
 
-        let enabledSources = feedSources.filter(\.isEnabled)
-        let fetchableSources = enabledSources.filter { $0.kind == .hackernews || $0.kind == .youtube }
+        let auth = authGeneration
+        let userID = feedSourcesUserID
+        reloadXCredentialState()
+        let fetchableSources = sourcesForOnDeviceFetch(trigger: .manual)
         if fetchableSources.isEmpty {
             guard isCurrentRefreshLock(lockToken, session: session) else { return }
-            if enabledSources.contains(where: { $0.kind == .x }) {
-                refreshStatus = "On-device X fetching isn't supported yet. Add a Hacker News or YouTube source in Settings → Sources."
+            if hasEnabledXSources, !xBearerTokenConfigured {
+                xSourceNotice = XSourceNotice.missingToken
+                refreshStatus = XSourceNotice.missingToken
             } else {
                 refreshStatus = "Add or enable a Hacker News or YouTube source in Settings → Sources."
             }
@@ -228,7 +233,7 @@ extension AppModel {
 
         let fetchResult: FeedSourceFetchResult
         do {
-            fetchResult = try await feedSourceFetcher.fetchCandidates(
+            fetchResult = try await resolvedFeedSourceFetcher().fetchCandidates(
                 from: fetchableSources,
                 limit: SourceFetchLimits.defaultLimit
             )
@@ -244,10 +249,17 @@ extension AppModel {
         }
 
         guard isCurrentRefreshLock(lockToken, session: session) else { return }
+        guard auth == authGeneration, userID == feedSourcesUserID else { return }
         if Task.isCancelled {
             finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
             return
         }
+        applyXFetchOutcome(
+            requestedSources: fetchableSources,
+            result: fetchResult,
+            auth: auth,
+            userID: userID
+        )
 
         let existingKeys = Set(
             (posts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
@@ -260,12 +272,16 @@ extension AppModel {
         if unseenCandidates.isEmpty {
             if fetchResult.candidates.isEmpty, !fetchResult.errors.isEmpty {
                 bannerError = Self.onDeviceFetchFailureMessage(fetchResult.errors)
-                refreshStatus = nil
+                refreshStatus = xSourceNotice
             } else {
                 refreshStatus = Self.statusWithPartialFetchNote(
                     "No new matching posts found.",
-                    errors: fetchResult.errors
+                    errors: fetchResult.errors,
+                    xNotice: xSourceNotice
                 )
+                if let xSourceNotice {
+                    bannerError = xSourceNotice
+                }
             }
             releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
             return
@@ -332,7 +348,17 @@ extension AppModel {
         } else {
             baseStatus = "Updated with \(newPosts.count) new posts via Apple Intelligence"
         }
-        refreshStatus = Self.statusWithPartialFetchNote(baseStatus, errors: fetchResult.errors)
+        refreshStatus = Self.statusWithPartialFetchNote(
+            baseStatus,
+            errors: fetchResult.errors,
+            xNotice: xSourceNotice
+        )
+        if let xSourceNotice, fetchResult.errors.contains(where: { $0.kind == .x }) {
+            bannerError = xSourceNotice
+        } else if hasEnabledXSources, !xBearerTokenConfigured {
+            xSourceNotice = XSourceNotice.missingToken
+            bannerError = XSourceNotice.missingToken
+        }
         releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
     }
 
@@ -395,13 +421,16 @@ extension AppModel {
 
     private func bufferOnDevicePostsInBackground(session: Int, auth: Int, userID: String?) async {
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-        let enabledSources = feedSources.filter(\.isEnabled)
-        let fetchableSources = enabledSources.filter { $0.kind == .hackernews || $0.kind == .youtube }
-        guard !fetchableSources.isEmpty else { return }
+        reloadXCredentialState()
+        let fetchableSources = sourcesForOnDeviceFetch(trigger: .background)
+        if fetchableSources.isEmpty {
+            refreshXSourceNoticeForCurrentConfiguration()
+            return
+        }
 
         let fetchResult: FeedSourceFetchResult
         do {
-            fetchResult = try await feedSourceFetcher.fetchCandidates(
+            fetchResult = try await resolvedFeedSourceFetcher().fetchCandidates(
                 from: fetchableSources,
                 limit: SourceFetchLimits.defaultLimit
             )
@@ -409,6 +438,12 @@ extension AppModel {
             return
         }
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        applyXFetchOutcome(
+            requestedSources: fetchableSources,
+            result: fetchResult,
+            auth: auth,
+            userID: userID
+        )
 
         let existingKeys = Set(
             (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
@@ -450,7 +485,15 @@ extension AppModel {
         )
     }
 
-    private static func statusWithPartialFetchNote(_ status: String, errors: [SourceFetchFailure]) -> String {
+    private static func statusWithPartialFetchNote(
+        _ status: String,
+        errors: [SourceFetchFailure],
+        xNotice: String? = nil
+    ) -> String {
+        if let xNotice, errors.contains(where: { $0.kind == .x }) {
+            let prefix = status.hasSuffix(".") ? status : "\(status)."
+            return "\(prefix) \(xNotice)"
+        }
         guard !errors.isEmpty else { return status }
         let prefix = status.hasSuffix(".") ? status : "\(status)."
         if errors.count == 1, let first = errors.first {
@@ -460,6 +503,12 @@ extension AppModel {
     }
 
     private static func onDeviceFetchFailureMessage(_ errors: [SourceFetchFailure]) -> String {
+        if let xNotice = XSourceNotice.message(from: errors), errors.allSatisfy({ $0.kind == .x }) {
+            return xNotice
+        }
+        if let xNotice = XSourceNotice.message(from: errors) {
+            return xNotice
+        }
         if errors.count == 1, let first = errors.first {
             return "Could not fetch \(first.kind.displayName) posts. \(first.error.localizedDescription)"
         }

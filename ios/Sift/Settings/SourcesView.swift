@@ -7,9 +7,14 @@ struct SourcesView: View {
     @State private var kind: SourceKind = .x
     @State private var identifier = ""
     @State private var addError: String?
+    @State private var xBearerTokenDraft = ""
+    @State private var xTokenError: String?
+    @State private var xTokenSavedMessage: String?
 
     var body: some View {
         List {
+            xAPISection
+
             Section {
                 Picker("Source", selection: $kind) {
                     ForEach(SourceKind.allCases, id: \.self) { sourceKind in
@@ -70,6 +75,91 @@ struct SourcesView: View {
         }
         .navigationTitle("Sources")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            model.reloadXCredentialState()
+        }
+        .onDisappear {
+            xBearerTokenDraft = ""
+            xTokenError = nil
+            xTokenSavedMessage = nil
+        }
+    }
+
+    private var xAPISection: some View {
+        Section {
+            HStack {
+                Text("X API Bearer Token")
+                Spacer()
+                Text(model.xBearerTokenConfigured ? "Configured" : "Not configured")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(model.xBearerTokenConfigured ? Color.green.opacity(0.18) : Color.orange.opacity(0.18))
+                    )
+                    .foregroundStyle(model.xBearerTokenConfigured ? Color.green : Color.orange)
+                    .accessibilityLabel(model.xBearerTokenConfigured ? "Configured" : "Not configured")
+            }
+
+            SecureField("Bearer Token", text: $xBearerTokenDraft)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textContentType(.password)
+                .onChange(of: xBearerTokenDraft) { _, _ in
+                    xTokenError = nil
+                    xTokenSavedMessage = nil
+                }
+
+            if let xTokenError {
+                Text(xTokenError)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+            if let xTokenSavedMessage {
+                Text(xTokenSavedMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Button(model.xBearerTokenConfigured ? "Update" : "Save") {
+                saveXBearerToken()
+            }
+            .disabled(xBearerTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            if model.xBearerTokenConfigured {
+                Button("Clear", role: .destructive) {
+                    model.clearXBearerToken()
+                    xBearerTokenDraft = ""
+                    xTokenError = nil
+                    xTokenSavedMessage = "Token cleared."
+                }
+            }
+
+            Picker("X refresh cadence", selection: cadenceBinding) {
+                ForEach(XRefreshCadence.allCases, id: \.rawValue) { cadence in
+                    Text(cadence.title).tag(cadence)
+                }
+            }
+
+            if let notice = model.xSourceNotice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .accessibilityLabel(notice)
+            }
+        } header: {
+            Text("X API")
+        } footer: {
+            Text("X runs on its own conservative cadence, separate from the 7-minute feed poll, to keep pay-per-read spend predictable. The Bearer Token stays in the Keychain on this device and is never shown again.")
+        }
+    }
+
+    private var cadenceBinding: Binding<XRefreshCadence> {
+        Binding(
+            get: { model.xRefreshCadence },
+            set: { model.setXRefreshCadence($0) }
+        )
     }
 
     private func sourceRow(_ source: FeedSource) -> some View {
@@ -105,6 +195,19 @@ struct SourcesView: View {
             identifier = ""
         } catch {
             addError = error.localizedDescription
+        }
+    }
+
+    private func saveXBearerToken() {
+        xTokenError = nil
+        xTokenSavedMessage = nil
+        do {
+            try model.saveXBearerToken(xBearerTokenDraft)
+            xBearerTokenDraft = ""
+            xTokenSavedMessage = "Token saved."
+        } catch {
+            xBearerTokenDraft = ""
+            xTokenError = error.localizedDescription
         }
     }
 }

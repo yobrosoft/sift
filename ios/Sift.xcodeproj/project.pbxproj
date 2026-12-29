@@ -53,6 +53,9 @@
 		E1A2B3C4D5E60718293A4B70 /* RichPostTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichPostTests.swift; sourceTree = "<group>"; };
 		A11CE0000000000000000001 /* DecisionModelMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionModelMode.swift; sourceTree = "<group>"; };
 		A11CE0000000000000000002 /* FeedSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedSource.swift; sourceTree = "<group>"; };
+		A56E00000000000000000001 /* XRefreshCadence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XRefreshCadence.swift; sourceTree = "<group>"; };
+		A56E00000000000000000002 /* AppModel+X.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+X.swift"; sourceTree = "<group>"; };
+		A56E00000000000000000003 /* XSourceWiringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XSourceWiringTests.swift; sourceTree = "<group>"; };
 		A11CE0000000000000000003 /* DecisionModelAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionModelAvailability.swift; sourceTree = "<group>"; };
 		A11CE0000000000000000004 /* SourcesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesView.swift; sourceTree = "<group>"; };
 		A11CE0000000000000000005 /* DecisionModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionModelTests.swift; sourceTree = "<group>"; };
@@ -120,6 +123,9 @@
 		E1A2B3C4D5E60718293A4B71 /* RichPostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A2B3C4D5E60718293A4B70 /* RichPostTests.swift */; };
 		A11CE0000000000000000011 /* DecisionModelMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11CE0000000000000000001 /* DecisionModelMode.swift */; };
 		A11CE0000000000000000012 /* FeedSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11CE0000000000000000002 /* FeedSource.swift */; };
+		A56E00000000000000000011 /* XRefreshCadence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A56E00000000000000000001 /* XRefreshCadence.swift */; };
+		A56E00000000000000000012 /* AppModel+X.swift in Sources */ = {isa = PBXBuildFile; fileRef = A56E00000000000000000002 /* AppModel+X.swift */; };
+		A56E00000000000000000013 /* XSourceWiringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A56E00000000000000000003 /* XSourceWiringTests.swift */; };
 		A11CE0000000000000000013 /* DecisionModelAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11CE0000000000000000003 /* DecisionModelAvailability.swift */; };
 		A11CE0000000000000000014 /* SourcesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11CE0000000000000000004 /* SourcesView.swift */; };
 		A11CE0000000000000000015 /* DecisionModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11CE0000000000000000005 /* DecisionModelTests.swift */; };
@@ -225,6 +231,7 @@
 				A11CE0000000000000000001 /* DecisionModelMode.swift */,
 				2AB4512A4315E8C90AA109C5 /* FeedPage.swift */,
 				A11CE0000000000000000002 /* FeedSource.swift */,
+				A56E00000000000000000001 /* XRefreshCadence.swift */,
 				F1E7C4000000000000000001 /* CandidatePost.swift */,
 				80179050D505330A7A6D0931 /* Instructions.swift */,
 				60C2D5188704594811E5215B /* Platform.swift */,
@@ -316,6 +323,7 @@
 				A31E00000000000000000004 /* AppModel+Instructions.swift */,
 				A31E00000000000000000005 /* AppModel+Refresh.swift */,
 				A31E00000000000000000006 /* AppModel+Settings.swift */,
+				A56E00000000000000000002 /* AppModel+X.swift */,
 				E4488C1384D31C0CFEB1B27C /* AppModel.swift */,
 				BB733D8F8AEE9379A70F1859 /* RootView.swift */,
 			);
@@ -409,6 +417,7 @@
 				BEEF00000000000000000002 /* MediaClassifierTests.swift */,
 				E41B00000000000000000007 /* EngagementTimelineTests.swift */,
 				A55E00000000000000000004 /* XSourceFetcherTests.swift */,
+				A56E00000000000000000003 /* XSourceWiringTests.swift */,
 				E41B00000000000000000009 /* EngagementSchedulerTests.swift */,
 			);
 			path = SiftTests;
@@ -457,6 +466,7 @@
 				C0FFEE000000000000000012 /* AuthSessionManager.swift in Sources */,
 				A11CE0000000000000000011 /* DecisionModelMode.swift in Sources */,
 				A11CE0000000000000000012 /* FeedSource.swift in Sources */,
+				A56E00000000000000000011 /* XRefreshCadence.swift in Sources */,
 				A11CE0000000000000000013 /* DecisionModelAvailability.swift in Sources */,
 				F1E7C4000000000000000011 /* CandidatePost.swift in Sources */,
 				F1E7C4000000000000000012 /* HTMLText.swift in Sources */,
@@ -496,6 +506,7 @@
 				A31E00000000000000000014 /* AppModel+Instructions.swift in Sources */,
 				A31E00000000000000000015 /* AppModel+Refresh.swift in Sources */,
 				A31E00000000000000000016 /* AppModel+Settings.swift in Sources */,
+				A56E00000000000000000012 /* AppModel+X.swift in Sources */,
 				73DC90E42DEA4D259135652A /* AppModel.swift in Sources */,
 				E4EE1FAA8EE9C47CCE8C3BE6 /* RootView.swift in Sources */,
 				9991990CD42195E39D7A8615 /* FeedView.swift in Sources */,
@@ -544,6 +555,7 @@
 				BEEF00000000000000000012 /* MediaClassifierTests.swift in Sources */,
 				E41B00000000000000000017 /* EngagementTimelineTests.swift in Sources */,
 				A55E00000000000000000014 /* XSourceFetcherTests.swift in Sources */,
+				A56E00000000000000000013 /* XSourceWiringTests.swift in Sources */,
 				E41B00000000000000000019 /* EngagementSchedulerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

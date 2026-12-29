@@ -226,7 +226,7 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 0)
     }
 
-    func testOnlyXSourcesShowsUnsupportedGuidanceAndReleasesLock() async throws {
+    func testOnlyXSourcesWithoutTokenShowsMissingTokenPromptAndReleasesLock() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/refresh" {
                 XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
@@ -249,10 +249,8 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         XCTAssertEqual(decideCount, 0)
         XCTAssertFalse(model.isRefreshing)
         XCTAssertFalse(model.isRefreshLocked)
-        XCTAssertEqual(
-            model.refreshStatus,
-            "On-device X fetching isn't supported yet. Add a Hacker News or YouTube source in Settings → Sources."
-        )
+        XCTAssertEqual(model.refreshStatus, XSourceNotice.missingToken)
+        XCTAssertEqual(model.xSourceNotice, XSourceNotice.missingToken)
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 0)
     }
 
