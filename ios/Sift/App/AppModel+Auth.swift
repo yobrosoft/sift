@@ -49,6 +49,7 @@ extension AppModel {
             return
         }
 
+        cacheUserIDForXCleanup()
         if !isSignedIn {
             await restoreSessionIfNeeded()
         }
@@ -86,6 +87,7 @@ extension AppModel {
     }
 
     private func restoreSessionIfNeeded() async {
+        cacheUserIDForXCleanup()
         guard await authSession.hasRefreshToken() else {
             isSignedIn = false
             return
@@ -155,14 +157,42 @@ extension AppModel {
     }
 
     func applySignedOutState(message: String?) {
-        let signedOutUserID = feedSourcesUserID
+        cacheUserIDForXCleanup()
+        let signedOutUserID = resolvedUserIDForXCleanup()
         authGeneration += 1
         isSignedIn = false
         sessionMessage = message
         signInError = nil
         clearXCredentialsAndState(forUserID: signedOutUserID)
+        lastKnownUserID = nil
         resetLoadedContent()
         feedState = .idle
+    }
+
+    func cacheUserIDForXCleanup() {
+        if let feedSourcesUserID, !feedSourcesUserID.isEmpty {
+            lastKnownUserID = feedSourcesUserID
+            return
+        }
+        if lastKnownUserID == nil || lastKnownUserID?.isEmpty == true {
+            lastKnownUserID = (try? secrets.string(for: AuthSessionManager.userIDAccount))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    func resolvedUserIDForXCleanup() -> String? {
+        let candidates = [
+            feedSourcesUserID,
+            lastKnownUserID,
+            try? secrets.string(for: AuthSessionManager.userIDAccount),
+        ]
+        for candidate in candidates {
+            let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
     }
 
     private func reloadFeedSourcesForAuthenticatedUser() async {
@@ -173,7 +203,12 @@ extension AppModel {
             clearFeedSources()
             return
         }
+        if cachedOnDeviceFetcherUserID != userID {
+            invalidateCachedOnDeviceFetcher()
+        }
         feedSourcesUserID = userID
+        lastKnownUserID = userID
+        xFetchPersistenceGate.activate(userID: userID)
         feedSources = settingsStore.feedSources(forUserID: userID)
         localPosts = settingsStore.localPosts(forUserID: userID)
         loadEngagement(forUserID: userID)

@@ -58,6 +58,11 @@ public enum XRefreshCadence: String, Codable, CaseIterable, Equatable, Hashable,
         guard let lastRefreshAt else {
             return true
         }
+        // Clock skew can leave a future timestamp; treat that as elapsed so
+        // background X fetches are not stalled until the clock catches up.
+        if lastRefreshAt > now {
+            return true
+        }
         return now.timeIntervalSince(lastRefreshAt) >= interval
     }
 }

@@ -84,7 +84,13 @@ final class AppModel {
     let authSession: AuthSessionManager
     let injectedFeedSourceFetcher: (any FeedSourceFetching)?
     let xFetchStateStore: any XFetchStateStoring
+    let xFetchPersistenceGate = XFetchPersistenceGate()
+    let sourceSession: URLSession?
+    let xDailyPostReadCap: Int
     let wallClockNow: @Sendable () -> Date
+    var cachedOnDeviceFetcher: FeedSourceFetcher?
+    var cachedOnDeviceFetcherUserID: String?
+    var lastKnownUserID: String?
     let decisionEngine: any PostDecisionEngine
     let leadFetcher: any ExpansionLeadFetching
     let leadRelevanceFilter: any PostDecisionEngine
@@ -135,6 +141,8 @@ final class AppModel {
         backgroundRefreshInterval: TimeInterval = 420,
         feedSourceFetcher: (any FeedSourceFetching)? = nil,
         xFetchStateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
+        sourceSession: URLSession? = nil,
+        xDailyPostReadCap: Int = XFetchLimits.defaultDailyPostReadCap,
         wallClockNow: @escaping @Sendable () -> Date = { Date() },
         decisionEngine: any PostDecisionEngine = AppleIntelligenceDecisionEngine(),
         leadFetcher: (any ExpansionLeadFetching)? = nil,
@@ -148,7 +156,10 @@ final class AppModel {
         self.session = session
         self.injectedFeedSourceFetcher = feedSourceFetcher
         self.xFetchStateStore = xFetchStateStore
+        self.sourceSession = sourceSession
+        self.xDailyPostReadCap = xDailyPostReadCap
         self.wallClockNow = wallClockNow
+        self.lastKnownUserID = try? secrets.string(for: AuthSessionManager.userIDAccount)
         self.decisionEngine = decisionEngine
         self.leadFetcher = leadFetcher ?? ExpansionLeadFetcher(session: session)
         self.leadRelevanceFilter = leadRelevanceFilter ?? LeadRelevanceFilter(primary: decisionEngine)

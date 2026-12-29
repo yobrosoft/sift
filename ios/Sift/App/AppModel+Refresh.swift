@@ -279,9 +279,7 @@ extension AppModel {
                     errors: fetchResult.errors,
                     xNotice: xSourceNotice
                 )
-                if let xSourceNotice {
-                    bannerError = xSourceNotice
-                }
+                surfaceOnDeviceFetchNotice(result: fetchResult, requestedSources: fetchableSources)
             }
             releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
             return
@@ -353,12 +351,7 @@ extension AppModel {
             errors: fetchResult.errors,
             xNotice: xSourceNotice
         )
-        if let xSourceNotice, fetchResult.errors.contains(where: { $0.kind == .x }) {
-            bannerError = xSourceNotice
-        } else if hasEnabledXSources, !xBearerTokenConfigured {
-            xSourceNotice = XSourceNotice.missingToken
-            bannerError = XSourceNotice.missingToken
-        }
+        surfaceOnDeviceFetchNotice(result: fetchResult, requestedSources: fetchableSources)
         releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
     }
 
@@ -503,11 +496,13 @@ extension AppModel {
     }
 
     private static func onDeviceFetchFailureMessage(_ errors: [SourceFetchFailure]) -> String {
-        if let xNotice = XSourceNotice.message(from: errors), errors.allSatisfy({ $0.kind == .x }) {
+        let xNotice = XSourceNotice.message(from: errors)
+        let nonXErrors = errors.filter { $0.kind != .x }
+        if let xNotice, nonXErrors.isEmpty {
             return xNotice
         }
-        if let xNotice = XSourceNotice.message(from: errors) {
-            return xNotice
+        if let xNotice, !nonXErrors.isEmpty {
+            return "\(xNotice) Some other sources could not be fetched."
         }
         if errors.count == 1, let first = errors.first {
             return "Could not fetch \(first.kind.displayName) posts. \(first.error.localizedDescription)"

@@ -58,6 +58,13 @@ final class XSourceWiringTests: XCTestCase {
         )
         XCTAssertFalse(XRefreshCadence.manualOnly.allowsFetch(manual: false, lastRefreshAt: nil, now: now))
         XCTAssertTrue(XRefreshCadence.manualOnly.allowsFetch(manual: true, lastRefreshAt: nil, now: now))
+        XCTAssertTrue(
+            XRefreshCadence.fourHours.allowsFetch(
+                manual: false,
+                lastRefreshAt: now.addingTimeInterval(60 * 60),
+                now: now
+            )
+        )
     }
 
     func testBackgroundPollSkipsXBeforeFourHourCadenceElapses() async throws {
@@ -258,7 +265,9 @@ final class XSourceWiringTests: XCTestCase {
         XCTAssertNil(model.xSourceNotice)
         XCTAssertFalse(model.xBearerTokenConfigured)
         XCTAssertNil(try secrets.xBearerToken(forUserID: "joel"))
-        XCTAssertEqual(stateStore.load(userID: "joel"), .empty)
+        XCTAssertTrue(stateStore.load(userID: "joel").sinceIDs.isEmpty)
+        XCTAssertEqual(stateStore.load(userID: "joel").postsReadToday, 3)
+        XCTAssertEqual(stateStore.load(userID: "joel").budgetDay, "2026-12-29")
         XCTAssertNil(store.lastXRefreshAt(forUserID: "joel"))
         XCTAssertTrue(model.posts.isEmpty)
 
@@ -311,6 +320,201 @@ final class XSourceWiringTests: XCTestCase {
         XCTAssertTrue(model.xBearerTokenConfigured)
         XCTAssertEqual(try secrets.xBearerToken(forUserID: "user-b"), "token-for-user-b")
         XCTAssertNil(try secrets.xBearerToken(forUserID: "user-a"))
+    }
+
+    func testConcurrentManualAndBackgroundRefreshReuseFetcherAndHonorDailyCap() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        MockURLProtocol.setHandler { request in
+            if request.url?.host == "api.x.com" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Self.tenTweetPayload,
+                    hold: hold
+                )
+            }
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let secrets = InMemorySecretStore()
+        let stateStore = InMemoryXFetchStateStore()
+        let persistence = InMemorySettingsPersistence()
+        let model = AppModel(
+            settingsStore: SettingsStore(secrets: secrets, persistence: persistence),
+            secrets: secrets,
+            session: MockURLProtocol.makeSession(),
+            xFetchStateStore: stateStore,
+            sourceSession: MockURLProtocol.makeSession(),
+            xDailyPostReadCap: 10,
+            wallClockNow: { Date(timeIntervalSince1970: 1_798_200_000) },
+            decisionEngine: XWiringDecisionEngine(decisions: [])
+        )
+        try await signIn(model)
+        try model.addSource(kind: .x, identifier: "@openai")
+        try saveToken(on: model)
+        model.setDecisionModelMode(.appleIntelligence)
+
+        let manual = Task { await model.requestRefresh() }
+        await waitUntilAsync {
+            MockURLProtocol.recordedRequests.contains { $0.request.url?.host == "api.x.com" }
+        }
+        let background = Task { await model.checkForNewPostsInBackground() }
+        await waitUntilAsync { model.backgroundCheckInFlight }
+        hold.signal()
+        await manual.value
+        _ = await background.value
+
+        let xRequests = MockURLProtocol.recordedRequests.filter { $0.request.url?.host == "api.x.com" }
+        XCTAssertEqual(xRequests.count, 1)
+        XCTAssertLessThanOrEqual(stateStore.load(userID: "joel").postsReadToday, 10)
+        XCTAssertNotNil(model.cachedOnDeviceFetcher)
+    }
+
+    func testTotalXFailureDoesNotAdvanceLastRefreshTimestamp() async throws {
+        let clock = XWiringWallClock(now: Date(timeIntervalSince1970: 1_800_000_000))
+        let hn = Self.candidate(title: "HN story", url: "https://example.com/hn-fail", platform: .hackernews)
+        let fetcher = XWiringFeedSourceFetcher(
+            result: FeedSourceFetchResult(
+                candidates: [hn],
+                errors: [Self.xFailure(.xUnauthorized)]
+            )
+        )
+        let engine = XWiringDecisionEngine(
+            decisions: [CandidateDecision(candidate: hn, keep: true, summary: "Kept.")]
+        )
+        let persistence = InMemorySettingsPersistence()
+        let secrets = InMemorySecretStore()
+        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let model = AppModel(
+            settingsStore: store,
+            secrets: secrets,
+            session: MockURLProtocol.makeSession(),
+            feedSourceFetcher: fetcher,
+            xFetchStateStore: InMemoryXFetchStateStore(),
+            wallClockNow: { clock.now },
+            decisionEngine: engine
+        )
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        try model.addSource(kind: .x, identifier: "@openai")
+        try saveToken(on: model)
+        model.setDecisionModelMode(.appleIntelligence)
+
+        await model.requestRefresh()
+
+        XCTAssertNil(store.lastXRefreshAt(forUserID: "joel"))
+        XCTAssertEqual(model.xSourceNotice, XSourceNotice.unauthorized)
+
+        clock.now = clock.now.addingTimeInterval(7 * 60)
+        await model.checkForNewPostsInBackground()
+        let kinds = await fetcher.lastKinds
+        XCTAssertTrue(kinds.contains(.x))
+    }
+
+    func testLaunchExpiredSessionClearsXTokenWhenFeedSourcesUserIDIsNil() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/refresh" {
+                return .init(
+                    status: 401,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"error":"unauthorized"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 401,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"error":"unauthorized"}"#.utf8)
+            )
+        }
+
+        let secrets = InMemorySecretStore()
+        try secrets.set("refresh-1", for: AuthSessionManager.refreshTokenAccount)
+        try secrets.set("joel", for: AuthSessionManager.userIDAccount)
+        try secrets.setXBearerToken(secretToken, forUserID: "joel")
+        let stateStore = InMemoryXFetchStateStore()
+        stateStore.save(
+            XFetchPersistedState(sinceIDs: ["from:openai": "42"], budgetDay: "2026-12-29", postsReadToday: 7),
+            userID: "joel"
+        )
+        let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
+        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        store.saveLastXRefreshAt(Date(timeIntervalSince1970: 1_800_000_000), forUserID: "joel")
+        let model = AppModel(
+            settingsStore: store,
+            secrets: secrets,
+            session: MockURLProtocol.makeSession(),
+            xFetchStateStore: stateStore
+        )
+        XCTAssertNil(model.feedSourcesUserID)
+
+        await model.bootstrap()
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertNil(model.feedSourcesUserID)
+        XCTAssertNil(try secrets.xBearerToken(forUserID: "joel"))
+        XCTAssertTrue(stateStore.load(userID: "joel").sinceIDs.isEmpty)
+        XCTAssertEqual(stateStore.load(userID: "joel").postsReadToday, 7)
+        XCTAssertNil(store.lastXRefreshAt(forUserID: "joel"))
+    }
+
+    func testLatePersistAfterSignOutDoesNotResurrectClearedSinceIDs() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        MockURLProtocol.setHandler { request in
+            if request.url?.host == "api.x.com" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Self.sampleXPayload,
+                    hold: hold
+                )
+            }
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let secrets = InMemorySecretStore()
+        let stateStore = InMemoryXFetchStateStore()
+        let model = AppModel(
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            secrets: secrets,
+            session: MockURLProtocol.makeSession(),
+            xFetchStateStore: stateStore,
+            sourceSession: MockURLProtocol.makeSession(),
+            decisionEngine: XWiringDecisionEngine(decisions: [])
+        )
+        try await signIn(model)
+        try model.addSource(kind: .x, identifier: "@openai")
+        try saveToken(on: model)
+        model.setDecisionModelMode(.appleIntelligence)
+
+        let refresh = Task { await model.requestRefresh() }
+        await waitUntilAsync {
+            MockURLProtocol.recordedRequests.contains { $0.request.url?.host == "api.x.com" }
+        }
+        await model.signOut()
+        XCTAssertTrue(stateStore.load(userID: "joel").sinceIDs.isEmpty)
+        XCTAssertNil(try secrets.xBearerToken(forUserID: "joel"))
+
+        hold.signal()
+        await refresh.value
+
+        XCTAssertTrue(stateStore.load(userID: "joel").sinceIDs.isEmpty)
+        XCTAssertNil(try secrets.xBearerToken(forUserID: "joel"))
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertTrue(model.posts.isEmpty)
     }
 
     func testCadencePersistsPerUser() async throws {
@@ -420,6 +624,44 @@ final class XSourceWiringTests: XCTestCase {
             kind: .x,
             identifier: "@openai",
             error: error
+        )
+    }
+
+    private static let sampleXPayload = Data(
+        """
+        {
+          "data": [
+            {
+              "id": "200",
+              "text": "Hello from OpenAI",
+              "created_at": "2026-12-25T12:00:00.000Z",
+              "author_id": "42"
+            }
+          ],
+          "includes": {
+            "users": [
+              {"id": "42", "username": "OpenAI", "name": "OpenAI"}
+            ]
+          },
+          "meta": {"newest_id": "200", "oldest_id": "200", "result_count": 1}
+        }
+        """.utf8
+    )
+
+    private static var tenTweetPayload: Data {
+        let tweets = (1...10).map { index in
+            """
+            {"id":"\(1000 + index)","text":"Post \(index)","created_at":"2026-12-25T12:00:00.000Z","author_id":"42"}
+            """
+        }.joined(separator: ",")
+        return Data(
+            """
+            {
+              "data": [\(tweets)],
+              "includes": {"users":[{"id":"42","username":"OpenAI","name":"OpenAI"}]},
+              "meta": {"newest_id":"1010","result_count":10}
+            }
+            """.utf8
         )
     }
 }
