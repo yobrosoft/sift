@@ -7,6 +7,11 @@ import FoundationXML
 #endif
 
 public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
+    /// Real `/@handle` pages are ~2.5 MB+, above the shared 2 MB HTML cap.
+    /// Keep a dedicated bounded cap so channel ID extraction can finish on Linux
+    /// (`URLSession.data`) and Apple (`URLSession.bytes`) without accepting unbounded HTML.
+    static let maxChannelHTMLBytes = 8_388_608
+
     private let session: URLSession
 
     public init(session: URLSession = SourceHTTPSession.make()) {
@@ -46,7 +51,7 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
             session: session,
             url: pageURL,
             accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
-            maxBytes: SourceFetchLimits.maxHTMLBytes
+            maxBytes: Self.maxChannelHTMLBytes
         )
         guard let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
             throw SourceFetchError.decoding

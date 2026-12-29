@@ -415,6 +415,40 @@ final class XSourceFetcherTests: XCTestCase {
         let candidates = try await fetcher.fetchCandidates(for: source, limit: 10)
         XCTAssertEqual(candidates[0].body, posts[0].body)
         XCTAssertEqual(candidates[0].thumbnailURL?.absoluteString, "https://pbs.twimg.com/media/second.jpg")
+        XCTAssertEqual(candidates[0].mediaURLs, posts[0].mediaURLs.map(\.absoluteString))
+    }
+
+    func testCandidateMediaURLsFilterHTTPBeforeCapAndSurviveCuration() async throws {
+        MockURLProtocol.setHandler { _ in
+            .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.mediaFilterPayload)
+        }
+
+        let fetcher = makeFetcher()
+        let source = FeedSource(id: sourceID, kind: .x, identifier: "@OpenAI")
+        let candidates = try await fetcher.fetchCandidates(for: source, limit: 10)
+        XCTAssertEqual(candidates.count, 1)
+        XCTAssertEqual(
+            candidates[0].mediaURLs,
+            [
+                "https://pbs.twimg.com/media/a.jpg",
+                "https://pbs.twimg.com/media/b.jpg",
+                "https://pbs.twimg.com/media/c.jpg",
+                "https://pbs.twimg.com/media/d.jpg",
+            ]
+        )
+        XCTAssertEqual(candidates[0].mediaURLs.count, XFetchLimits.maxMediaURLsPerPost)
+        XCTAssertFalse(candidates[0].mediaURLs.contains("https://pbs.twimg.com/media/e.jpg"))
+        XCTAssertFalse(candidates[0].mediaURLs.contains("http://pbs.twimg.com/media/http.jpg"))
+        XCTAssertFalse(candidates[0].mediaURLs.contains("https://user:pass@pbs.twimg.com/media/cred.jpg"))
+        XCTAssertEqual(candidates[0].thumbnailURL?.absoluteString, "https://pbs.twimg.com/media/a.jpg")
+
+        let curatedAt = Date(timeIntervalSince1970: 1_798_286_400)
+        let post = candidates[0].curatedPost(summary: "Gallery post.", curatedAt: curatedAt)
+        XCTAssertEqual(post.mediaURLs.map(\.absoluteString), candidates[0].mediaURLs)
+        XCTAssertEqual(post.thumbnailURL?.absoluteString, "https://pbs.twimg.com/media/a.jpg")
+        XCTAssertEqual(post.previewMediaURLs.map(\.absoluteString), candidates[0].mediaURLs)
+        XCTAssertEqual(post.platform, .x)
+        XCTAssertEqual(post.curatedAt, curatedAt)
     }
 
     func testMediaURLsRejectNonHTTPSDeduplicateAndCapAtFour() async throws {

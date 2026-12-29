@@ -421,7 +421,7 @@ public actor XSourceFetcher: SourceFetching {
         for rawKey in tweet.attachments?.mediaKeys ?? [] {
             let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty, let media = mediaByKey[key] else { continue }
-            guard let url = displayURL(for: media) else { continue }
+            guard let url = displayURL(for: media).flatMap(WebURL.httpURL(from:)) else { continue }
             let identity = url.absoluteString
             guard seen.insert(identity).inserted else { continue }
             urls.append(url)
@@ -464,6 +464,7 @@ public actor XSourceFetcher: SourceFetching {
             author: author,
             body: post.body,
             thumbnailURL: post.thumbnailURL ?? post.mediaURLs.first,
+            mediaURLs: post.mediaURLs.map(\.absoluteString),
             publishedAt: post.publishedAt,
             sourceID: sourceID
         )
