@@ -9,6 +9,7 @@ final class MockURLProtocol: URLProtocol {
         var headers: [String: String]
         var body: Data
         var hold: DispatchSemaphore? = nil
+        var chunkSize: Int? = nil
     }
 
     private static let lock = NSLock()
@@ -16,7 +17,9 @@ final class MockURLProtocol: URLProtocol {
     private(set) static var lastRequest: URLRequest?
     private(set) static var lastBody: Data?
     private(set) static var recordedRequests: [(request: URLRequest, body: Data?)] = []
+    private(set) static var deliveredBodyBytes = 0
     static var onRequestStarted: ((URLRequest) -> Void)?
+    private var stopped = false
 
     static func reset() {
         lock.lock()
@@ -24,6 +27,7 @@ final class MockURLProtocol: URLProtocol {
         lastRequest = nil
         lastBody = nil
         recordedRequests = []
+        deliveredBodyBytes = 0
         onRequestStarted = nil
         lock.unlock()
     }
@@ -75,7 +79,7 @@ final class MockURLProtocol: URLProtocol {
         do {
             let stub = try handler(request)
             let finish = { [weak self] in
-                guard let self else { return }
+                guard let self, !self.stopped else { return }
                 let url = request.url ?? URL(string: "https://sift.test")!
                 let response = HTTPURLResponse(
                     url: url,
@@ -84,7 +88,9 @@ final class MockURLProtocol: URLProtocol {
                     headerFields: stub.headers
                 )!
                 self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                self.client?.urlProtocol(self, didLoad: stub.body)
+                guard !self.stopped else { return }
+                self.deliver(stub.body, chunkSize: stub.chunkSize)
+                guard !self.stopped else { return }
                 self.client?.urlProtocolDidFinishLoading(self)
             }
             if let hold = stub.hold {
@@ -100,7 +106,35 @@ final class MockURLProtocol: URLProtocol {
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        stopped = true
+    }
+
+    private func deliver(_ body: Data, chunkSize: Int?) {
+        guard let chunkSize, chunkSize > 0, !body.isEmpty else {
+            if !stopped {
+                client?.urlProtocol(self, didLoad: body)
+                Self.recordDeliveredBytes(body.count)
+            }
+            return
+        }
+
+        var offset = 0
+        while offset < body.count {
+            if stopped { return }
+            let end = min(offset + chunkSize, body.count)
+            let chunk = body.subdata(in: offset..<end)
+            client?.urlProtocol(self, didLoad: chunk)
+            Self.recordDeliveredBytes(chunk.count)
+            offset = end
+        }
+    }
+
+    private static func recordDeliveredBytes(_ count: Int) {
+        lock.lock()
+        deliveredBodyBytes += count
+        lock.unlock()
+    }
 
     private static func readBody(from request: URLRequest) -> Data? {
         if let body = request.httpBody {
