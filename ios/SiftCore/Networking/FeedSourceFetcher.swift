@@ -13,18 +13,41 @@ public protocol FeedSourceFetching: Sendable {
 public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
     private let hackerNews: any SourceFetching
     private let youtube: any SourceFetching
+    private let x: (any SourceFetching)?
 
     public init(
         hackerNews: any SourceFetching,
-        youtube: any SourceFetching
+        youtube: any SourceFetching,
+        x: (any SourceFetching)? = nil
     ) {
         self.hackerNews = hackerNews
         self.youtube = youtube
+        self.x = x
     }
 
     public init(session: URLSession = SourceHTTPSession.make()) {
         self.hackerNews = HackerNewsSourceFetcher(session: session)
         self.youtube = YouTubeSourceFetcher(session: session)
+        self.x = nil
+    }
+
+    /// Enables on-device X fetching with the given bearer-token provider.
+    public init(
+        session: URLSession = SourceHTTPSession.make(),
+        xTokenProvider: any XBearerTokenProviding,
+        xMaxResults: Int = XFetchLimits.defaultMaxResults,
+        xDailyPostReadCap: Int = XFetchLimits.defaultDailyPostReadCap,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.hackerNews = HackerNewsSourceFetcher(session: session)
+        self.youtube = YouTubeSourceFetcher(session: session)
+        self.x = XSourceFetcher(
+            session: session,
+            tokenProvider: xTokenProvider,
+            maxResults: xMaxResults,
+            dailyPostReadCap: xDailyPostReadCap,
+            now: now
+        )
     }
 
     public func fetchCandidates(
@@ -105,6 +128,19 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
                     )
                 )
             }
+            if let xError = error as? XSourceFetchError {
+                return (
+                    index,
+                    .failure(
+                        SourceFetchFailure(
+                            sourceID: source.id,
+                            kind: source.kind,
+                            identifier: source.identifier,
+                            error: xError.asSourceFetchError
+                        )
+                    )
+                )
+            }
             return (
                 index,
                 .failure(
@@ -122,7 +158,10 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
     private func fetchOne(source: FeedSource, limit: Int) async throws -> [CandidatePost] {
         switch source.kind {
         case .x:
-            throw SourceFetchError.unsupportedSource(.x)
+            guard let x else {
+                throw SourceFetchError.unsupportedSource(.x)
+            }
+            return try await x.fetchCandidates(for: source, limit: limit)
         case .hackernews:
             return try await hackerNews.fetchCandidates(for: source, limit: limit)
         case .youtube:

@@ -1,0 +1,369 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// On-device X recent-search fetcher with Keychain bearer auth, `since_id` tracking, and spend caps.
+public actor XSourceFetcher: SourceFetching {
+    private let session: URLSession
+    private let tokenProvider: any XBearerTokenProviding
+    private let defaultMaxResults: Int
+    private let dailyPostReadCap: Int
+    private let now: @Sendable () -> Date
+
+    private var sinceIDs: [String: String] = [:]
+    private var budgetDay: String?
+    private var postsReadToday = 0
+
+    public init(
+        session: URLSession = SourceHTTPSession.make(),
+        tokenProvider: any XBearerTokenProviding = SecretStoreXBearerTokenProvider(),
+        maxResults: Int = XFetchLimits.defaultMaxResults,
+        dailyPostReadCap: Int = XFetchLimits.defaultDailyPostReadCap,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.session = session
+        self.tokenProvider = tokenProvider
+        self.defaultMaxResults = XFetchLimits.clampedMaxResults(maxResults)
+        self.dailyPostReadCap = XFetchLimits.clampedDailyCap(dailyPostReadCap)
+        self.now = now
+    }
+
+    public func fetchCandidates(for source: FeedSource, limit: Int) async throws -> [CandidatePost] {
+        let posts = try await fetchPosts(for: source, limit: limit)
+        return posts.map { Self.candidate(from: $0, sourceID: source.id) }
+    }
+
+    /// Fetches recent posts and maps tweets plus author expansions into Sift `Post` values.
+    public func fetchPosts(for source: FeedSource, limit: Int) async throws -> [Post] {
+        guard source.kind == .x else {
+            throw XSourceFetchError.unsupportedSource(source.kind)
+        }
+
+        let query = try XQueryBuilder.query(from: source.identifier)
+        let requested = limit <= 0 ? defaultMaxResults : limit
+        return try await fetchPosts(query: query, limit: requested)
+    }
+
+    public func sinceID(for identifier: String) throws -> String? {
+        let query = try XQueryBuilder.query(from: identifier)
+        return sinceIDs[query]
+    }
+
+    public func postsReadTodayCount() -> Int {
+        refreshBudgetIfNeeded()
+        return postsReadToday
+    }
+
+    func fetchPosts(query: String, limit: Int) async throws -> [Post] {
+        guard query.count <= XFetchLimits.maxQueryLength else {
+            throw XSourceFetchError.oversizedQuery
+        }
+
+        let token = try resolvedToken()
+        refreshBudgetIfNeeded()
+
+        let remaining = dailyPostReadCap - postsReadToday
+        guard remaining >= XFetchLimits.minMaxResults else {
+            throw XSourceFetchError.dailyCapReached
+        }
+
+        let desired = XFetchLimits.clampedMaxResults(limit)
+        let maxResults = min(desired, remaining, XFetchLimits.maxMaxResults)
+        guard maxResults >= XFetchLimits.minMaxResults else {
+            throw XSourceFetchError.dailyCapReached
+        }
+
+        let url = try Self.searchURL(
+            query: query,
+            maxResults: maxResults,
+            sinceID: sinceIDs[query]
+        )
+
+        let data: Data
+        do {
+            data = try await SourceHTTPClient.get(
+                session: session,
+                url: url,
+                accept: "application/json",
+                maxBytes: SourceFetchLimits.maxJSONBytes,
+                extraHeaders: ["Authorization": "Bearer \(token)"]
+            )
+        } catch let error as SourceFetchError {
+            throw Self.mapHTTPError(error)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if SourceHTTPClient.isCancellation(error) {
+                throw CancellationError()
+            }
+            throw XSourceFetchError.transport
+        }
+
+        let payload: XRecentSearchResponse
+        do {
+            payload = try JSONDecoder().decode(XRecentSearchResponse.self, from: data)
+        } catch {
+            throw XSourceFetchError.decoding
+        }
+
+        let curatedAt = now()
+        let posts = Self.posts(from: payload, curatedAt: curatedAt, limit: max(limit, 0) == 0 ? maxResults : limit)
+        postsReadToday += payload.data?.count ?? 0
+
+        if let advanced = Self.advancedSinceID(from: payload) {
+            if let existing = sinceIDs[query] {
+                if Self.isNewerID(advanced, than: existing) {
+                    sinceIDs[query] = advanced
+                }
+            } else {
+                sinceIDs[query] = advanced
+            }
+        }
+
+        return posts
+    }
+
+    private func resolvedToken() throws -> String {
+        let raw: String?
+        do {
+            raw = try tokenProvider.bearerToken()
+        } catch {
+            throw XSourceFetchError.missingToken
+        }
+        guard let token = XBearerToken.normalized(raw) else {
+            throw XSourceFetchError.missingToken
+        }
+        return token
+    }
+
+    private func refreshBudgetIfNeeded() {
+        let day = Self.utcDay(now())
+        if budgetDay != day {
+            budgetDay = day
+            postsReadToday = 0
+        }
+    }
+
+    static func searchURL(query: String, maxResults: Int, sinceID: String?) throws -> URL {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = XFetchLimits.searchHost
+        components.path = XFetchLimits.searchPath
+        var items = [
+            URLQueryItem(name: "query", value: query),
+            URLQueryItem(name: "max_results", value: String(maxResults)),
+            URLQueryItem(name: "tweet.fields", value: XFetchLimits.tweetFields),
+            URLQueryItem(name: "expansions", value: XFetchLimits.expansions),
+            URLQueryItem(name: "user.fields", value: XFetchLimits.userFields),
+        ]
+        if let sinceID, isNumericID(sinceID) {
+            items.append(URLQueryItem(name: "since_id", value: sinceID))
+        }
+        components.queryItems = items
+        guard let url = components.url, WebURL.httpURL(from: url) != nil else {
+            throw XSourceFetchError.invalidURL
+        }
+        return url
+    }
+
+    static func mapHTTPError(_ error: SourceFetchError) -> XSourceFetchError {
+        switch error {
+        case .httpStatus(401):
+            return .unauthorized
+        case .httpStatus(403):
+            return .forbidden
+        case .httpStatus(429):
+            return .rateLimited
+        case .httpStatus(let status):
+            return .httpStatus(status)
+        case .oversizedResponse:
+            return .oversizedResponse
+        case .decoding:
+            return .decoding
+        case .invalidURL:
+            return .invalidURL
+        case .nonHTTPResponse:
+            return .nonHTTPResponse
+        case .transport:
+            return .transport
+        default:
+            return .transport
+        }
+    }
+
+    static func posts(from payload: XRecentSearchResponse, curatedAt: Date, limit: Int) -> [Post] {
+        var usersByID: [String: XUser] = [:]
+        for user in payload.includes?.users ?? [] {
+            let id = user.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty else { continue }
+            usersByID[id] = user
+        }
+
+        var posts: [Post] = []
+        posts.reserveCapacity(min(payload.data?.count ?? 0, max(limit, 0)))
+        for tweet in payload.data ?? [] {
+            guard posts.count < limit || limit <= 0 else { break }
+            guard let post = post(from: tweet, usersByID: usersByID, curatedAt: curatedAt) else {
+                continue
+            }
+            posts.append(post)
+        }
+        return posts
+    }
+
+    static func post(from tweet: XTweet, usersByID: [String: XUser], curatedAt: Date) -> Post? {
+        let tweetID = tweet.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isNumericID(tweetID) else { return nil }
+
+        let text = tweet.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else { return nil }
+
+        let user = tweet.authorID.flatMap { usersByID[$0] }
+        let username = user?.username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = user?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let handle = username.isEmpty ? "" : Post.formattedHandle(username)
+        let authorName: String
+        if !name.isEmpty {
+            authorName = name
+        } else if !username.isEmpty {
+            authorName = username
+        } else {
+            authorName = "X"
+        }
+
+        guard let url = statusURL(tweetID: tweetID, username: username) else {
+            return nil
+        }
+
+        let publishedAt = tweet.createdAt.flatMap(RFC3339.parse) ?? curatedAt
+        let summary = HTMLText.plainExcerpt(from: text, limit: SourceFetchLimits.excerptLength) ?? text
+
+        return Post(
+            id: tweetID,
+            platform: .x,
+            url: url,
+            authorName: authorName,
+            authorHandle: handle,
+            title: summary,
+            summary: summary,
+            body: text,
+            publishedAt: publishedAt,
+            curatedAt: curatedAt
+        )
+    }
+
+    static func candidate(from post: Post, sourceID: UUID) -> CandidatePost {
+        let author: String?
+        if !post.authorName.isEmpty, post.authorName != "X" {
+            author = post.authorName
+        } else if !post.authorHandle.isEmpty {
+            author = post.authorHandle
+        } else {
+            author = nil
+        }
+        return CandidatePost(
+            platform: .x,
+            title: post.displayTitle,
+            url: post.url,
+            author: author,
+            body: post.body,
+            publishedAt: post.publishedAt,
+            sourceID: sourceID
+        )
+    }
+
+    static func statusURL(tweetID: String, username: String) -> URL? {
+        if let handle = sanitizedPathHandle(username) {
+            return WebURL.httpURL(from: "https://x.com/\(handle)/status/\(tweetID)")
+        }
+        return WebURL.httpURL(from: "https://x.com/i/status/\(tweetID)")
+    }
+
+    static func sanitizedPathHandle(_ raw: String) -> String? {
+        XQueryBuilder.sanitizedHandle(raw)
+    }
+
+    static func advancedSinceID(from payload: XRecentSearchResponse) -> String? {
+        if let newest = payload.meta?.newestID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           isNumericID(newest) {
+            return newest
+        }
+        var newest: String?
+        for id in (payload.data ?? []).map(\.id) where isNumericID(id) {
+            if let current = newest {
+                if isNewerID(id, than: current) {
+                    newest = id
+                }
+            } else {
+                newest = id
+            }
+        }
+        return newest
+    }
+
+    static func isNumericID(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 32 else { return false }
+        return trimmed.allSatisfy(\.isNumber)
+    }
+
+    static func isNewerID(_ lhs: String, than rhs: String) -> Bool {
+        if lhs.count != rhs.count {
+            return lhs.count > rhs.count
+        }
+        return lhs > rhs
+    }
+
+    static func utcDay(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        let year = parts.year ?? 0
+        let month = parts.month ?? 0
+        let day = parts.day ?? 0
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+}
+
+struct XRecentSearchResponse: Decodable, Sendable {
+    var data: [XTweet]?
+    var includes: XIncludes?
+    var meta: XSearchMeta?
+}
+
+struct XIncludes: Decodable, Sendable {
+    var users: [XUser]?
+}
+
+struct XUser: Decodable, Sendable {
+    var id: String
+    var username: String?
+    var name: String?
+}
+
+struct XTweet: Decodable, Sendable {
+    var id: String
+    var text: String?
+    var createdAt: String?
+    var authorID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case text
+        case createdAt = "created_at"
+        case authorID = "author_id"
+    }
+}
+
+struct XSearchMeta: Decodable, Sendable {
+    var newestID: String?
+    var oldestID: String?
+    var resultCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case newestID = "newest_id"
+        case oldestID = "oldest_id"
+        case resultCount = "result_count"
+    }
+}
