@@ -1191,6 +1191,14 @@ func TestUpsertURLLengthAndCredentialValidation(t *testing.T) {
 		t.Fatalf("2048-byte post.url was not accepted: %+v", accepted)
 	}
 
+	paddedOK := samplePost("  "+okURL+"  ", "padded post url length ok", curated)
+	paddedOKResp := env.do(t, http.MethodPost, "/v1/posts", map[string]any{
+		"posts": []map[string]any{paddedOK},
+	}, true)
+	if paddedOKResp.StatusCode != http.StatusOK {
+		t.Fatalf("padded 2048-byte post.url status = %d, want 200", paddedOKResp.StatusCode)
+	}
+
 	reject := func(t *testing.T, field string, mutate func(map[string]any), want string) {
 		t.Helper()
 		post := samplePost("https://example.com/url-reject-"+field, "url reject", curated)

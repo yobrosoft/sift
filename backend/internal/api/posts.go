@@ -103,11 +103,8 @@ func normalizePost(in postInput, now time.Time, postTTL time.Duration) (model.Po
 		return model.Post{}, fmt.Errorf("platform must be one of x, youtube, rss, instagram, tiktok, web, hackernews, jack")
 	}
 
-	// Cap raw and trimmed post.url before Canonicalize so oversized inputs
+	// Cap trimmed post.url before Canonicalize so oversized inputs
 	// (for example a 900 KB URL) fail fast instead of being parsed.
-	if len(in.URL) > maxURLLength {
-		return model.Post{}, fmt.Errorf("url cannot exceed %d bytes", maxURLLength)
-	}
 	postURL := strings.TrimSpace(in.URL)
 	if len(postURL) > maxURLLength {
 		return model.Post{}, fmt.Errorf("url cannot exceed %d bytes", maxURLLength)
