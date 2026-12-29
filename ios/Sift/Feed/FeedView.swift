@@ -131,7 +131,9 @@ struct FeedView: View {
                         onLightbox: { model.lightboxDidOpen(post) },
                         onVideoStarted: { model.videoPlaybackStarted(post) },
                         onVideoStopped: { model.videoPlaybackStopped(post) },
-                        onVideoThreshold: { model.videoPlaybackReachedThreshold(post) }
+                        onVideoThreshold: { model.videoPlaybackReachedThreshold(post) },
+                        onMoreLikeThis: { model.moreLikeThis(post) },
+                        onDismissLead: { model.dismissLead(for: post) }
                     )
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     .listRowSeparator(post.platform == .jack ? .hidden : .visible)

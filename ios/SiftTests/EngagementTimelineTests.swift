@@ -269,9 +269,14 @@ final class EngagementTimelineTests: XCTestCase {
         )
 
         let due = LeadFetchScheduler.dueLeads(from: ledger, now: now)
-        XCTAssertEqual(due.count, EngagementLimits.maxLeadsPerFetchCycle)
+        XCTAssertEqual(due.map(\.id), [
+            "github:owner/repo5",
+            "github:owner/repo4",
+            "github:owner/repo3",
+        ])
         XCTAssertFalse(due.contains(where: { $0.id == "github:owner/repo0" }))
         XCTAssertEqual(Set(due.map(\.id)).count, due.count)
+        XCTAssertLessThanOrEqual(due.count, EngagementLimits.maxLeadsPerFetchCycle)
     }
 
     func testProvenancePostIDMuteDoesNotNeedNetwork() {
