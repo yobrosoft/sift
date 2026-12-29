@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'formal/local_merge/**'
+      - 'testdata/canonical_urls.json'
       - '.github/workflows/local_merge_formal.yml'
   push:
     branches: [main]
     paths:
       - 'formal/local_merge/**'
+      - 'testdata/canonical_urls.json'
       - '.github/workflows/local_merge_formal.yml'
 
 jobs:

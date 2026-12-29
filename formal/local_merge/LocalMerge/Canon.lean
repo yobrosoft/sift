@@ -92,8 +92,12 @@ def isPathSafe (c : Char) : Bool :=
     c == '(' || c == ')' || c == '*' || c == '+' ||
     c == ',' || c == ';' || c == '='
 
+/-- Query-item encoding matches `URLComponents`: query-allowed characters except `&` and `=`. -/
 def isQuerySafe (c : Char) : Bool :=
-  isUnreserved c
+  isUnreserved c || c == '/' || c == '?' || c == ':' || c == '@' ||
+    c == '!' || c == '$' || c == '\'' ||
+    c == '(' || c == ')' || c == '*' || c == '+' ||
+    c == ',' || c == ';'
 
 def encodeChar (safe : Char → Bool) (c : Char) : List Char :=
   if safe c then

@@ -39,7 +39,14 @@ var trackingParams = map[string]struct{}{
 	"scm":         {},
 }
 
+type queryItem struct {
+	name  string
+	value *string
+}
+
 // Canonicalize normalizes a post URL so equivalent links hash to the same id.
+// The rules match iOS CanonicalURL.key: URLComponents-style percent-decoding
+// and re-encoding, valueless versus empty query values, and empty ports.
 func Canonicalize(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -58,10 +65,9 @@ func Canonicalize(raw string) (string, error) {
 	if scheme != "http" && scheme != "https" {
 		return "", fmt.Errorf("url scheme must be http or https")
 	}
-	u.Scheme = scheme
 
 	host := strings.ToLower(u.Hostname())
-	host = strings.TrimSuffix(host, ".")
+	host = strings.TrimRight(host, ".")
 	if host == "" {
 		return "", fmt.Errorf("url host is required")
 	}
@@ -76,37 +82,20 @@ func Canonicalize(raw string) (string, error) {
 		return "", err
 	}
 
-	originalPath := u.Path
-	originalRawPath := u.EscapedPath()
-	host, path, query := rewritePlatform(host, originalPath, query)
-	u.Host = formatHost(host, port)
+	host, path, query := rewritePlatform(host, u.Path, query)
+	path = encodePath(cleanPath(path))
+	encodedQuery := encodeQuery(stripTracking(query))
 
-	path = cleanPath(path)
-	setCanonicalPath(u, path, originalPath, originalRawPath)
-	u.Fragment = ""
-	u.RawFragment = ""
-	u.User = nil
-	u.RawQuery = encodeQuery(stripTracking(query))
-
-	return u.String(), nil
-}
-
-func setCanonicalPath(u *url.URL, path, originalPath, originalRawPath string) {
-	u.Path = path
-	u.RawPath = ""
-	if path != cleanPath(originalPath) || originalRawPath == "" {
-		return
+	var b strings.Builder
+	b.WriteString(scheme)
+	b.WriteString("://")
+	b.WriteString(formatHost(host, port))
+	b.WriteString(path)
+	if encodedQuery != "" {
+		b.WriteByte('?')
+		b.WriteString(encodedQuery)
 	}
-	raw := originalRawPath
-	if path != "/" {
-		raw = strings.TrimRight(raw, "/")
-		if raw == "" {
-			raw = "/"
-		}
-	}
-	if raw != u.EscapedPath() {
-		u.RawPath = raw
-	}
+	return b.String(), nil
 }
 
 // ID returns the hex SHA-256 of a canonical URL.
@@ -115,23 +104,17 @@ func ID(canonicalURL string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func rewritePlatform(host, path string, query url.Values) (string, string, url.Values) {
+func rewritePlatform(host, path string, query []queryItem) (string, string, []queryItem) {
 	switch host {
 	case "x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "www.x.com", "mobile.x.com":
 		host = "x.com"
-		if query != nil {
-			query.Del("s")
-			query.Del("t")
-		}
+		query = dropShareParams(query)
 	case "youtu.be":
 		id := strings.Trim(path, "/")
 		if id != "" && !strings.Contains(id, "/") {
 			host = "youtube.com"
 			path = "/watch"
-			if query == nil {
-				query = url.Values{}
-			}
-			query.Set("v", id)
+			query = replaceQueryValue(query, "v", id)
 		}
 	case "www.youtube.com", "m.youtube.com", "youtube.com":
 		host = "youtube.com"
@@ -140,14 +123,35 @@ func rewritePlatform(host, path string, query url.Values) (string, string, url.V
 			id = strings.Trim(id, "/")
 			if id != "" && !strings.Contains(id, "/") {
 				path = "/watch"
-				if query == nil {
-					query = url.Values{}
-				}
-				query.Set("v", id)
+				query = replaceQueryValue(query, "v", id)
 			}
 		}
 	}
 	return host, path, query
+}
+
+func dropShareParams(query []queryItem) []queryItem {
+	cleaned := make([]queryItem, 0, len(query))
+	for _, item := range query {
+		lower := strings.ToLower(item.name)
+		if lower == "s" || lower == "t" {
+			continue
+		}
+		cleaned = append(cleaned, item)
+	}
+	return cleaned
+}
+
+func replaceQueryValue(query []queryItem, name, value string) []queryItem {
+	cleaned := make([]queryItem, 0, len(query)+1)
+	for _, item := range query {
+		if item.name == name {
+			continue
+		}
+		cleaned = append(cleaned, item)
+	}
+	v := value
+	return append(cleaned, queryItem{name: name, value: &v})
 }
 
 func cleanPath(path string) string {
@@ -163,36 +167,53 @@ func cleanPath(path string) string {
 	return path
 }
 
-func stripTracking(query url.Values) url.Values {
+func stripTracking(query []queryItem) []queryItem {
 	if len(query) == 0 {
 		return query
 	}
-	cleaned := url.Values{}
-	for key, values := range query {
-		lower := strings.ToLower(key)
+	cleaned := make([]queryItem, 0, len(query))
+	for _, item := range query {
+		lower := strings.ToLower(item.name)
 		if _, drop := trackingParams[lower]; drop {
 			continue
 		}
 		if strings.HasPrefix(lower, "utm_") {
 			continue
 		}
-		cleaned[key] = values
+		cleaned = append(cleaned, item)
 	}
 	return cleaned
 }
 
-// parseCanonicalQuery parses a URL query without dropping malformed input.
-// Semicolons are treated as delimiters so values are preserved, and invalid
-// percent-encoding is rejected instead of collapsing the query to empty.
-func parseCanonicalQuery(rawQuery string) (url.Values, error) {
+// parseCanonicalQuery parses a URL query the way URLComponents.queryItems does:
+// '&' separates items, the first '=' separates name from value, '+' is literal,
+// valueless items stay distinct from empty values, and invalid escapes fail.
+func parseCanonicalQuery(rawQuery string) ([]queryItem, error) {
 	if rawQuery == "" {
-		return url.Values{}, nil
+		return nil, nil
 	}
-	values, err := url.ParseQuery(strings.ReplaceAll(rawQuery, ";", "&"))
-	if err != nil {
-		return nil, fmt.Errorf("invalid url query: %w", err)
+	parts := strings.Split(rawQuery, "&")
+	items := make([]queryItem, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		name, value, hasValue := strings.Cut(part, "=")
+		decodedName, err := url.PathUnescape(name)
+		if err != nil {
+			return nil, fmt.Errorf("invalid url query: %w", err)
+		}
+		if !hasValue {
+			items = append(items, queryItem{name: decodedName})
+			continue
+		}
+		decodedValue, err := url.PathUnescape(value)
+		if err != nil {
+			return nil, fmt.Errorf("invalid url query: %w", err)
+		}
+		items = append(items, queryItem{name: decodedName, value: &decodedValue})
 	}
-	return values, nil
+	return items, nil
 }
 
 func formatHost(host, port string) string {
@@ -205,28 +226,74 @@ func formatHost(host, port string) string {
 	return host
 }
 
-func encodeQuery(query url.Values) string {
+func encodePath(path string) string {
+	return percentEncode(path, isPathSafe)
+}
+
+func encodeQuery(query []queryItem) string {
 	if len(query) == 0 {
 		return ""
 	}
-	keys := make([]string, 0, len(query))
-	for key := range query {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	sort.SliceStable(query, func(i, j int) bool {
+		if query[i].name != query[j].name {
+			return query[i].name < query[j].name
+		}
+		return queryValue(query[i]) < queryValue(query[j])
+	})
 
 	var b strings.Builder
-	for _, key := range keys {
-		values := append([]string(nil), query[key]...)
-		sort.Strings(values)
-		for _, value := range values {
-			if b.Len() > 0 {
-				b.WriteByte('&')
-			}
-			b.WriteString(url.QueryEscape(key))
+	for i, item := range query {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		b.WriteString(percentEncode(item.name, isQuerySafe))
+		if item.value != nil {
 			b.WriteByte('=')
-			b.WriteString(url.QueryEscape(value))
+			b.WriteString(percentEncode(*item.value, isQuerySafe))
 		}
 	}
 	return b.String()
+}
+
+func queryValue(item queryItem) string {
+	if item.value == nil {
+		return ""
+	}
+	return *item.value
+}
+
+func percentEncode(s string, safe func(byte) bool) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if safe(c) {
+			b.WriteByte(c)
+			continue
+		}
+		fmt.Fprintf(&b, "%%%02X", c)
+	}
+	return b.String()
+}
+
+func isUnreserved(c byte) bool {
+	return (c >= 'A' && c <= 'Z') ||
+		(c >= 'a' && c <= 'z') ||
+		(c >= '0' && c <= '9') ||
+		c == '-' || c == '.' || c == '_' || c == '~'
+}
+
+func isPathSafe(c byte) bool {
+	return isUnreserved(c) || c == '/' || c == ':' || c == '@' ||
+		c == '!' || c == '$' || c == '&' || c == '\'' ||
+		c == '(' || c == ')' || c == '*' || c == '+' ||
+		c == ',' || c == ';' || c == '='
+}
+
+// isQuerySafe matches URLComponents query-item encoding: query-allowed
+// characters except the '&' and '=' delimiters.
+func isQuerySafe(c byte) bool {
+	return isUnreserved(c) || c == '/' || c == '?' || c == ':' || c == '@' ||
+		c == '!' || c == '$' || c == '\'' ||
+		c == '(' || c == ')' || c == '*' || c == '+' ||
+		c == ',' || c == ';'
 }
