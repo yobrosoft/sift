@@ -75,24 +75,30 @@ extension AppModel {
                 session: session,
                 feedToken: feedToken
             ) else { return }
+            let unfilteredCount: Int
             if reset {
-                posts = excludingDismissedPosts(LocalPostMerge.merge(backend: page.posts, local: localPosts))
+                let merged = LocalPostMerge.merge(backend: page.posts, local: localPosts)
+                unfilteredCount = merged.count
+                posts = excludingDismissedPosts(merged)
                 pendingPosts = excludingDismissedPosts(
                     PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
                 )
             } else {
-                posts = LocalPostMerge.appending(page.posts, onto: posts)
-                posts = LocalPostMerge.appending(localPosts, onto: posts)
-                posts = excludingDismissedPosts(posts)
+                var appended = LocalPostMerge.appending(page.posts, onto: posts)
+                appended = LocalPostMerge.appending(localPosts, onto: appended)
+                unfilteredCount = appended.count
+                posts = excludingDismissedPosts(appended)
                 pendingPosts = excludingDismissedPosts(
                     PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
                 )
             }
             nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
+            // Pause on raw server/merge progress so an all-dismissed page with a
+            // remaining cursor can still advance to later undismissed posts.
             if reset {
-                feedPagingPaused = posts.isEmpty && hasMorePages
+                feedPagingPaused = unfilteredCount == 0 && hasMorePages
             } else {
-                feedPagingPaused = posts.count == previousCount && hasMorePages
+                feedPagingPaused = unfilteredCount == previousCount && hasMorePages
             }
             feedState = .loaded
             bannerError = preserveBannerError ? preservedBannerError : nil
