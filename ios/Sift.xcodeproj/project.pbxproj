@@ -22,6 +22,12 @@
 		954609939BBC0C958751B9B3 /* RefreshResponse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefreshResponse.swift; sourceTree = "<group>"; };
 		5FD0B01D8179FC0824F5C6C2 /* SiftApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiftApp.swift; sourceTree = "<group>"; };
 		E4488C1384D31C0CFEB1B27C /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		A31E00000000000000000001 /* AppModel+Auth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Auth.swift"; sourceTree = "<group>"; };
+		A31E00000000000000000002 /* AppModel+Engagement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Engagement.swift"; sourceTree = "<group>"; };
+		A31E00000000000000000003 /* AppModel+Feed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Feed.swift"; sourceTree = "<group>"; };
+		A31E00000000000000000004 /* AppModel+Instructions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Instructions.swift"; sourceTree = "<group>"; };
+		A31E00000000000000000005 /* AppModel+Refresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Refresh.swift"; sourceTree = "<group>"; };
+		A31E00000000000000000006 /* AppModel+Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Settings.swift"; sourceTree = "<group>"; };
 		BB733D8F8AEE9379A70F1859 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		2F577FDFF73E64F952FEF4B6 /* FeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedView.swift; sourceTree = "<group>"; };
 		36C7B8E7C191B2A12EB3023E /* PostRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostRow.swift; sourceTree = "<group>"; };
@@ -160,6 +166,12 @@
 		658182C54ADC60F7CA84D42F /* RefreshResponse.swift in Sources */ = {isa = PBXBuildFile; fileRef = 954609939BBC0C958751B9B3 /* RefreshResponse.swift */; };
 		95FC6156865D557ED128D2A8 /* SiftApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FD0B01D8179FC0824F5C6C2 /* SiftApp.swift */; };
 		73DC90E42DEA4D259135652A /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4488C1384D31C0CFEB1B27C /* AppModel.swift */; };
+		A31E00000000000000000011 /* AppModel+Auth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31E00000000000000000001 /* AppModel+Auth.swift */; };
+		A31E00000000000000000012 /* AppModel+Engagement.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31E00000000000000000002 /* AppModel+Engagement.swift */; };
+		A31E00000000000000000013 /* AppModel+Feed.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31E00000000000000000003 /* AppModel+Feed.swift */; };
+		A31E00000000000000000014 /* AppModel+Instructions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31E00000000000000000004 /* AppModel+Instructions.swift */; };
+		A31E00000000000000000015 /* AppModel+Refresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31E00000000000000000005 /* AppModel+Refresh.swift */; };
+		A31E00000000000000000016 /* AppModel+Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31E00000000000000000006 /* AppModel+Settings.swift */; };
 		E4EE1FAA8EE9C47CCE8C3BE6 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB733D8F8AEE9379A70F1859 /* RootView.swift */; };
 		9991990CD42195E39D7A8615 /* FeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F577FDFF73E64F952FEF4B6 /* FeedView.swift */; };
 		A31CFE47170403BDD7440064 /* PostRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36C7B8E7C191B2A12EB3023E /* PostRow.swift */; };
@@ -279,6 +291,12 @@
 		0C1A6B751CE0967181137888 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				A31E00000000000000000001 /* AppModel+Auth.swift */,
+				A31E00000000000000000002 /* AppModel+Engagement.swift */,
+				A31E00000000000000000003 /* AppModel+Feed.swift */,
+				A31E00000000000000000004 /* AppModel+Instructions.swift */,
+				A31E00000000000000000005 /* AppModel+Refresh.swift */,
+				A31E00000000000000000006 /* AppModel+Settings.swift */,
 				E4488C1384D31C0CFEB1B27C /* AppModel.swift */,
 				BB733D8F8AEE9379A70F1859 /* RootView.swift */,
 			);
@@ -446,6 +464,12 @@
 			files = (
 				95FC6156865D557ED128D2A8 /* SiftApp.swift in Sources */,
 				A40FEED00000000000000004 /* BackgroundAppRefresh.swift in Sources */,
+				A31E00000000000000000011 /* AppModel+Auth.swift in Sources */,
+				A31E00000000000000000012 /* AppModel+Engagement.swift in Sources */,
+				A31E00000000000000000013 /* AppModel+Feed.swift in Sources */,
+				A31E00000000000000000014 /* AppModel+Instructions.swift in Sources */,
+				A31E00000000000000000015 /* AppModel+Refresh.swift in Sources */,
+				A31E00000000000000000016 /* AppModel+Settings.swift in Sources */,
 				73DC90E42DEA4D259135652A /* AppModel.swift in Sources */,
 				E4EE1FAA8EE9C47CCE8C3BE6 /* RootView.swift in Sources */,
 				9991990CD42195E39D7A8615 /* FeedView.swift in Sources */,

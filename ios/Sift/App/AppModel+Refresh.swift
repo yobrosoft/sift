@@ -1,0 +1,620 @@
+import Foundation
+import SiftCore
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+@MainActor
+extension AppModel {
+    /// Silent, non-destructive fetch that buffers genuinely new posts into
+    /// `pendingPosts` without mutating the visible feed or showing errors.
+    @discardableResult
+    func checkForNewPostsInBackground() async -> Bool {
+        guard isConfigured, isSignedIn, !needsOnboarding else { return false }
+        guard !backgroundCheckInFlight else { return false }
+        backgroundCheckInFlight = true
+        defer { backgroundCheckInFlight = false }
+
+        let session = settingsGeneration
+        let auth = authGeneration
+        let userID = feedSourcesUserID
+
+        do {
+            let page = try await makeClient().fetchFeed(
+                limit: SiftAPIClient.defaultFeedLimit,
+                cursor: nil
+            )
+            guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else {
+                return true
+            }
+            pendingPosts = PendingFeedQueue.enqueue(
+                incoming: page.posts,
+                visible: posts,
+                existingPending: pendingPosts
+            )
+        } catch {
+            guard session == settingsGeneration, auth == authGeneration else { return true }
+            if isSessionExpired(error) {
+                applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
+                return true
+            }
+            // Swallow transport and server errors so a background poll never
+            // interrupts reading with a banner or a failed feed state.
+        }
+
+        if decisionModelMode == .appleIntelligence {
+            await bufferOnDevicePostsInBackground(session: session, auth: auth, userID: userID)
+        }
+        await bufferExpansionLeadPostsInBackground(session: session, auth: auth, userID: userID)
+
+        lastBackgroundCheckElapsed = refreshClock.monotonicElapsed
+        return true
+    }
+
+    /// Restores a signed-in session for a headless background launch without
+    /// requiring the SwiftUI view tree to appear.
+    func prepareForBackgroundRefresh() async {
+        if !isSignedIn || !isConfigured {
+            await bootstrap()
+        }
+    }
+
+    /// Observes scene activity so the polite refresh loop pauses in background
+    /// and resumes without an immediate duplicate fetch on a quick app switch.
+    func setScenePhaseActive(_ active: Bool) {
+        isSceneActive = active
+        if active {
+            startBackgroundRefreshLoopIfNeeded()
+        } else {
+            stopBackgroundRefreshLoop()
+        }
+    }
+
+    func startBackgroundRefreshLoopIfNeeded() {
+        guard isSceneActive, isConfigured, isSignedIn, !needsOnboarding else { return }
+        backgroundRefreshLoopGeneration += 1
+        let generation = backgroundRefreshLoopGeneration
+        backgroundRefreshTaskBox.replace(with: Task { [weak self] in
+            await self?.runBackgroundRefreshLoop(generation: generation)
+        })
+    }
+
+    func stopBackgroundRefreshLoop() {
+        backgroundRefreshLoopGeneration += 1
+        backgroundRefreshTaskBox.cancel()
+    }
+
+    func requestRefresh(reloadFeed: Bool = true) async {
+        guard isConfigured else {
+            bannerError = SiftAPIError.notConfigured.localizedDescription
+            showSettings = true
+            return
+        }
+        if isRefreshLocked {
+            return
+        }
+
+        if decisionModelMode == .appleIntelligence {
+            beginRefreshLock(status: "Refreshing via Apple Intelligence…")
+            refreshRequestInFlight = true
+            let lockToken = refreshLockGeneration
+            let session = settingsGeneration
+            let task = Task { [weak self] in
+                guard let self else { return }
+                await self.performOnDeviceRefresh(lockToken: lockToken, session: session)
+            }
+            onDeviceRefreshTaskBox.replace(with: task)
+            await task.value
+            return
+        }
+
+        let session = settingsGeneration
+        refreshStatus = nil
+        bannerError = nil
+        _ = await performRefresh(session: session, reloadFeed: reloadFeed)
+    }
+
+    func refreshFeedFromPull() async {
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performPullRefreshWork()
+        }
+        pullRefreshTaskBox.replace(with: task)
+        await task.value
+    }
+
+    private func performPullRefreshWork() async {
+        if instructions == nil, isConfigured {
+            await loadAuthenticatedContent()
+            return
+        }
+        let refreshAlreadyLocked = isRefreshLocked
+        await loadFeed(reset: true)
+        await loadInstructions()
+        // Finish the pull gesture after the cached feed reload; curate in the background.
+        if !refreshAlreadyLocked, !isRefreshLocked {
+            startBackgroundRefreshAfterPull()
+        }
+    }
+
+    private func startBackgroundRefreshAfterPull() {
+        Task { [weak self] in
+            await self?.requestRefresh(reloadFeed: false)
+        }
+    }
+
+    @discardableResult
+    func performRefresh(session: Int, reloadFeed: Bool) async -> Bool {
+        guard !isRefreshLocked else { return false }
+        beginRefreshLock()
+        let lockToken = refreshLockGeneration
+        refreshRequestInFlight = true
+
+        do {
+            _ = try await makeClient().refresh()
+            guard isCurrentRefreshLock(lockToken, session: session) else { return false }
+            refreshRequestInFlight = false
+            refreshStatus = "Refreshing…"
+            if unlockRefreshLockIfNewPostsArrived(in: posts) {
+                return true
+            }
+            if reloadFeed {
+                await loadFeed(reset: true, preserveBannerError: true)
+                guard isCurrentRefreshLock(lockToken, session: session) else { return false }
+            }
+            if isRefreshLocked {
+                startRefreshPolling(session: session, lockToken: lockToken)
+            }
+            return true
+        } catch let error as SiftAPIError {
+            guard isCurrentRefreshLock(lockToken, session: session) else { return false }
+            refreshRequestInFlight = false
+            releaseRefreshLock()
+            if isSessionExpired(error) {
+                applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
+                return false
+            }
+            if case .cooldown(_, let message) = error {
+                bannerError = message
+            } else {
+                bannerError = error.localizedDescription
+            }
+            return false
+        } catch {
+            guard isCurrentRefreshLock(lockToken, session: session) else { return false }
+            refreshRequestInFlight = false
+            releaseRefreshLock()
+            bannerError = error.localizedDescription
+            return false
+        }
+    }
+
+    func beginRefreshLockIfNeeded() {
+        guard !isRefreshLocked else { return }
+        beginRefreshLock()
+    }
+
+    private func beginRefreshLock(status: String = "Refreshing…") {
+        refreshLockGeneration += 1
+        refreshSnapshot = RefreshFeedSnapshot(posts: posts)
+        isRefreshing = true
+        refreshStatus = status
+        bannerError = nil
+    }
+
+    private func performOnDeviceRefresh(lockToken: Int, session: Int) async {
+        defer {
+            if lockToken == refreshLockGeneration {
+                refreshRequestInFlight = false
+            }
+        }
+        if Task.isCancelled {
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
+            return
+        }
+
+        let enabledSources = feedSources.filter(\.isEnabled)
+        let fetchableSources = enabledSources.filter { $0.kind == .hackernews || $0.kind == .youtube }
+        if fetchableSources.isEmpty {
+            guard isCurrentRefreshLock(lockToken, session: session) else { return }
+            if enabledSources.contains(where: { $0.kind == .x }) {
+                refreshStatus = "On-device X fetching isn't supported yet. Add a Hacker News or YouTube source in Settings → Sources."
+            } else {
+                refreshStatus = "Add or enable a Hacker News or YouTube source in Settings → Sources."
+            }
+            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+            return
+        }
+
+        let fetchResult: FeedSourceFetchResult
+        do {
+            fetchResult = try await feedSourceFetcher.fetchCandidates(
+                from: fetchableSources,
+                limit: SourceFetchLimits.defaultLimit
+            )
+        } catch is CancellationError {
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
+            return
+        } catch {
+            guard isCurrentRefreshLock(lockToken, session: session) else { return }
+            bannerError = error.localizedDescription
+            refreshStatus = nil
+            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+            return
+        }
+
+        guard isCurrentRefreshLock(lockToken, session: session) else { return }
+        if Task.isCancelled {
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
+            return
+        }
+
+        let existingKeys = Set(
+            (posts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
+        )
+        let unseenCandidates = DecisionPromptBuilder.boundedCandidates(
+            fetchResult.candidates,
+            excludingCanonicalKeys: existingKeys
+        )
+
+        if unseenCandidates.isEmpty {
+            if fetchResult.candidates.isEmpty, !fetchResult.errors.isEmpty {
+                bannerError = Self.onDeviceFetchFailureMessage(fetchResult.errors)
+                refreshStatus = nil
+            } else {
+                refreshStatus = Self.statusWithPartialFetchNote(
+                    "No new matching posts found.",
+                    errors: fetchResult.errors
+                )
+            }
+            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+            return
+        }
+
+        let instructionText = currentCurationInstructions()
+        let decisions: [CandidateDecision]
+        do {
+            decisions = try await decisionEngine.decide(
+                candidates: unseenCandidates,
+                instructions: instructionText
+            )
+        } catch is CancellationError {
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
+            return
+        } catch {
+            guard isCurrentRefreshLock(lockToken, session: session) else { return }
+            bannerError = error.localizedDescription
+            refreshStatus = nil
+            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+            return
+        }
+
+        guard isCurrentRefreshLock(lockToken, session: session) else { return }
+        if Task.isCancelled {
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
+            return
+        }
+
+        let curatedAt = Date()
+        var mergedKeys = existingKeys
+        var newPosts: [Post] = []
+        for decision in decisions where decision.keep {
+            let post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
+            let key = LocalPostID.canonicalKey(for: post.url)
+            if mergedKeys.contains(key) {
+                continue
+            }
+            mergedKeys.insert(key)
+            newPosts.append(post)
+        }
+        newPosts.sort { lhs, rhs in
+            if lhs.publishedAt != rhs.publishedAt {
+                return lhs.publishedAt > rhs.publishedAt
+            }
+            return lhs.id < rhs.id
+        }
+
+        if !newPosts.isEmpty {
+            localPosts = Array((newPosts + localPosts).prefix(DecisionEngineLimits.maxLocalPosts))
+            persistLocalPosts()
+            posts = LocalPostMerge.merge(backend: posts, local: newPosts)
+            feedState = .loaded
+            awaitingFirstCuration = false
+        }
+        feedGeneration += 1
+        isLoadingMore = false
+
+        let baseStatus: String
+        if newPosts.isEmpty {
+            baseStatus = "No new matching posts found."
+        } else if newPosts.count == 1 {
+            baseStatus = "Updated with 1 new post via Apple Intelligence"
+        } else {
+            baseStatus = "Updated with \(newPosts.count) new posts via Apple Intelligence"
+        }
+        refreshStatus = Self.statusWithPartialFetchNote(baseStatus, errors: fetchResult.errors)
+        releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+    }
+
+    private func finishCancelledOnDeviceRefresh(lockToken: Int, session: Int) {
+        guard isCurrentRefreshLock(lockToken, session: session) else { return }
+        refreshStatus = nil
+        releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+    }
+
+    private func releaseRefreshLockIfCurrent(lockToken: Int, session: Int) {
+        guard isCurrentRefreshLock(lockToken, session: session) else { return }
+        releaseRefreshLock()
+    }
+
+    func cancelOnDeviceRefresh(clearStatus: Bool) {
+        onDeviceRefreshTaskBox.cancel()
+        if isRefreshing, decisionModelMode == .appleIntelligence || clearStatus {
+            refreshStatus = clearStatus ? nil : refreshStatus
+            releaseRefreshLock()
+        }
+    }
+
+    private func runBackgroundRefreshLoop(generation: Int) async {
+        while !Task.isCancelled {
+            guard generation == backgroundRefreshLoopGeneration, isSceneActive else { return }
+
+            let interval = backgroundRefreshInterval
+            let elapsedSinceLast: TimeInterval
+            if let lastBackgroundCheckElapsed {
+                elapsedSinceLast = refreshClock.monotonicElapsed - lastBackgroundCheckElapsed
+            } else {
+                elapsedSinceLast = 0
+            }
+            let remaining = lastBackgroundCheckElapsed == nil
+                ? interval
+                : max(0, interval - elapsedSinceLast)
+
+            if remaining > 0 {
+                do {
+                    try await refreshClock.sleep(for: remaining)
+                } catch {
+                    return
+                }
+            }
+
+            guard !Task.isCancelled,
+                  generation == backgroundRefreshLoopGeneration,
+                  isSceneActive
+            else { return }
+
+            let didCheck = await checkForNewPostsInBackground()
+            if !didCheck {
+                // A skipped in-flight check must not leave remaining == 0, or
+                // the loop would spin on the MainActor until the other check
+                // finishes.
+                lastBackgroundCheckElapsed = refreshClock.monotonicElapsed
+            }
+        }
+    }
+
+    private func bufferOnDevicePostsInBackground(session: Int, auth: Int, userID: String?) async {
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        let enabledSources = feedSources.filter(\.isEnabled)
+        let fetchableSources = enabledSources.filter { $0.kind == .hackernews || $0.kind == .youtube }
+        guard !fetchableSources.isEmpty else { return }
+
+        let fetchResult: FeedSourceFetchResult
+        do {
+            fetchResult = try await feedSourceFetcher.fetchCandidates(
+                from: fetchableSources,
+                limit: SourceFetchLimits.defaultLimit
+            )
+        } catch {
+            return
+        }
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+
+        let existingKeys = Set(
+            (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
+        )
+        let unseenCandidates = DecisionPromptBuilder.boundedCandidates(
+            fetchResult.candidates,
+            excludingCanonicalKeys: existingKeys
+        )
+        guard !unseenCandidates.isEmpty else { return }
+
+        let decisions: [CandidateDecision]
+        do {
+            decisions = try await decisionEngine.decide(
+                candidates: unseenCandidates,
+                instructions: currentCurationInstructions()
+            )
+        } catch {
+            return
+        }
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+
+        let curatedAt = Date()
+        var mergedKeys = existingKeys
+        var newPosts: [Post] = []
+        for decision in decisions where decision.keep {
+            let post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
+            let key = LocalPostID.canonicalKey(for: post.url)
+            if mergedKeys.contains(key) {
+                continue
+            }
+            mergedKeys.insert(key)
+            newPosts.append(post)
+        }
+        guard !newPosts.isEmpty else { return }
+        pendingPosts = PendingFeedQueue.enqueue(
+            incoming: newPosts,
+            visible: posts,
+            existingPending: pendingPosts
+        )
+    }
+
+    private static func statusWithPartialFetchNote(_ status: String, errors: [SourceFetchFailure]) -> String {
+        guard !errors.isEmpty else { return status }
+        let prefix = status.hasSuffix(".") ? status : "\(status)."
+        if errors.count == 1, let first = errors.first {
+            return "\(prefix) Could not fetch \(first.kind.displayName)."
+        }
+        return "\(prefix) Some sources could not be fetched."
+    }
+
+    private static func onDeviceFetchFailureMessage(_ errors: [SourceFetchFailure]) -> String {
+        if errors.count == 1, let first = errors.first {
+            return "Could not fetch \(first.kind.displayName) posts. \(first.error.localizedDescription)"
+        }
+        return "Could not fetch posts from your enabled sources. Check Settings → Sources and try again."
+    }
+
+    func startRefreshPolling(session: Int, lockToken: Int) {
+        refreshPollTaskBox.cancel()
+        refreshPollGeneration += 1
+        let generation = refreshPollGeneration
+        let snapshot = refreshSnapshot ?? RefreshFeedSnapshot(posts: posts)
+        let startedAt = refreshClock.monotonicElapsed
+        let timeout = refreshSafetyTimeout
+
+        refreshPollTaskBox.replace(with: Task { [weak self] in
+            while !Task.isCancelled {
+                let sleepConfig: (clock: any RefreshClock, interval: TimeInterval)?
+                sleepConfig = self.map { ($0.refreshClock, $0.refreshPollInterval) }
+                guard let sleepConfig else { return }
+
+                do {
+                    try await sleepConfig.clock.sleep(for: sleepConfig.interval)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+
+                let shouldPoll: Bool
+                if let modelAfterSleep = self {
+                    guard generation == modelAfterSleep.refreshPollGeneration,
+                          lockToken == modelAfterSleep.refreshLockGeneration,
+                          session == modelAfterSleep.settingsGeneration
+                    else { return }
+
+                    if modelAfterSleep.refreshClock.monotonicElapsed - startedAt >= timeout {
+                        modelAfterSleep.releaseRefreshLockIfCurrent(
+                            generation: generation,
+                            lockToken: lockToken,
+                            session: session
+                        )
+                        return
+                    }
+                    shouldPoll = true
+                } else {
+                    return
+                }
+
+                if shouldPoll {
+                    await self?.pollFeedDuringRefresh(
+                        generation: generation,
+                        lockToken: lockToken,
+                        session: session,
+                        snapshot: snapshot
+                    )
+                }
+
+                guard let modelAfterPoll = self else { return }
+                guard generation == modelAfterPoll.refreshPollGeneration,
+                      lockToken == modelAfterPoll.refreshLockGeneration,
+                      session == modelAfterPoll.settingsGeneration
+                else { return }
+                if !modelAfterPoll.isRefreshLocked {
+                    return
+                }
+                if modelAfterPoll.refreshClock.monotonicElapsed - startedAt >= timeout {
+                    modelAfterPoll.releaseRefreshLockIfCurrent(
+                        generation: generation,
+                        lockToken: lockToken,
+                        session: session
+                    )
+                    return
+                }
+            }
+        })
+    }
+
+    private func pollFeedDuringRefresh(
+        generation: Int,
+        lockToken: Int,
+        session: Int,
+        snapshot: RefreshFeedSnapshot
+    ) async {
+        do {
+            let page = try await makeClient().fetchFeed(
+                limit: SiftAPIClient.defaultFeedLimit,
+                cursor: nil
+            )
+            guard generation == refreshPollGeneration,
+                  lockToken == refreshLockGeneration,
+                  session == settingsGeneration
+            else { return }
+            if snapshot.containsNewPosts(in: page.posts) {
+                feedGeneration += 1
+                isLoadingMore = false
+                posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
+                pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
+                feedState = .loaded
+                if !posts.isEmpty {
+                    awaitingFirstCuration = false
+                }
+                releaseRefreshLockIfCurrent(
+                    generation: generation,
+                    lockToken: lockToken,
+                    session: session
+                )
+            }
+        } catch {
+            guard generation == refreshPollGeneration,
+                  lockToken == refreshLockGeneration,
+                  session == settingsGeneration
+            else { return }
+            if isSessionExpired(error) {
+                applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
+            }
+        }
+    }
+
+    @discardableResult
+    func unlockRefreshLockIfNewPostsArrived(in posts: [Post]) -> Bool {
+        guard isRefreshLocked, let snapshot = refreshSnapshot else { return false }
+        guard snapshot.containsNewPosts(in: posts) else { return false }
+        // Keep the lock while POST /v1/refresh is still in flight so a concurrent
+        // feed load cannot re-enable Refresh and start a second request.
+        guard !refreshRequestInFlight else { return false }
+        releaseRefreshLock()
+        return true
+    }
+
+    private func isCurrentRefreshLock(_ lockToken: Int, session: Int) -> Bool {
+        lockToken == refreshLockGeneration && session == settingsGeneration
+    }
+
+    private func releaseRefreshLockIfCurrent(generation: Int, lockToken: Int, session: Int) {
+        guard generation == refreshPollGeneration,
+              lockToken == refreshLockGeneration,
+              session == settingsGeneration
+        else { return }
+        releaseRefreshLock()
+    }
+
+    private func releaseRefreshLock() {
+        refreshLockGeneration += 1
+        refreshPollGeneration += 1
+        refreshPollTaskBox.cancel()
+        refreshSnapshot = nil
+        refreshRequestInFlight = false
+        isRefreshing = false
+        if refreshStatus == "Refreshing…" || refreshStatus == "Refreshing via Apple Intelligence…" {
+            refreshStatus = nil
+        }
+    }
+
+    func cancelRefreshPollingAndClearLock() {
+        releaseRefreshLock()
+        refreshStatus = nil
+    }
+}
