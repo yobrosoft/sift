@@ -59,6 +59,10 @@ final class AppModel {
     var instructionsStatus: String?
     var refreshStatus: String?
     var bannerError: String?
+    /// User-facing X source status. Never contains token material.
+    var xSourceNotice: String?
+    var xBearerTokenConfigured = false
+    var xRefreshCadence: XRefreshCadence = .default
     var isRefreshing = false
     var showSettings = false
     var safariURL: URL?
@@ -78,7 +82,15 @@ final class AppModel {
     let secrets: SecretStore
     private let session: URLSession
     let authSession: AuthSessionManager
-    let feedSourceFetcher: any FeedSourceFetching
+    let injectedFeedSourceFetcher: (any FeedSourceFetching)?
+    let xFetchStateStore: any XFetchStateStoring
+    let xFetchPersistenceGate = XFetchPersistenceGate()
+    let sourceSession: URLSession?
+    let xDailyPostReadCap: Int
+    let wallClockNow: @Sendable () -> Date
+    var cachedOnDeviceFetcher: FeedSourceFetcher?
+    var cachedOnDeviceFetcherUserID: String?
+    var lastKnownUserID: String?
     let decisionEngine: any PostDecisionEngine
     let leadFetcher: any ExpansionLeadFetching
     let leadRelevanceFilter: any PostDecisionEngine
@@ -127,7 +139,11 @@ final class AppModel {
         refreshSafetyTimeout: TimeInterval = 90,
         refreshClock: any RefreshClock = SystemRefreshClock(),
         backgroundRefreshInterval: TimeInterval = 420,
-        feedSourceFetcher: any FeedSourceFetching = FeedSourceFetcher(),
+        feedSourceFetcher: (any FeedSourceFetching)? = nil,
+        xFetchStateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
+        sourceSession: URLSession? = nil,
+        xDailyPostReadCap: Int = XFetchLimits.defaultDailyPostReadCap,
+        wallClockNow: @escaping @Sendable () -> Date = { Date() },
         decisionEngine: any PostDecisionEngine = AppleIntelligenceDecisionEngine(),
         leadFetcher: (any ExpansionLeadFetching)? = nil,
         leadRelevanceFilter: (any PostDecisionEngine)? = nil
@@ -138,7 +154,12 @@ final class AppModel {
             persistence: UserDefaultsSettingsPersistence()
         )
         self.session = session
-        self.feedSourceFetcher = feedSourceFetcher
+        self.injectedFeedSourceFetcher = feedSourceFetcher
+        self.xFetchStateStore = xFetchStateStore
+        self.sourceSession = sourceSession
+        self.xDailyPostReadCap = xDailyPostReadCap
+        self.wallClockNow = wallClockNow
+        self.lastKnownUserID = try? secrets.string(for: AuthSessionManager.userIDAccount)
         self.decisionEngine = decisionEngine
         self.leadFetcher = leadFetcher ?? ExpansionLeadFetcher(session: session)
         self.leadRelevanceFilter = leadRelevanceFilter ?? LeadRelevanceFilter(primary: decisionEngine)
@@ -212,6 +233,9 @@ final class AppModel {
         instructionsDraft = ""
         refreshStatus = nil
         bannerError = nil
+        xSourceNotice = nil
+        xBearerTokenConfigured = false
+        xRefreshCadence = .default
         instructionsStatus = nil
         feedState = .idle
         isLoadingMore = false

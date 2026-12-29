@@ -35,6 +35,7 @@ public struct XFetchPersistedState: Codable, Equatable, Sendable {
 public protocol XFetchStateStoring: Sendable {
     func load(userID: String) -> XFetchPersistedState
     func save(_ state: XFetchPersistedState, userID: String)
+    func clear(userID: String)
 }
 
 public final class InMemoryXFetchStateStore: XFetchStateStoring, @unchecked Sendable {
@@ -57,6 +58,13 @@ public final class InMemoryXFetchStateStore: XFetchStateStoring, @unchecked Send
         lock.lock()
         defer { lock.unlock() }
         values[key] = state.bounded()
+    }
+
+    public func clear(userID: String) {
+        guard let key = Self.normalizedUserID(userID) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        values.removeValue(forKey: key)
     }
 
     static func normalizedUserID(_ userID: String) -> String? {
@@ -97,5 +105,12 @@ public final class UserDefaultsXFetchStateStore: XFetchStateStoring, @unchecked 
         if let data = try? JSONEncoder().encode(bounded) {
             defaults.set(data, forKey: key)
         }
+    }
+
+    public func clear(userID: String) {
+        guard let key = Self.storageKey(forUserID: userID) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        defaults.removeObject(forKey: key)
     }
 }

@@ -29,6 +29,7 @@ extension AppModel {
         }
         let source = try settingsStore.addSource(kind: kind, identifier: identifier, forUserID: userID)
         feedSources = settingsStore.feedSources(forUserID: userID)
+        refreshXSourceNoticeForCurrentConfiguration()
         return source
     }
 
@@ -40,6 +41,7 @@ extension AppModel {
         do {
             try settingsStore.toggleSource(id: id, forUserID: userID)
             feedSources = settingsStore.feedSources(forUserID: userID)
+            refreshXSourceNoticeForCurrentConfiguration()
         } catch {
             bannerError = error.localizedDescription
         }
@@ -53,6 +55,7 @@ extension AppModel {
         do {
             try settingsStore.deleteSource(id: id, forUserID: userID)
             feedSources = settingsStore.feedSources(forUserID: userID)
+            refreshXSourceNoticeForCurrentConfiguration()
         } catch {
             bannerError = error.localizedDescription
         }

@@ -21,6 +21,10 @@ public protocol SettingsPersisting: AnyObject {
     func setLocalPostsData(_ data: Data?, forUserID userID: String)
     func engagementData(forUserID userID: String) -> Data?
     func setEngagementData(_ data: Data?, forUserID userID: String)
+    func xRefreshCadenceRawValue(forUserID userID: String) -> String?
+    func setXRefreshCadenceRawValue(_ rawValue: String?, forUserID userID: String)
+    func lastXRefreshAt(forUserID userID: String) -> Date?
+    func setLastXRefreshAt(_ date: Date?, forUserID userID: String)
 }
 
 public final class UserDefaultsSettingsPersistence: SettingsPersisting {
@@ -29,6 +33,8 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
     public static let feedSourcesKeyPrefix = "sift.feedSources."
     public static let localPostsKeyPrefix = "sift.localPosts."
     public static let engagementKeyPrefix = "sift.engagement."
+    public static let xRefreshCadenceKeyPrefix = "sift.xRefreshCadence."
+    public static let lastXRefreshAtKeyPrefix = "sift.xLastRefreshAt."
 
     private let defaults: UserDefaults
 
@@ -62,6 +68,14 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
 
     public static func engagementKey(forUserID userID: String) -> String {
         engagementKeyPrefix + userID
+    }
+
+    public static func xRefreshCadenceKey(forUserID userID: String) -> String {
+        xRefreshCadenceKeyPrefix + userID
+    }
+
+    public static func lastXRefreshAtKey(forUserID userID: String) -> String {
+        lastXRefreshAtKeyPrefix + userID
     }
 
     public func feedSourcesData(forUserID userID: String) -> Data? {
@@ -106,6 +120,35 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
         }
     }
 
+    public func xRefreshCadenceRawValue(forUserID userID: String) -> String? {
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.xRefreshCadenceKeyPrefix) else { return nil }
+        return defaults.string(forKey: key)
+    }
+
+    public func setXRefreshCadenceRawValue(_ rawValue: String?, forUserID userID: String) {
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.xRefreshCadenceKeyPrefix) else { return }
+        if let rawValue {
+            defaults.set(rawValue, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    public func lastXRefreshAt(forUserID userID: String) -> Date? {
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.lastXRefreshAtKeyPrefix) else { return nil }
+        guard defaults.object(forKey: key) != nil else { return nil }
+        return Date(timeIntervalSince1970: defaults.double(forKey: key))
+    }
+
+    public func setLastXRefreshAt(_ date: Date?, forUserID userID: String) {
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.lastXRefreshAtKeyPrefix) else { return }
+        if let date {
+            defaults.set(date.timeIntervalSince1970, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     private static func storageKey(forUserID userID: String, prefix: String) -> String? {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -119,19 +162,25 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
     public var feedSourcesByUserID: [String: Data]
     public var localPostsByUserID: [String: Data]
     public var engagementByUserID: [String: Data]
+    public var xRefreshCadenceByUserID: [String: String]
+    public var lastXRefreshAtByUserID: [String: Date]
 
     public init(
         baseURLString: String = "",
         decisionModelModeRawValue: String? = nil,
         feedSourcesByUserID: [String: Data] = [:],
         localPostsByUserID: [String: Data] = [:],
-        engagementByUserID: [String: Data] = [:]
+        engagementByUserID: [String: Data] = [:],
+        xRefreshCadenceByUserID: [String: String] = [:],
+        lastXRefreshAtByUserID: [String: Date] = [:]
     ) {
         self.baseURLString = baseURLString
         self.decisionModelModeRawValue = decisionModelModeRawValue
         self.feedSourcesByUserID = feedSourcesByUserID
         self.localPostsByUserID = localPostsByUserID
         self.engagementByUserID = engagementByUserID
+        self.xRefreshCadenceByUserID = xRefreshCadenceByUserID
+        self.lastXRefreshAtByUserID = lastXRefreshAtByUserID
     }
 
     public func feedSourcesData(forUserID userID: String) -> Data? {
@@ -179,6 +228,38 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
             engagementByUserID[trimmed] = data
         } else {
             engagementByUserID.removeValue(forKey: trimmed)
+        }
+    }
+
+    public func xRefreshCadenceRawValue(forUserID userID: String) -> String? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return xRefreshCadenceByUserID[trimmed]
+    }
+
+    public func setXRefreshCadenceRawValue(_ rawValue: String?, forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let rawValue {
+            xRefreshCadenceByUserID[trimmed] = rawValue
+        } else {
+            xRefreshCadenceByUserID.removeValue(forKey: trimmed)
+        }
+    }
+
+    public func lastXRefreshAt(forUserID userID: String) -> Date? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return lastXRefreshAtByUserID[trimmed]
+    }
+
+    public func setLastXRefreshAt(_ date: Date?, forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let date {
+            lastXRefreshAtByUserID[trimmed] = date
+        } else {
+            lastXRefreshAtByUserID.removeValue(forKey: trimmed)
         }
     }
 }
@@ -263,6 +344,26 @@ public final class SettingsStore: @unchecked Sendable {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         persistence.setEngagementData(try postEncoder.encode(Self.bounded(snapshot)), forUserID: trimmed)
+    }
+
+    public func xRefreshCadence(forUserID userID: String) -> XRefreshCadence {
+        XRefreshCadence.resolved(from: persistence.xRefreshCadenceRawValue(forUserID: userID))
+    }
+
+    public func saveXRefreshCadence(_ cadence: XRefreshCadence, forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        persistence.setXRefreshCadenceRawValue(cadence.rawValue, forUserID: trimmed)
+    }
+
+    public func lastXRefreshAt(forUserID userID: String) -> Date? {
+        persistence.lastXRefreshAt(forUserID: userID)
+    }
+
+    public func saveLastXRefreshAt(_ date: Date?, forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        persistence.setLastXRefreshAt(date, forUserID: trimmed)
     }
 
     public static func bounded(_ snapshot: EngagementSnapshot) -> EngagementSnapshot {

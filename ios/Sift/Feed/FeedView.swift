@@ -13,6 +13,9 @@ struct FeedView: View {
                         selection: model.feedFilter,
                         onSelect: { model.setFeedFilter($0) }
                     )
+                    if let notice = model.xSourceNotice {
+                        xSourceNoticeBanner(notice)
+                    }
                 }
                 feedContent(proxy: proxy)
                     .overlay(alignment: .top) {
@@ -175,6 +178,28 @@ struct FeedView: View {
                 await model.refreshFeedFromPull()
             }
         }
+    }
+
+    private func xSourceNoticeBanner(_ notice: String) -> some View {
+        Button {
+            model.showSettings = true
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color.orange.opacity(0.12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(notice)
+        .accessibilityHint("Opens Settings")
     }
 
     @ViewBuilder
