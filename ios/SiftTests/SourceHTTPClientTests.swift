@@ -194,9 +194,7 @@ final class SourceHTTPClientTests: XCTestCase {
         } catch is CancellationError {
             // Matches SourceHTTPClient cancellation mapping.
         } catch {
-            if !SourceHTTPClient.isCancellation(error) {
-                XCTFail("unexpected error \(error)")
-            }
+            XCTFail("expected CancellationError, got \(error)")
         }
     }
 
@@ -232,28 +230,55 @@ final class SourceHTTPClientTests: XCTestCase {
             extraHeaders: ["Authorization": "Bearer test-token"]
         )
         XCTAssertEqual(data, Data(#"{"ok":true}"#.utf8))
+    }
 
-        let redirectDelegate = XRedirectDenyingDelegate()
-        let probe = session.dataTask(with: URL(string: "https://api.x.com/2/tweets/search/recent")!)
-        let response = HTTPURLResponse(
-            url: URL(string: "https://api.x.com/2/tweets/search/recent")!,
-            statusCode: 302,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Location": "https://evil.example/steal"]
-        )!
-        var redirected: URLRequest? = URLRequest(url: URL(string: "https://evil.example/steal")!)
-        let finished = expectation(description: "redirect callback")
-        redirectDelegate.urlSession(
-            session,
-            task: probe,
-            willPerformHTTPRedirection: response,
-            newRequest: URLRequest(url: URL(string: "http://evil.example/steal")!)
-        ) { request in
-            redirected = request
-            finished.fulfill()
+    func testXRedirectRefusalSurvivesSourceHTTPClientTaskDelegate() async {
+        MockURLProtocol.setHandler { request in
+            if request.url?.host == "evil.example" {
+                XCTFail("redirect target must not be requested")
+                return .init(status: 200, headers: [:], body: Data("stolen".utf8))
+            }
+            XCTAssertEqual(request.url?.host, "api.x.com")
+            return .init(
+                status: 302,
+                headers: ["Location": "https://evil.example/steal"],
+                body: Data()
+            )
         }
-        await fulfillment(of: [finished], timeout: 1)
-        XCTAssertNil(redirected)
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        configuration.timeoutIntervalForRequest = SourceFetchLimits.requestTimeout
+        configuration.timeoutIntervalForResource = SourceFetchLimits.resourceTimeout
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpShouldSetCookies = false
+        let session = URLSession(
+            configuration: configuration,
+            delegate: XRedirectDenyingDelegate(),
+            delegateQueue: nil
+        )
+        defer { session.invalidateAndCancel() }
+
+        do {
+            _ = try await SourceHTTPClient.get(
+                session: session,
+                url: URL(string: "https://api.x.com/2/tweets/search/recent")!,
+                accept: "application/json",
+                maxBytes: SourceFetchLimits.maxJSONBytes,
+                extraHeaders: ["Authorization": "Bearer test-token"]
+            )
+            XCTFail("expected HTTP 302 after refused redirect")
+        } catch let error as SourceFetchError {
+            XCTAssertEqual(error, .httpStatus(302))
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
+        XCTAssertEqual(MockURLProtocol.recordedRequests.first?.request.url?.host, "api.x.com")
+        XCTAssertFalse(
+            MockURLProtocol.recordedRequests.contains { $0.request.url?.host == "evil.example" }
+        )
     }
 
     #if !canImport(FoundationNetworking)
