@@ -9,6 +9,7 @@ final class MockURLProtocol: URLProtocol {
         var headers: [String: String]
         var body: Data
         var hold: DispatchSemaphore? = nil
+        var chunkSize: Int? = nil
     }
 
     private static let lock = NSLock()
@@ -16,7 +17,16 @@ final class MockURLProtocol: URLProtocol {
     private(set) static var lastRequest: URLRequest?
     private(set) static var lastBody: Data?
     private(set) static var recordedRequests: [(request: URLRequest, body: Data?)] = []
+    private(set) static var deliveredBodyBytes = 0
     static var onRequestStarted: ((URLRequest) -> Void)?
+    private let stateLock = NSLock()
+    private var stopped = false
+
+    private var isStopped: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return stopped
+    }
 
     static func reset() {
         lock.lock()
@@ -24,6 +34,7 @@ final class MockURLProtocol: URLProtocol {
         lastRequest = nil
         lastBody = nil
         recordedRequests = []
+        deliveredBodyBytes = 0
         onRequestStarted = nil
         lock.unlock()
     }
@@ -75,7 +86,7 @@ final class MockURLProtocol: URLProtocol {
         do {
             let stub = try handler(request)
             let finish = { [weak self] in
-                guard let self else { return }
+                guard let self, !self.isStopped else { return }
                 let url = request.url ?? URL(string: "https://sift.test")!
                 let response = HTTPURLResponse(
                     url: url,
@@ -83,8 +94,29 @@ final class MockURLProtocol: URLProtocol {
                     httpVersion: "HTTP/1.1",
                     headerFields: stub.headers
                 )!
+                #if !canImport(FoundationNetworking)
+                // Linux FoundationNetworking fatals on URLProtocol redirect callbacks.
+                // On Apple, wasRedirectedTo lets URLSession consult session.delegate
+                // (including XRedirectDenyingDelegate) while a task delegate is attached.
+                // After a refused redirect, CFNetwork still waits for this protocol to
+                // deliver the 3xx as the final response; returning here hangs until timeout.
+                if (300..<400).contains(stub.status),
+                   let location = stub.headers["Location"] ?? stub.headers["location"],
+                   let redirectURL = URL(string: location, relativeTo: url)?.absoluteURL {
+                    var redirected = request
+                    redirected.url = redirectURL
+                    self.client?.urlProtocol(
+                        self,
+                        wasRedirectedTo: redirected,
+                        redirectResponse: response
+                    )
+                }
+                #endif
+                guard !self.isStopped else { return }
                 self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                self.client?.urlProtocol(self, didLoad: stub.body)
+                guard !self.isStopped else { return }
+                self.deliver(stub.body, chunkSize: stub.chunkSize)
+                guard !self.isStopped else { return }
                 self.client?.urlProtocolDidFinishLoading(self)
             }
             if let hold = stub.hold {
@@ -100,7 +132,37 @@ final class MockURLProtocol: URLProtocol {
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        stateLock.lock()
+        stopped = true
+        stateLock.unlock()
+    }
+
+    private func deliver(_ body: Data, chunkSize: Int?) {
+        guard let chunkSize, chunkSize > 0, !body.isEmpty else {
+            if !isStopped {
+                client?.urlProtocol(self, didLoad: body)
+                Self.recordDeliveredBytes(body.count)
+            }
+            return
+        }
+
+        var offset = 0
+        while offset < body.count {
+            if isStopped { return }
+            let end = min(offset + chunkSize, body.count)
+            let chunk = body.subdata(in: offset..<end)
+            client?.urlProtocol(self, didLoad: chunk)
+            Self.recordDeliveredBytes(chunk.count)
+            offset = end
+        }
+    }
+
+    private static func recordDeliveredBytes(_ count: Int) {
+        lock.lock()
+        deliveredBodyBytes += count
+        lock.unlock()
+    }
 
     private static func readBody(from request: URLRequest) -> Data? {
         if let body = request.httpBody {
