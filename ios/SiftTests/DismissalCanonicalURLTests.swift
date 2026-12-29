@@ -314,18 +314,224 @@ final class DismissalCanonicalURLTests: XCTestCase {
 
         await model.loadFeed(reset: true)
 
-        XCTAssertTrue(model.posts.isEmpty)
-        XCTAssertEqual(model.nextCursor, "page-2")
-        XCTAssertTrue(model.hasMorePages)
-        XCTAssertFalse(model.feedPagingPaused)
-        XCTAssertTrue(model.shouldAutoAdvanceFeed)
-
-        await model.loadMoreIfFeedHasCursor()
-
         XCTAssertEqual(model.posts.map(\.id), ["kept"])
         XCTAssertFalse(model.posts.contains(where: { $0.id == "dismissed-a" || $0.id == "dismissed-b" }))
         XCTAssertNil(model.nextCursor)
         XCTAssertFalse(model.feedPagingPaused)
+        XCTAssertFalse(model.shouldShowEmptyFeedAutoAdvance)
+    }
+
+    func testEmptyFeedAutoAdvanceMountConditionStaysTrueWhileLoadingMore() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let page2Started = expectation(description: "dismissed reset auto-advance started")
+        MockURLProtocol.onRequestStarted = { request in
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value
+            if cursor == "page-2" {
+                page2Started.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value
+            if cursor == "page-2" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(
+                        posts: [(id: "kept", url: "https://example.com/kept")]
+                    ).utf8),
+                    hold: hold
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(
+                    posts: [(id: "dismissed-a", url: "https://example.com/dismissed-a")],
+                    nextCursor: "page-2"
+                ).utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        model.dismissPost(try XCTUnwrap(model.posts.first))
+        XCTAssertTrue(model.posts.isEmpty)
+
+        let reload = Task { await model.loadFeed(reset: true) }
+        await fulfillment(of: [page2Started], timeout: 2)
+        await waitUntil { model.isLoadingMore }
+
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertTrue(model.isLoadingMore)
+        XCTAssertTrue(model.shouldShowEmptyFeedAutoAdvance)
+        XCTAssertTrue(model.hasMorePages)
+        XCTAssertFalse(model.feedPagingPaused)
+
+        hold.signal()
+        await reload.value
+
+        XCTAssertEqual(model.posts.map(\.id), ["kept"])
+        XCTAssertFalse(model.isLoadingMore)
+        XCTAssertFalse(model.shouldShowEmptyFeedAutoAdvance)
+    }
+
+    func testTwoConsecutiveAllDismissedResetPagesAdvanceToVisiblePosts() async throws {
+        MockURLProtocol.setHandler { request in
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value
+            switch cursor {
+            case "page-2":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(
+                        posts: [(id: "dismissed-b", url: "https://example.com/dismissed-b")],
+                        nextCursor: "page-3"
+                    ).utf8)
+                )
+            case "page-3":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(
+                        posts: [(id: "kept", url: "https://example.com/kept")]
+                    ).utf8)
+                )
+            default:
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(
+                        posts: [(id: "dismissed-a", url: "https://example.com/dismissed-a")],
+                        nextCursor: "page-2"
+                    ).utf8)
+                )
+            }
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        let firstPage = model.posts
+        for post in firstPage {
+            model.dismissPost(post)
+        }
+        model.dismissPost(Self.makePost(id: "dismissed-b", url: "https://example.com/dismissed-b"))
+
+        await model.loadFeed(reset: true)
+
+        XCTAssertEqual(model.posts.map(\.id), ["kept"])
+        XCTAssertNil(model.nextCursor)
+        XCTAssertFalse(model.feedPagingPaused)
+        XCTAssertFalse(model.isLoadingMore)
+    }
+
+    func testTwoConsecutiveAllDismissedPaginationPagesAdvanceToVisiblePosts() async throws {
+        MockURLProtocol.setHandler { request in
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value
+            switch cursor {
+            case "page-2":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(
+                        posts: [(id: "dismissed-b", url: "https://example.com/dismissed-b")],
+                        nextCursor: "page-3"
+                    ).utf8)
+                )
+            case "page-3":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(
+                        posts: [(id: "dismissed-c", url: "https://example.com/dismissed-c")],
+                        nextCursor: "page-4"
+                    ).utf8)
+                )
+            case "page-4":
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(
+                        posts: [(id: "later", url: "https://example.com/later")]
+                    ).utf8)
+                )
+            default:
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(
+                        posts: [(id: "kept", url: "https://example.com/kept")],
+                        nextCursor: "page-2"
+                    ).utf8)
+                )
+            }
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        model.dismissPost(try XCTUnwrap(model.posts.first))
+        model.dismissPost(Self.makePost(id: "dismissed-b", url: "https://example.com/dismissed-b"))
+        model.dismissPost(Self.makePost(id: "dismissed-c", url: "https://example.com/dismissed-c"))
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertEqual(model.nextCursor, "page-2")
+
+        await model.loadMoreIfFeedHasCursor()
+
+        XCTAssertEqual(model.posts.map(\.id), ["later"])
+        XCTAssertNil(model.nextCursor)
+        XCTAssertFalse(model.feedPagingPaused)
+        XCTAssertFalse(model.isLoadingMore)
+    }
+
+    func testAllDismissedPagesStopAtAdvanceCap() async throws {
+        var requests = 0
+        MockURLProtocol.setHandler { request in
+            requests += 1
+            let cursor = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "cursor" })?
+                .value ?? "start"
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(
+                    posts: [(id: "dismissed-\(requests)", url: "https://example.com/dismissed-\(requests)")],
+                    nextCursor: "\(cursor)-next"
+                ).utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        for index in 1...30 {
+            model.dismissPost(Self.makePost(
+                id: "dismissed-\(index)",
+                url: "https://example.com/dismissed-\(index)"
+            ))
+        }
+
+        await model.loadFeed(reset: true)
+
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertTrue(model.hasMorePages)
+        XCTAssertTrue(model.feedPagingPaused)
+        XCTAssertFalse(model.shouldShowEmptyFeedAutoAdvance)
+        XCTAssertFalse(model.isLoadingMore)
+        XCTAssertEqual(requests, FeedPagination.maxEmptyPageAdvances + 1)
     }
 
     func testAllDismissedPaginationPageWithAdvancingCursorDoesNotPausePaging() async throws {

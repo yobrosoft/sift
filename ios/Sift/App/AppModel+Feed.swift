@@ -35,7 +35,7 @@ extension AppModel {
         await advanceFeedUntilVisiblePostsGrow(from: 0)
     }
 
-    func loadFeed(reset: Bool, preserveBannerError: Bool = false) async {
+    func loadFeed(reset: Bool, preserveBannerError: Bool = false, advanceEmptyFeed: Bool = true) async {
         guard isConfigured else {
             feedState = .idle
             posts = []
@@ -106,6 +106,16 @@ extension AppModel {
                 awaitingFirstCuration = false
             }
             unlockRefreshLockIfNewPostsArrived(in: posts)
+            if advanceEmptyFeed, posts.isEmpty, hasMorePages, !feedPagingPaused {
+                // Nested page loads need `isLoadingMore == false` to start; the
+                // empty-feed ProgressView stays mounted via `shouldShowEmptyFeedAutoAdvance`.
+                isLoadingMore = false
+                await advanceEmptyFeedUntilPostsAppear(
+                    session: session,
+                    auth: authGeneration,
+                    feedToken: feedToken
+                )
+            }
         } catch {
             guard session == settingsGeneration, feedToken == feedGeneration else { return }
             if isCancellation(error) || Task.isCancelled {
@@ -150,6 +160,48 @@ extension AppModel {
     func loadMoreIfFeedHasCursor() async {
         guard hasMorePages, !feedPagingPaused else { return }
         await loadFeed(reset: false)
+    }
+
+    /// Keeps the empty-feed ProgressView mounted while a bounded auto-advance is in flight.
+    var shouldShowEmptyFeedAutoAdvance: Bool {
+        posts.isEmpty
+            && hasMorePages
+            && !feedPagingPaused
+            && (isLoadingMore || shouldAutoAdvanceFeed)
+    }
+
+    /// Loads later pages while the visible feed is empty because every returned
+    /// post was dismissed. Caps consecutive advances so a fully dismissed feed
+    /// cannot spin forever.
+    private func advanceEmptyFeedUntilPostsAppear(session: Int, auth: Int, feedToken: Int) async {
+        var advances = 0
+        while posts.isEmpty,
+              hasMorePages,
+              !feedPagingPaused,
+              advances < FeedPagination.maxEmptyPageAdvances {
+            if Task.isCancelled { return }
+            guard session == settingsGeneration,
+                  auth == authGeneration,
+                  feedToken == feedGeneration,
+                  isSignedIn
+            else { return }
+            let cursorBefore = nextCursor
+            let countBefore = posts.count
+            await loadFeed(reset: false, advanceEmptyFeed: false)
+            advances += 1
+            if Task.isCancelled { return }
+            if !posts.isEmpty {
+                return
+            }
+            if nextCursor == cursorBefore, posts.count == countBefore {
+                break
+            }
+        }
+        if Task.isCancelled { return }
+        guard session == settingsGeneration, feedToken == feedGeneration else { return }
+        if posts.isEmpty, hasMorePages {
+            feedPagingPaused = true
+        }
     }
 
     /// Fetches more pages until `visiblePosts` grows, the cursor is exhausted, or the scan bound is hit.

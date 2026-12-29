@@ -72,7 +72,7 @@ struct FeedView: View {
                     .buttonStyle(.borderedProminent)
                 }
             }
-        } else if model.posts.isEmpty && model.shouldAutoAdvanceFeed {
+        } else if model.shouldShowEmptyFeedAutoAdvance {
             ProgressView("Loading feed…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .task {
