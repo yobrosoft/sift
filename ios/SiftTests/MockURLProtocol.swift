@@ -96,6 +96,10 @@ final class MockURLProtocol: URLProtocol {
                 )!
                 #if !canImport(FoundationNetworking)
                 // Linux FoundationNetworking fatals on URLProtocol redirect callbacks.
+                // On Apple, wasRedirectedTo lets URLSession consult session.delegate
+                // (including XRedirectDenyingDelegate) while a task delegate is attached.
+                // After a refused redirect, CFNetwork still waits for this protocol to
+                // deliver the 3xx as the final response; returning here hangs until timeout.
                 if (300..<400).contains(stub.status),
                    let location = stub.headers["Location"] ?? stub.headers["location"],
                    let redirectURL = URL(string: location, relativeTo: url)?.absoluteURL {
@@ -106,9 +110,9 @@ final class MockURLProtocol: URLProtocol {
                         wasRedirectedTo: redirected,
                         redirectResponse: response
                     )
-                    return
                 }
                 #endif
+                guard !self.isStopped else { return }
                 self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                 guard !self.isStopped else { return }
                 self.deliver(stub.body, chunkSize: stub.chunkSize)

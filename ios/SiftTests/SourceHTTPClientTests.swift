@@ -3,6 +3,8 @@ import XCTest
 @testable import SiftCore
 #if canImport(FoundationNetworking)
 import FoundationNetworking
+#elseif canImport(Darwin)
+import Darwin
 #endif
 
 final class SourceHTTPClientTests: XCTestCase {
@@ -282,6 +284,34 @@ final class SourceHTTPClientTests: XCTestCase {
     }
 
     #if !canImport(FoundationNetworking)
+    func testXRedirectRefusalAgainstRealLocalhostURLSession() async throws {
+        let server = try LoopbackHTTPRedirectServer()
+        defer { server.stop() }
+
+        let session = XHTTPSession.make()
+        defer { session.invalidateAndCancel() }
+
+        do {
+            _ = try await SourceHTTPClient.get(
+                session: session,
+                url: URL(string: "http://127.0.0.1:\(server.port)/start")!,
+                accept: "application/json",
+                maxBytes: SourceFetchLimits.maxJSONBytes,
+                extraHeaders: ["Authorization": "Bearer test-token"]
+            )
+            XCTFail("expected HTTP 302 after refused redirect")
+        } catch let error as SourceFetchError {
+            XCTAssertEqual(error, .httpStatus(302))
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+
+        XCTAssertEqual(server.recordedPaths, ["/start"])
+        XCTAssertEqual(server.authorization(for: "/start"), "Bearer test-token")
+        XCTAssertFalse(server.recordedPaths.contains("/steal"))
+        XCTAssertNil(server.authorization(for: "/steal"))
+    }
+
     func testStreamTaskDelegateDoesNotImplementRedirectCallback() {
         let delegate = SourceHTTPStreamDelegate(maxBytes: 16)
         let selector = #selector(
@@ -296,3 +326,158 @@ final class SourceHTTPClientTests: XCTestCase {
     }
     #endif
 }
+
+#if !canImport(FoundationNetworking)
+/// In-process HTTP/1.1 server that answers `/start` with 302 → `/steal`.
+private final class LoopbackHTTPRedirectServer: @unchecked Sendable {
+    let port: UInt16
+    private let listenFD: Int32
+    private let lock = NSLock()
+    private var running = true
+    private var paths: [String] = []
+    private var authorizations: [String: String] = [:]
+    private let acceptQueue = DispatchQueue(label: "sift.test.loopback-redirect")
+
+    var recordedPaths: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return paths
+    }
+
+    func authorization(for path: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return authorizations[path]
+    }
+
+    init() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard fd >= 0 else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+
+        var reuse: Int32 = 1
+        guard setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            close(fd)
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+
+        let bindResult = withUnsafePointer(to: &addr) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                bind(fd, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindResult == 0, listen(fd, 16) == 0 else {
+            close(fd)
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+
+        var bound = sockaddr_in()
+        var boundLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameResult = withUnsafeMutablePointer(to: &bound) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                getsockname(fd, sockaddrPointer, &boundLength)
+            }
+        }
+        guard nameResult == 0 else {
+            close(fd)
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+
+        listenFD = fd
+        port = UInt16(bigEndian: bound.sin_port)
+        acceptQueue.async { [weak self] in
+            self?.acceptLoop()
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        running = false
+        lock.unlock()
+        shutdown(listenFD, SHUT_RDWR)
+        close(listenFD)
+    }
+
+    private var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return running
+    }
+
+    private func acceptLoop() {
+        while isRunning {
+            let client = accept(listenFD, nil, nil)
+            if client < 0 {
+                if !isRunning { return }
+                continue
+            }
+            handle(client: client)
+            close(client)
+        }
+    }
+
+    private func handle(client: Int32) {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        while data.range(of: Data("\r\n\r\n".utf8)) == nil {
+            let readCount = recv(client, &buffer, buffer.count, 0)
+            if readCount <= 0 { return }
+            data.append(buffer, count: readCount)
+            if data.count > 16_384 { return }
+        }
+
+        let text = String(decoding: data, as: UTF8.self)
+        let lines = text.components(separatedBy: "\r\n")
+        let requestLine = lines.first ?? ""
+        let parts = requestLine.split(separator: " ")
+        let rawPath = parts.count >= 2 ? String(parts[1]) : "/"
+        let path = rawPath.split(separator: "?").first.map(String.init) ?? rawPath
+
+        var authorization: String?
+        for line in lines.dropFirst() {
+            if line.isEmpty { break }
+            let header = String(line)
+            guard let separator = header.firstIndex(of: ":") else { continue }
+            let name = header[..<separator].trimmingCharacters(in: .whitespaces)
+            let value = header[header.index(after: separator)...].trimmingCharacters(in: .whitespaces)
+            if name.lowercased() == "authorization" {
+                authorization = value
+            }
+        }
+
+        lock.lock()
+        paths.append(path)
+        if let authorization {
+            authorizations[path] = authorization
+        }
+        lock.unlock()
+
+        let body: String
+        var response = ""
+        if path == "/steal" {
+            body = "stolen"
+            response += "HTTP/1.1 200 OK\r\n"
+        } else {
+            body = "redirecting"
+            response += "HTTP/1.1 302 Found\r\n"
+            response += "Location: http://127.0.0.1:\(port)/steal\r\n"
+        }
+        response += "Content-Type: text/plain\r\n"
+        response += "Content-Length: \(body.utf8.count)\r\n"
+        response += "Connection: close\r\n"
+        response += "\r\n"
+        response += body
+        let payload = Array(response.utf8)
+        _ = payload.withUnsafeBytes { rawBuffer in
+            send(client, rawBuffer.baseAddress, payload.count, 0)
+        }
+    }
+}
+#endif
