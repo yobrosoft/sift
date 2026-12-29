@@ -604,7 +604,8 @@ extension AppModel {
                     posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
                     pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
                     nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
-                    hasLoadedAdditionalFeedPages = false
+                    clearLoadedBackendPaginationSession()
+                    recordLoadedBackendPosts(page.posts)
                 }
                 feedState = .loaded
                 if !posts.isEmpty {
@@ -628,23 +629,18 @@ extension AppModel {
     }
 
     /// Preserve later pages only when they were actually loaded and the fresh
-    /// page 1 still overlaps the visible backend posts. A disjoint page 1
-    /// (for example a burst larger than `defaultFeedLimit`) falls back to the
+    /// page 1 still overlaps backend posts from this pagination session,
+    /// including posts the user later dismissed. A disjoint page 1 (for
+    /// example a burst larger than `defaultFeedLimit`) falls back to the
     /// normal page-1 refresh so posts ranked 21...N stay reachable.
     private func shouldPreserveLoadedPagesDuringRefreshPoll(against page: FeedPage) -> Bool {
         hasLoadedAdditionalFeedPages && refreshPollPageOverlapsLoadedBackendPosts(page)
     }
 
     private func refreshPollPageOverlapsLoadedBackendPosts(_ page: FeedPage) -> Bool {
-        var loadedIDs = Set<String>()
-        var loadedKeys = Set<String>()
-        for post in posts where !post.id.hasPrefix(LocalPostID.prefix) {
-            loadedIDs.insert(post.id)
-            loadedKeys.insert(LocalPostID.canonicalKey(for: post.url))
-        }
-        return page.posts.contains { post in
-            loadedIDs.contains(post.id)
-                || loadedKeys.contains(LocalPostID.canonicalKey(for: post.url))
+        page.posts.contains { post in
+            loadedBackendPostIDs.contains(post.id)
+                || loadedBackendCanonicalKeys.contains(LocalPostID.canonicalKey(for: post.url))
         }
     }
 
@@ -657,6 +653,7 @@ extension AppModel {
         posts = LocalPostMerge.appending(previouslyLoaded, onto: posts)
         pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
         nextCursor = preservedCursor
+        recordLoadedBackendPosts(page.posts)
     }
 
     @discardableResult

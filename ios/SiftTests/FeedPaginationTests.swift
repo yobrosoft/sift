@@ -861,4 +861,68 @@ final class FeedPaginationTests: XCTestCase {
         XCTAssertFalse(model.hasMorePages)
         XCTAssertTrue(model.hasLoadedAdditionalFeedPages)
     }
+
+    func testRefreshPollPreservesPageTwoAfterDismissingAllOfPageOne() async throws {
+        var page1IDs = ["page-1"]
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            let cursor = Self.cursor(from: request)
+            if cursor == "page-2" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["page-2"], nextCursor: "page-3").utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(Self.feedJSON(ids: page1IDs, nextCursor: "page-2").utf8)
+            )
+        }
+
+        let clock = ControllableRefreshClock()
+        let secrets = InMemorySecretStore()
+        let model = AppModel(
+            settingsStore: SettingsStore(
+                secrets: secrets,
+                persistence: InMemorySettingsPersistence()
+            ),
+            secrets: secrets,
+            session: MockURLProtocol.makeSession(),
+            refreshClock: clock
+        )
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        await model.loadFeed(reset: false)
+
+        XCTAssertEqual(model.posts.map(\.id), ["page-1", "page-2"])
+        XCTAssertEqual(model.nextCursor, "page-3")
+
+        let pageOne = try XCTUnwrap(model.posts.first(where: { $0.id == "page-1" }))
+        model.dismissPost(pageOne)
+        XCTAssertEqual(model.posts.map(\.id), ["page-2"])
+        XCTAssertEqual(model.nextCursor, "page-3")
+
+        await model.requestRefresh(reloadFeed: false)
+        XCTAssertTrue(model.isRefreshLocked)
+
+        page1IDs = ["fresh", "page-1"]
+        await waitUntil { clock.pendingSleepCount > 0 }
+        clock.advance(by: 5)
+        await waitUntil { !model.isRefreshLocked }
+
+        XCTAssertFalse(model.isRefreshLocked)
+        XCTAssertTrue(model.posts.contains(where: { $0.id == "page-2" }))
+        XCTAssertEqual(model.posts.filter { $0.id == "page-2" }.count, 1)
+        XCTAssertEqual(model.nextCursor, "page-3")
+        XCTAssertTrue(model.hasMorePages)
+        XCTAssertTrue(model.hasLoadedAdditionalFeedPages)
+    }
 }

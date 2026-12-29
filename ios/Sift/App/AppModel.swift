@@ -49,6 +49,10 @@ final class AppModel {
     var nextCursor: String?
     /// True after `loadFeed(reset: false)` has appended at least one later page.
     var hasLoadedAdditionalFeedPages = false
+    /// Backend post IDs loaded during the current pagination session, including later dismissals.
+    var loadedBackendPostIDs: Set<String> = []
+    /// Canonical URLs for backend posts loaded during the current pagination session.
+    var loadedBackendCanonicalKeys: Set<String> = []
     var feedFilter: FeedFilter = .all
     var feedState: LoadState = .idle
     var isLoadingMore = false
@@ -229,7 +233,7 @@ final class AppModel {
         posts = []
         pendingPosts = []
         nextCursor = nil
-        hasLoadedAdditionalFeedPages = false
+        clearLoadedBackendPaginationSession()
         feedFilter = .all
         feedPagingPaused = false
         instructions = nil
