@@ -1,0 +1,101 @@
+import Foundation
+
+/// Non-secret X fetch cursor and daily budget state. Bearer tokens are never stored here.
+public struct XFetchPersistedState: Codable, Equatable, Sendable {
+    public var sinceIDs: [String: String]
+    public var budgetDay: String?
+    public var postsReadToday: Int
+
+    public init(
+        sinceIDs: [String: String] = [:],
+        budgetDay: String? = nil,
+        postsReadToday: Int = 0
+    ) {
+        self.sinceIDs = sinceIDs
+        self.budgetDay = budgetDay
+        self.postsReadToday = postsReadToday
+    }
+
+    public static let empty = XFetchPersistedState()
+
+    /// Drops alphabetically first overflow keys so persisted `since_id` maps cannot grow without bound.
+    public func bounded(maxSinceIDs: Int = XFetchLimits.maxPersistedSinceIDs) -> XFetchPersistedState {
+        guard sinceIDs.count > maxSinceIDs else { return self }
+        let overflow = sinceIDs.count - maxSinceIDs
+        var trimmed = sinceIDs
+        for key in sinceIDs.keys.sorted().prefix(overflow) {
+            trimmed.removeValue(forKey: key)
+        }
+        var copy = self
+        copy.sinceIDs = trimmed
+        return copy
+    }
+}
+
+public protocol XFetchStateStoring: Sendable {
+    func load(userID: String) -> XFetchPersistedState
+    func save(_ state: XFetchPersistedState, userID: String)
+}
+
+public final class InMemoryXFetchStateStore: XFetchStateStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: XFetchPersistedState]
+
+    public init(values: [String: XFetchPersistedState] = [:]) {
+        self.values = values
+    }
+
+    public func load(userID: String) -> XFetchPersistedState {
+        guard let key = Self.normalizedUserID(userID) else { return .empty }
+        lock.lock()
+        defer { lock.unlock() }
+        return (values[key] ?? .empty).bounded()
+    }
+
+    public func save(_ state: XFetchPersistedState, userID: String) {
+        guard let key = Self.normalizedUserID(userID) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        values[key] = state.bounded()
+    }
+
+    static func normalizedUserID(_ userID: String) -> String? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+public final class UserDefaultsXFetchStateStore: XFetchStateStoring, @unchecked Sendable {
+    public static let keyPrefix = "sift.xFetchState."
+
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public static func storageKey(forUserID userID: String) -> String? {
+        guard let trimmed = InMemoryXFetchStateStore.normalizedUserID(userID) else { return nil }
+        return keyPrefix + trimmed
+    }
+
+    public func load(userID: String) -> XFetchPersistedState {
+        guard let key = Self.storageKey(forUserID: userID) else { return .empty }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = defaults.data(forKey: key) else { return .empty }
+        let decoded = (try? JSONDecoder().decode(XFetchPersistedState.self, from: data)) ?? .empty
+        return decoded.bounded()
+    }
+
+    public func save(_ state: XFetchPersistedState, userID: String) {
+        guard let key = Self.storageKey(forUserID: userID) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let bounded = state.bounded()
+        if let data = try? JSONEncoder().encode(bounded) {
+            defaults.set(data, forKey: key)
+        }
+    }
+}

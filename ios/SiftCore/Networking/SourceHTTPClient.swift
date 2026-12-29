@@ -18,7 +18,8 @@ enum SourceHTTPClient {
         session: URLSession,
         url: URL,
         accept: String,
-        maxBytes: Int
+        maxBytes: Int,
+        extraHeaders: [String: String] = [:]
     ) async throws -> Data {
         guard WebURL.httpURL(from: url) != nil else {
             throw SourceFetchError.invalidURL
@@ -30,6 +31,9 @@ enum SourceHTTPClient {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue(accept, forHTTPHeaderField: "Accept")
         request.setValue("Sift/1.0", forHTTPHeaderField: "User-Agent")
+        for (field, value) in extraHeaders {
+            request.setValue(value, forHTTPHeaderField: field)
+        }
 
         #if canImport(FoundationNetworking)
         return try await getBuffered(session: session, request: request, maxBytes: maxBytes)

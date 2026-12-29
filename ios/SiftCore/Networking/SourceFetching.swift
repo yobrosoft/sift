@@ -28,6 +28,14 @@ public enum SourceFetchError: Error, Equatable, LocalizedError, Sendable {
     case transport(String)
     case channelIDNotFound
     case nonHTTPResponse
+    case missingXBearerToken
+    case xUnauthorized
+    case xForbidden
+    case xRateLimited
+    case xDailyCapReached
+    case invalidXQuery
+    case oversizedXQuery
+    case xBatchLimitExceeded
 
     public var errorDescription: String? {
         switch self {
@@ -51,6 +59,22 @@ public enum SourceFetchError: Error, Equatable, LocalizedError, Sendable {
             return "The YouTube channel ID could not be resolved."
         case .nonHTTPResponse:
             return "The source returned a non-HTTP response."
+        case .missingXBearerToken:
+            return "Add an X API Bearer Token to fetch X sources."
+        case .xUnauthorized:
+            return "The X API rejected the Bearer Token."
+        case .xForbidden:
+            return "The X API denied access for this Bearer Token."
+        case .xRateLimited:
+            return "The X API rate limit was reached."
+        case .xDailyCapReached:
+            return "The daily X post-read budget was reached."
+        case .invalidXQuery:
+            return "That X source query is invalid."
+        case .oversizedXQuery:
+            return "That X source query exceeds the 512-character limit."
+        case .xBatchLimitExceeded:
+            return "Too many X search batches were required for this refresh."
         }
     }
 }
