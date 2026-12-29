@@ -39,6 +39,7 @@
 		4F89C88C9BD38A70A0E959FB /* JSONCodingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONCodingTests.swift; sourceTree = "<group>"; };
 		CEB9976272AFDC2B610C3BD6 /* KeychainStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStoreTests.swift; sourceTree = "<group>"; };
 		13956582AA9735D45F285252 /* MockURLProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockURLProtocol.swift; sourceTree = "<group>"; };
+		A77E57C03400000000000001 /* AppModelTestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTestSupport.swift; sourceTree = "<group>"; };
 		0A91EA67FB4DF17E285AE73C /* SiftAPIClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiftAPIClientTests.swift; sourceTree = "<group>"; };
 		3DF5DC81C3957F5E124A6795 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		4305BBAC24567F6B472BF643 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -203,6 +204,7 @@
 		4C30DD717DA96E2BA2437BC8 /* JSONCodingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F89C88C9BD38A70A0E959FB /* JSONCodingTests.swift */; };
 		3A60936FCCEC4DA53A59898B /* KeychainStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEB9976272AFDC2B610C3BD6 /* KeychainStoreTests.swift */; };
 		5AE3CDE3C7F6C152EAADDE75 /* MockURLProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13956582AA9735D45F285252 /* MockURLProtocol.swift */; };
+		A77E57C03400000000000002 /* AppModelTestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A77E57C03400000000000001 /* AppModelTestSupport.swift */; };
 		FA44698681D28FA25D9E7AC1 /* SiftAPIClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A91EA67FB4DF17E285AE73C /* SiftAPIClientTests.swift */; };
 		FCE071C8335305C84AE4890C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3DF5DC81C3957F5E124A6795 /* Assets.xcassets */; };
 		80917B44379D6E4E961FE930 /* libSiftCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = B9C33CFCB22C810D1D92D03B /* libSiftCore.a */; };
@@ -395,6 +397,7 @@
 				4F89C88C9BD38A70A0E959FB /* JSONCodingTests.swift */,
 				CEB9976272AFDC2B610C3BD6 /* KeychainStoreTests.swift */,
 				13956582AA9735D45F285252 /* MockURLProtocol.swift */,
+				A77E57C03400000000000001 /* AppModelTestSupport.swift */,
 				0A91EA67FB4DF17E285AE73C /* SiftAPIClientTests.swift */,
 				A1B2C3D4E5F60718293A4B5D /* WebURLTests.swift */,
 				A1B2C3D4E5F60718293A4B5E /* AppModelTests.swift */,
@@ -533,6 +536,7 @@
 				4C30DD717DA96E2BA2437BC8 /* JSONCodingTests.swift in Sources */,
 				3A60936FCCEC4DA53A59898B /* KeychainStoreTests.swift in Sources */,
 				5AE3CDE3C7F6C152EAADDE75 /* MockURLProtocol.swift in Sources */,
+				A77E57C03400000000000002 /* AppModelTestSupport.swift in Sources */,
 				FA44698681D28FA25D9E7AC1 /* SiftAPIClientTests.swift in Sources */,
 				A1B2C3D4E5F60718293A4B60 /* WebURLTests.swift in Sources */,
 				A1B2C3D4E5F60718293A4B61 /* AppModelTests.swift in Sources */,

@@ -38,7 +38,7 @@ final class AppModelTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(id: "fresh", summary: "fresh post").utf8)
+                    body: Data(feedJSON(id: "fresh", summary: "fresh post").utf8)
                 )
             default:
                 return .init(
@@ -81,7 +81,7 @@ final class AppModelTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(id: "fresh", summary: "fresh post").utf8)
+                    body: Data(feedJSON(id: "fresh", summary: "fresh post").utf8)
                 )
             default:
                 return .init(
@@ -382,7 +382,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "fresh", summary: "fresh post", nextCursor: "page-2").utf8)
+                body: Data(feedJSON(id: "fresh", summary: "fresh post", nextCursor: "page-2").utf8)
             )
         }
 
@@ -444,7 +444,7 @@ final class AppModelTests: XCTestCase {
                 status: 200,
                 headers: ["Content-Type": "application/json"],
                 body: Data(
-                    Self.feedJSON(
+                    feedJSON(
                         id: "page-1-older",
                         nextCursor: "page-2",
                         publishedAt: "2026-12-25T12:00:00Z"
@@ -539,7 +539,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "fresh", summary: "fresh post", nextCursor: "page-2").utf8)
+                body: Data(feedJSON(id: "fresh", summary: "fresh post", nextCursor: "page-2").utf8)
             )
         }
 
@@ -570,7 +570,7 @@ final class AppModelTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(id: "old", summary: "stale post").utf8),
+                    body: Data(feedJSON(id: "old", summary: "stale post").utf8),
                     hold: hold
                 )
             }
@@ -659,7 +659,7 @@ final class AppModelTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(id: "stale-more", summary: "stale page").utf8),
+                    body: Data(feedJSON(id: "stale-more", summary: "stale page").utf8),
                     hold: holdMore
                 )
             }
@@ -673,7 +673,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "fresh", summary: "fresh post", nextCursor: "page-2").utf8)
+                body: Data(feedJSON(id: "fresh", summary: "fresh post", nextCursor: "page-2").utf8)
             )
         }
 
@@ -748,7 +748,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "existing", summary: "existing post").utf8)
+                body: Data(feedJSON(id: "existing", summary: "existing post").utf8)
             )
         }
 
@@ -780,7 +780,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: feedIDs).utf8)
+                body: Data(feedJSON(ids: feedIDs).utf8)
             )
         }
 
@@ -824,7 +824,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: feedIDs).utf8)
+                body: Data(feedJSON(ids: feedIDs).utf8)
             )
         }
 
@@ -856,7 +856,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "existing", summary: "existing post").utf8)
+                body: Data(feedJSON(id: "existing", summary: "existing post").utf8)
             )
         }
 
@@ -903,7 +903,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "existing", summary: "existing post").utf8)
+                body: Data(feedJSON(id: "existing", summary: "existing post").utf8)
             )
         }
 
@@ -944,7 +944,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "existing", summary: "existing post").utf8)
+                body: Data(feedJSON(id: "existing", summary: "existing post").utf8)
             )
         }
 
@@ -1023,7 +1023,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: feedIDs).utf8)
+                body: Data(feedJSON(ids: feedIDs).utf8)
             )
         }
 
@@ -1067,14 +1067,14 @@ final class AppModelTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(id: "stale-more", summary: "stale page").utf8),
+                    body: Data(feedJSON(id: "stale-more", summary: "stale page").utf8),
                     hold: holdMore
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: firstPageIDs, nextCursor: firstPageIDs == ["existing"] ? "page-2" : nil).utf8)
+                body: Data(feedJSON(ids: firstPageIDs, nextCursor: firstPageIDs == ["existing"] ? "page-2" : nil).utf8)
             )
         }
 
@@ -1128,7 +1128,7 @@ final class AppModelTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(ids: feedIDs).utf8)
+                body: Data(feedJSON(ids: feedIDs).utf8)
             )
         }
 
@@ -1209,50 +1209,6 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.posts.isEmpty)
     }
 
-    private func makeModel(
-        refreshPollInterval: TimeInterval = 5,
-        refreshSafetyTimeout: TimeInterval = 90,
-        refreshClock: any RefreshClock = ControllableRefreshClock()
-    ) -> AppModel {
-        let secrets = InMemorySecretStore()
-        return AppModel(
-            settingsStore: SettingsStore(
-                secrets: secrets,
-                persistence: InMemorySettingsPersistence()
-            ),
-            secrets: secrets,
-            session: MockURLProtocol.makeSession(),
-            refreshPollInterval: refreshPollInterval,
-            refreshSafetyTimeout: refreshSafetyTimeout,
-            refreshClock: refreshClock
-        )
-    }
-
-    private func waitForPendingSleep(_ clock: ControllableRefreshClock) async {
-        await waitUntil { clock.pendingSleepCount > 0 }
-        XCTAssertGreaterThan(clock.pendingSleepCount, 0)
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 2,
-        _ condition: @escaping () -> Bool
-    ) async {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() { return }
-            await Task.yield()
-        }
-        XCTAssertTrue(condition())
-    }
-
-    private func signIn(_ model: AppModel, baseURLString: String) async throws {
-        try await model.saveSettings(baseURLString: baseURLString)
-        try await model.applyAuthenticatedSessionForTesting(
-            accessToken: "test-access-token",
-            refreshToken: "test-refresh-token"
-        )
-    }
-
     private static func makePost(id: String, url: String) -> Post {
         Post(
             id: id,
@@ -1264,47 +1220,6 @@ final class AppModelTests: XCTestCase {
             publishedAt: Date(timeIntervalSince1970: 1_798_200_000),
             curatedAt: Date(timeIntervalSince1970: 1_798_286_400)
         )
-    }
-
-    private static func feedJSON(
-        id: String,
-        summary: String = "Summary",
-        nextCursor: String? = nil,
-        publishedAt: String = "2026-12-25T12:00:00Z"
-    ) -> String {
-        feedJSON(ids: [id], summary: summary, nextCursor: nextCursor, publishedAt: publishedAt)
-    }
-
-    private static func feedJSON(
-        ids: [String],
-        summary: String = "Summary",
-        nextCursor: String? = nil,
-        publishedAt: String = "2026-12-25T12:00:00Z"
-    ) -> String {
-        let cursor = nextCursor.map { "\"\($0)\"" } ?? "null"
-        let posts = ids.map { id in
-            """
-            {
-              "id": "\(id)",
-              "platform": "web",
-              "url": "https://example.com/\(id)",
-              "author_name": "Ada",
-              "author_handle": "@ada",
-              "summary": "\(summary)",
-              "tags": [],
-              "published_at": "\(publishedAt)",
-              "curated_at": "2026-12-26T02:20:00Z"
-            }
-            """
-        }.joined(separator: ",")
-        return """
-        {
-          "posts": [
-            \(posts)
-          ],
-          "next_cursor": \(cursor)
-        }
-        """
     }
 }
 

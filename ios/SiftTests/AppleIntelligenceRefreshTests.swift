@@ -85,14 +85,14 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(id: "stale-more", url: "https://example.com/stale-more").utf8),
+                    body: Data(feedJSON(id: "stale-more", url: "https://example.com/stale-more").utf8),
                     hold: holdMore
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "existing", url: "https://example.com/existing", nextCursor: "page-2").utf8)
+                body: Data(feedJSON(id: "existing", url: "https://example.com/existing", nextCursor: "page-2").utf8)
             )
         }
 
@@ -358,7 +358,7 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "backend", url: "https://example.com/backend").utf8)
+                body: Data(feedJSON(id: "backend", url: "https://example.com/backend").utf8)
             )
         }
 
@@ -422,20 +422,20 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(id: "existing", url: "https://example.com/existing", nextCursor: "page-2").utf8)
+                    body: Data(feedJSON(id: "existing", url: "https://example.com/existing", nextCursor: "page-2").utf8)
                 )
             }
             if cursor == "page-2" {
                 return .init(
                     status: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(Self.feedJSON(id: "backend-dup", url: "https://example.com/local/?utm_source=feed").utf8)
+                    body: Data(feedJSON(id: "backend-dup", url: "https://example.com/local/?utm_source=feed").utf8)
                 )
             }
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "backend-dup", url: "https://example.com/local#comments", nextCursor: "page-2").utf8)
+                body: Data(feedJSON(id: "backend-dup", url: "https://example.com/local#comments", nextCursor: "page-2").utf8)
             )
         }
 
@@ -520,7 +520,7 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "kept", url: "https://example.com/kept", nextCursor: "page-2").utf8)
+                body: Data(feedJSON(id: "kept", url: "https://example.com/kept", nextCursor: "page-2").utf8)
             )
         }
 
@@ -563,7 +563,7 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: feedID, url: "https://example.com/\(feedID)").utf8)
+                body: Data(feedJSON(id: feedID, url: "https://example.com/\(feedID)").utf8)
             )
         }
 
@@ -726,7 +726,7 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
                     status: 200,
                     headers: ["Content-Type": "application/json"],
                     body: Data(
-                        Self.feedJSON(posts: [
+                        feedJSON(posts: [
                             (id: "fresh", url: "https://example.com/fresh", publishedAt: "2026-12-26T12:00:00Z"),
                             (id: "backend-dup", url: "https://example.com/local-dup/?utm_source=feed", publishedAt: "2026-12-25T18:00:00Z"),
                             (id: "existing", url: "https://example.com/existing", publishedAt: "2026-12-25T12:00:00Z"),
@@ -737,7 +737,7 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
             return .init(
                 status: 200,
                 headers: ["Content-Type": "application/json"],
-                body: Data(Self.feedJSON(id: "existing", url: "https://example.com/existing").utf8)
+                body: Data(feedJSON(id: "existing", url: "https://example.com/existing").utf8)
             )
         }
 
@@ -815,7 +815,7 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         let polledPage = try JSONDecoder.sift.decode(
             FeedPage.self,
             from: Data(
-                Self.feedJSON(posts: [
+                feedJSON(posts: [
                     (id: "fresh", url: "https://example.com/fresh", publishedAt: "2026-12-26T12:00:00Z"),
                     (id: "backend-dup", url: "https://example.com/local-dup/?utm_source=feed", publishedAt: "2026-12-25T18:00:00Z"),
                     (id: "existing", url: "https://example.com/existing", publishedAt: "2026-12-25T12:00:00Z"),
@@ -860,52 +860,6 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         XCTAssertEqual(model.refreshStatus, "Refreshing…")
     }
 
-    private func makeModel(
-        fetcher: MockFeedSourceFetcher,
-        engine: MockDecisionEngine,
-        settingsStore: SettingsStore? = nil,
-        secrets: InMemorySecretStore? = nil,
-        refreshClock: any RefreshClock = SystemRefreshClock()
-    ) -> AppModel {
-        let secrets = secrets ?? InMemorySecretStore()
-        return AppModel(
-            settingsStore: settingsStore ?? SettingsStore(
-                secrets: secrets,
-                persistence: InMemorySettingsPersistence()
-            ),
-            secrets: secrets,
-            session: MockURLProtocol.makeSession(),
-            refreshClock: refreshClock,
-            feedSourceFetcher: fetcher,
-            decisionEngine: engine
-        )
-    }
-
-    private func waitForPendingSleep(_ clock: ControllableRefreshClock) async {
-        await waitUntil { clock.pendingSleepCount > 0 }
-        XCTAssertGreaterThan(clock.pendingSleepCount, 0)
-    }
-
-    private func waitUntil(
-        timeout: TimeInterval = 2,
-        _ condition: @escaping () -> Bool
-    ) async {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() { return }
-            await Task.yield()
-        }
-        XCTAssertTrue(condition())
-    }
-
-    private func signIn(_ model: AppModel) async throws {
-        try await model.saveSettings(baseURLString: "https://sift.test")
-        try await model.applyAuthenticatedSessionForTesting(
-            accessToken: "test-access-token",
-            refreshToken: "test-refresh-token"
-        )
-    }
-
     private func waitUntilAsync(
         timeout: TimeInterval = 2,
         _ condition: @escaping () async -> Bool
@@ -932,40 +886,6 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
             body: "Excerpt",
             publishedAt: publishedAt
         )
-    }
-
-    private static func feedJSON(id: String, url: String, nextCursor: String? = nil) -> String {
-        feedJSON(posts: [(id: id, url: url, publishedAt: "2026-12-25T12:00:00Z")], nextCursor: nextCursor)
-    }
-
-    private static func feedJSON(
-        posts: [(id: String, url: String, publishedAt: String)],
-        nextCursor: String? = nil
-    ) -> String {
-        let cursor = nextCursor.map { "\"\($0)\"" } ?? "null"
-        let encoded = posts.map { post in
-            """
-            {
-              "id": "\(post.id)",
-              "platform": "web",
-              "url": "\(post.url)",
-              "author_name": "Ada",
-              "author_handle": "@ada",
-              "summary": "Summary",
-              "tags": [],
-              "published_at": "\(post.publishedAt)",
-              "curated_at": "2026-12-26T02:20:00Z"
-            }
-            """
-        }.joined(separator: ",")
-        return """
-        {
-          "posts": [
-            \(encoded)
-          ],
-          "next_cursor": \(cursor)
-        }
-        """
     }
 }
 
