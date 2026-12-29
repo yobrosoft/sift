@@ -27,9 +27,10 @@ final class XSourceFetcherTests: XCTestCase {
             let items = Self.queryItems(request)
             XCTAssertEqual(items["query"], "from:OpenAI -is:retweet")
             XCTAssertEqual(items["max_results"], "10")
-            XCTAssertEqual(items["tweet.fields"], "created_at,author_id,entities")
-            XCTAssertEqual(items["expansions"], "author_id")
+            XCTAssertEqual(items["tweet.fields"], "created_at,author_id,entities,note_tweet,attachments")
+            XCTAssertEqual(items["expansions"], "author_id,attachments.media_keys")
             XCTAssertEqual(items["user.fields"], "username,name")
+            XCTAssertEqual(items["media.fields"], "url,preview_image_url,type")
             XCTAssertNil(items["since_id"])
             return .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.samplePayload)
         }
@@ -344,6 +345,101 @@ final class XSourceFetcherTests: XCTestCase {
         try keychain.deleteXBearerToken(forUserID: "user-a")
         XCTAssertNil(try keychain.readXBearerToken(forUserID: "user-a"))
         #endif
+    }
+
+    func testBearerPrefixIsStrippedDuringNormalization() throws {
+        XCTAssertEqual(XBearerToken.normalized("Bearer tok"), "tok")
+        XCTAssertEqual(XBearerToken.normalized("  bearer   tok  "), "tok")
+        XCTAssertEqual(XBearerToken.normalized("BEARER\ttok"), "tok")
+        XCTAssertEqual(XBearerToken.normalized("Bearer tok123"), "tok123")
+        XCTAssertEqual(XBearerToken.normalized("  bearer   tok123  "), "tok123")
+        XCTAssertNil(XBearerToken.normalized("Bearer"))
+        XCTAssertNil(XBearerToken.normalized("Bearer   "))
+        XCTAssertNil(XBearerToken.normalized("  BEARER  "))
+        XCTAssertEqual(XBearerToken.normalized("BearerTokenNoSpace"), "BearerTokenNoSpace")
+        XCTAssertEqual(XBearerToken.normalized("BearerFoo"), "BearerFoo")
+
+        let store = InMemorySecretStore()
+        try store.setXBearerToken("  Bearer   \(secretToken)  ", forUserID: "user-a")
+        XCTAssertEqual(try store.xBearerToken(forUserID: "user-a"), secretToken)
+        XCTAssertEqual(
+            try SecretStoreXBearerTokenProvider(store: store, userID: "user-a").bearerToken(),
+            secretToken
+        )
+    }
+
+    func testSearchURLRequestsNoteTweetAttachmentsAndMediaFields() throws {
+        let url = try XSourceFetcher.searchURL(query: "from:OpenAI -is:retweet", maxResults: 10, sinceID: nil)
+        let items = Self.queryItems(URLRequest(url: url))
+        XCTAssertEqual(items["tweet.fields"], "created_at,author_id,entities,note_tweet,attachments")
+        XCTAssertTrue(items["tweet.fields"]?.contains("note_tweet") == true)
+        XCTAssertTrue(items["tweet.fields"]?.contains("attachments") == true)
+        XCTAssertEqual(items["expansions"], "author_id,attachments.media_keys")
+        XCTAssertTrue(items["expansions"]?.contains("attachments.media_keys") == true)
+        XCTAssertEqual(items["media.fields"], "url,preview_image_url,type")
+        XCTAssertEqual(XFetchLimits.tweetFields, "created_at,author_id,entities,note_tweet,attachments")
+        XCTAssertEqual(XFetchLimits.expansions, "author_id,attachments.media_keys")
+        XCTAssertEqual(XFetchLimits.mediaFields, "url,preview_image_url,type")
+    }
+
+    func testNoteTweetTextAndMediaIncludesAreMappedInAttachmentOrder() async throws {
+        MockURLProtocol.setHandler { request in
+            try Self.assertSearchRequest(request, token: self.secretToken)
+            let items = Self.queryItems(request)
+            XCTAssertEqual(items["tweet.fields"], XFetchLimits.tweetFields)
+            XCTAssertEqual(items["expansions"], XFetchLimits.expansions)
+            XCTAssertEqual(items["media.fields"], XFetchLimits.mediaFields)
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.noteTweetAndMediaPayload)
+        }
+
+        let fetcher = makeFetcher()
+        let source = FeedSource(id: sourceID, kind: .x, identifier: "@OpenAI")
+        let posts = try await fetcher.fetchPosts(for: source, limit: 10)
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(
+            posts[0].body,
+            "This is the full long-form note tweet body that would otherwise be truncated."
+        )
+        XCTAssertEqual(
+            posts[0].mediaURLs.map(\.absoluteString),
+            [
+                "https://pbs.twimg.com/media/second.jpg",
+                "https://pbs.twimg.com/media/first.jpg",
+                "https://pbs.twimg.com/media/video-preview.jpg",
+            ]
+        )
+        XCTAssertEqual(posts[0].thumbnailURL?.absoluteString, "https://pbs.twimg.com/media/second.jpg")
+        XCTAssertFalse(posts[0].mediaURLs.contains { $0.scheme?.lowercased() != "https" })
+        XCTAssertFalse(posts[0].mediaURLs.map(\.absoluteString).contains("http://pbs.twimg.com/media/insecure.jpg"))
+
+        let candidates = try await fetcher.fetchCandidates(for: source, limit: 10)
+        XCTAssertEqual(candidates[0].body, posts[0].body)
+        XCTAssertEqual(candidates[0].thumbnailURL?.absoluteString, "https://pbs.twimg.com/media/second.jpg")
+    }
+
+    func testMediaURLsRejectNonHTTPSDeduplicateAndCapAtFour() async throws {
+        MockURLProtocol.setHandler { _ in
+            .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.mediaFilterPayload)
+        }
+
+        let fetcher = makeFetcher()
+        let source = FeedSource(kind: .x, identifier: "@OpenAI")
+        let posts = try await fetcher.fetchPosts(for: source, limit: 10)
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(
+            posts[0].mediaURLs.map(\.absoluteString),
+            [
+                "https://pbs.twimg.com/media/a.jpg",
+                "https://pbs.twimg.com/media/b.jpg",
+                "https://pbs.twimg.com/media/c.jpg",
+                "https://pbs.twimg.com/media/d.jpg",
+            ]
+        )
+        XCTAssertEqual(posts[0].mediaURLs.count, XFetchLimits.maxMediaURLsPerPost)
+        XCTAssertFalse(posts[0].mediaURLs.map(\.absoluteString).contains("https://pbs.twimg.com/media/e.jpg"))
+        XCTAssertFalse(posts[0].mediaURLs.contains { ($0.host ?? "").isEmpty })
+        XCTAssertFalse(posts[0].mediaURLs.contains { $0.user != nil || $0.password != nil })
+        XCTAssertFalse(posts[0].mediaURLs.contains { $0.absoluteString.count > WebURL.maxHTTPURLLength })
     }
 
     func testBearerTokenAccountsAreIsolatedByUserID() throws {
@@ -682,6 +778,96 @@ final class XSourceFetcherTests: XCTestCase {
             ]
           },
           "meta": {"newest_id": "12", "result_count": 2}
+        }
+        """.utf8
+    )
+
+    private static let noteTweetAndMediaPayload = Data(
+        """
+        {
+          "data": [
+            {
+              "id": "300",
+              "text": "This is the truncated preview…",
+              "created_at": "2026-12-25T12:00:00.000Z",
+              "author_id": "42",
+              "note_tweet": {
+                "text": "This is the full long-form note tweet body that would otherwise be truncated."
+              },
+              "attachments": {
+                "media_keys": ["3_second", "3_http", "3_first", "3_video", "3_dup"]
+              }
+            }
+          ],
+          "includes": {
+            "users": [
+              {"id": "42", "username": "OpenAI", "name": "OpenAI"}
+            ],
+            "media": [
+              {
+                "media_key": "3_first",
+                "type": "photo",
+                "url": "https://pbs.twimg.com/media/first.jpg"
+              },
+              {
+                "media_key": "3_second",
+                "type": "photo",
+                "url": "https://pbs.twimg.com/media/second.jpg"
+              },
+              {
+                "media_key": "3_http",
+                "type": "photo",
+                "url": "http://pbs.twimg.com/media/insecure.jpg"
+              },
+              {
+                "media_key": "3_video",
+                "type": "video",
+                "preview_image_url": "https://pbs.twimg.com/media/video-preview.jpg"
+              },
+              {
+                "media_key": "3_dup",
+                "type": "photo",
+                "url": "https://pbs.twimg.com/media/first.jpg"
+              }
+            ]
+          },
+          "meta": {"newest_id": "300", "oldest_id": "300", "result_count": 1}
+        }
+        """.utf8
+    )
+
+    private static let mediaFilterPayload = Data(
+        """
+        {
+          "data": [
+            {
+              "id": "400",
+              "text": "Media filter post",
+              "created_at": "2026-12-25T12:00:00.000Z",
+              "author_id": "42",
+              "attachments": {
+                "media_keys": ["cred", "long", "a", "http", "b", "dup", "c", "d", "e", "nohost"]
+              }
+            }
+          ],
+          "includes": {
+            "users": [
+              {"id": "42", "username": "OpenAI", "name": "OpenAI"}
+            ],
+            "media": [
+              {"media_key": "cred", "type": "photo", "url": "https://user:pass@pbs.twimg.com/media/cred.jpg"},
+              {"media_key": "long", "type": "photo", "url": "https://pbs.twimg.com/media/\(String(repeating: "x", count: 2_100)).jpg"},
+              {"media_key": "a", "type": "photo", "url": "https://pbs.twimg.com/media/a.jpg"},
+              {"media_key": "http", "type": "photo", "url": "http://pbs.twimg.com/media/http.jpg"},
+              {"media_key": "b", "type": "photo", "url": "https://pbs.twimg.com/media/b.jpg"},
+              {"media_key": "dup", "type": "photo", "url": "https://pbs.twimg.com/media/a.jpg"},
+              {"media_key": "c", "type": "animated_gif", "preview_image_url": "https://pbs.twimg.com/media/c.jpg"},
+              {"media_key": "d", "type": "photo", "preview_image_url": "https://pbs.twimg.com/media/d.jpg"},
+              {"media_key": "e", "type": "photo", "url": "https://pbs.twimg.com/media/e.jpg"},
+              {"media_key": "nohost", "type": "photo", "url": "https:///missing-host.jpg"}
+            ]
+          },
+          "meta": {"newest_id": "400", "result_count": 1}
         }
         """.utf8
     )

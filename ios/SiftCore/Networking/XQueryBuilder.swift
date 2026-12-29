@@ -11,9 +11,11 @@ public enum XFetchLimits {
     public static let retweetFilter = "-is:retweet"
     public static let searchHost = "api.x.com"
     public static let searchPath = "/2/tweets/search/recent"
-    public static let tweetFields = "created_at,author_id,entities"
-    public static let expansions = "author_id"
+    public static let tweetFields = "created_at,author_id,entities,note_tweet,attachments"
+    public static let expansions = "author_id,attachments.media_keys"
     public static let userFields = "username,name"
+    public static let mediaFields = "url,preview_image_url,type"
+    public static let maxMediaURLsPerPost = 4
 
     public static func clampedMaxResults(_ requested: Int) -> Int {
         if requested <= 0 {
