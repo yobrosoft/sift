@@ -10,11 +10,13 @@ public enum XFetchLimits {
     public static let retweetFilter = "-is:retweet"
     public static let searchHost = "api.x.com"
     public static let searchPath = "/2/tweets/search/recent"
-    public static let tweetFields = "created_at,author_id,entities,note_tweet,attachments"
-    public static let expansions = "author_id,attachments.media_keys"
+    public static let tweetFields = "created_at,author_id,entities,note_tweet,attachments,referenced_tweets"
+    public static let expansions = "author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.attachments.media_keys"
     public static let userFields = "username,name"
-    public static let mediaFields = "url,preview_image_url,type"
+    public static let mediaFields = "url,preview_image_url,type,variants"
     public static let maxMediaURLsPerPost = 4
+    /// Prefer the highest HTTPS `video/mp4` variant at or below this bitrate for mobile playback.
+    public static let maxMobileVideoBitRate = 2_500_000
 
     public static func clampedMaxResults(_ requested: Int) -> Int {
         if requested <= 0 {

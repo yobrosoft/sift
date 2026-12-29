@@ -266,6 +266,13 @@ public actor XSourceFetcher: SourceFetching {
             mediaByKey[key] = media
         }
 
+        var tweetsByID: [String: XTweet] = [:]
+        for tweet in (payload.data ?? []) + (payload.includes?.tweets ?? []) {
+            let id = tweet.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isNumericID(id) else { continue }
+            tweetsByID[id] = tweet
+        }
+
         var posts: [Post] = []
         posts.reserveCapacity(min(payload.data?.count ?? 0, max(limit, 0)))
         for tweet in payload.data ?? [] {
@@ -274,6 +281,7 @@ public actor XSourceFetcher: SourceFetching {
                 from: tweet,
                 usersByID: usersByID,
                 mediaByKey: mediaByKey,
+                tweetsByID: tweetsByID,
                 curatedAt: curatedAt
             ) else {
                 continue
@@ -287,6 +295,7 @@ public actor XSourceFetcher: SourceFetching {
         from tweet: XTweet,
         usersByID: [String: XUser],
         mediaByKey: [String: XMedia] = [:],
+        tweetsByID: [String: XTweet] = [:],
         curatedAt: Date
     ) -> Post? {
         let tweetID = tweet.id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -314,7 +323,7 @@ public actor XSourceFetcher: SourceFetching {
 
         let publishedAt = tweet.createdAt.flatMap(RFC3339.parse) ?? curatedAt
         let summary = HTMLText.plainExcerpt(from: text, limit: SourceFetchLimits.excerptLength) ?? text
-        let mediaURLs = mediaURLs(for: tweet, mediaByKey: mediaByKey)
+        let resolved = resolvedMedia(for: tweet, mediaByKey: mediaByKey, tweetsByID: tweetsByID)
 
         return Post(
             id: tweetID,
@@ -325,8 +334,8 @@ public actor XSourceFetcher: SourceFetching {
             title: summary,
             summary: summary,
             body: text,
-            thumbnailURL: mediaURLs.first,
-            mediaURLs: mediaURLs,
+            thumbnailURL: resolved.thumbnailURL,
+            mediaURLs: resolved.urls,
             publishedAt: publishedAt,
             curatedAt: curatedAt
         )
@@ -342,30 +351,154 @@ public actor XSourceFetcher: SourceFetching {
     }
 
     static func mediaURLs(for tweet: XTweet, mediaByKey: [String: XMedia]) -> [URL] {
-        var urls: [URL] = []
+        resolvedMedia(for: tweet, mediaByKey: mediaByKey, tweetsByID: [:]).urls
+    }
+
+    /// Direct attachments first, then a single-hop quoted tweet, then link-card preview images.
+    static func resolvedMedia(
+        for tweet: XTweet,
+        mediaByKey: [String: XMedia],
+        tweetsByID: [String: XTweet]
+    ) -> (urls: [URL], thumbnailURL: URL?) {
+        var items = attachedMedia(for: tweet, mediaByKey: mediaByKey)
+        if items.isEmpty, let quoted = quotedTweet(for: tweet, tweetsByID: tweetsByID) {
+            items = attachedMedia(for: quoted, mediaByKey: mediaByKey)
+        }
+        if items.isEmpty {
+            items = linkCardMedia(for: tweet)
+        }
+        let urls = items.map(\.url)
+        return (urls, items.first?.thumbnailURL)
+    }
+
+    static func attachedMedia(for tweet: XTweet, mediaByKey: [String: XMedia]) -> [XResolvedMedia] {
+        var items: [XResolvedMedia] = []
         var seen: Set<String> = []
         for rawKey in tweet.attachments?.mediaKeys ?? [] {
             let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty, let media = mediaByKey[key] else { continue }
-            guard let url = displayURL(for: media).flatMap(WebURL.httpURL(from:)) else { continue }
-            let identity = url.absoluteString
-            guard seen.insert(identity).inserted else { continue }
-            urls.append(url)
-            if urls.count >= XFetchLimits.maxMediaURLsPerPost {
+            guard let item = resolvedItem(for: media) else { continue }
+            guard seen.insert(item.url.absoluteString).inserted else { continue }
+            items.append(item)
+            if items.count >= XFetchLimits.maxMediaURLsPerPost {
                 break
             }
         }
-        return urls
+        return items
+    }
+
+    /// Looks up the first `quoted` reference. Does not follow nested quotes.
+    static func quotedTweet(for tweet: XTweet, tweetsByID: [String: XTweet]) -> XTweet? {
+        for referenced in tweet.referencedTweets ?? [] {
+            let type = referenced.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            guard type == "quoted" else { continue }
+            let id = referenced.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard isNumericID(id), let quoted = tweetsByID[id] else { continue }
+            return quoted
+        }
+        return nil
+    }
+
+    static func linkCardMedia(for tweet: XTweet) -> [XResolvedMedia] {
+        var items: [XResolvedMedia] = []
+        var seen: Set<String> = []
+        for entity in tweet.entities?.urls ?? [] {
+            guard let url = preferredLinkCardImage(from: entity.images ?? []) else { continue }
+            guard seen.insert(url.absoluteString).inserted else { continue }
+            items.append(XResolvedMedia(url: url, thumbnailURL: url))
+            if items.count >= XFetchLimits.maxMediaURLsPerPost {
+                break
+            }
+        }
+        return items
+    }
+
+    /// X returns size variants of the same preview on one `entities.urls` entry.
+    /// Prefer the largest positive `width * height`; otherwise the first valid HTTPS image.
+    static func preferredLinkCardImage(from images: [XURLImage]) -> URL? {
+        var firstValid: URL?
+        var bestSized: (url: URL, area: Int)?
+        for image in images {
+            guard let url = httpsMediaURL(from: image.url) else { continue }
+            if firstValid == nil {
+                firstValid = url
+            }
+            guard let area = linkCardImageArea(image) else { continue }
+            if let current = bestSized {
+                if area > current.area {
+                    bestSized = (url, area)
+                }
+            } else {
+                bestSized = (url, area)
+            }
+        }
+        return bestSized?.url ?? firstValid
+    }
+
+    static func linkCardImageArea(_ image: XURLImage) -> Int? {
+        guard let width = image.width, let height = image.height, width > 0, height > 0 else {
+            return nil
+        }
+        let (area, overflow) = width.multipliedReportingOverflow(by: height)
+        guard !overflow else { return nil }
+        return area
+    }
+
+    static func resolvedItem(for media: XMedia) -> XResolvedMedia? {
+        guard let url = displayURL(for: media).flatMap(WebURL.httpURL(from:)) else { return nil }
+        guard url.scheme?.lowercased() == "https" else { return nil }
+        return XResolvedMedia(url: url, thumbnailURL: thumbnailURL(for: media, displayURL: url))
     }
 
     static func displayURL(for media: XMedia) -> URL? {
         let type = media.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         switch type {
         case "video", "animated_gif":
-            return httpsMediaURL(from: media.previewImageURL) ?? httpsMediaURL(from: media.url)
+            return selectedPlayableVideoURL(for: media)
+                ?? httpsMediaURL(from: media.previewImageURL)
+                ?? httpsMediaURL(from: media.url)
         default:
             return httpsMediaURL(from: media.url) ?? httpsMediaURL(from: media.previewImageURL)
         }
+    }
+
+    static func thumbnailURL(for media: XMedia, displayURL: URL) -> URL? {
+        let type = media.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        switch type {
+        case "video", "animated_gif":
+            if let preview = httpsMediaURL(from: media.previewImageURL) {
+                return preview
+            }
+            return MediaClassifier.isDirectVideoURL(displayURL) ? nil : displayURL
+        default:
+            return displayURL
+        }
+    }
+
+    /// Picks an HTTPS `video/mp4` variant: highest bitrate at or below the mobile cap, else the lowest above it.
+    /// Variants with `bit_rate` of `0` or `nil` (typical for `animated_gif`) are treated as unrated and still eligible.
+    static func selectedPlayableVideoURL(for media: XMedia) -> URL? {
+        var rated: [(url: URL, bitRate: Int)] = []
+        var unrated: [URL] = []
+        for variant in media.variants ?? [] {
+            let contentType = variant.contentType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            guard contentType == "video/mp4" else { continue }
+            guard let url = httpsMediaURL(from: variant.url) else { continue }
+            if let bitRate = variant.bitRate, bitRate > 0 {
+                rated.append((url, bitRate))
+            } else {
+                unrated.append(url)
+            }
+        }
+
+        if !rated.isEmpty {
+            let atOrBelowCap = rated.filter { $0.bitRate <= XFetchLimits.maxMobileVideoBitRate }
+            if let best = atOrBelowCap.max(by: { $0.bitRate < $1.bitRate }) {
+                return best.url
+            }
+            return rated.min(by: { $0.bitRate < $1.bitRate })?.url
+        }
+        return unrated.last
     }
 
     static func httpsMediaURL(from raw: String?) -> URL? {
@@ -389,11 +522,19 @@ public actor XSourceFetcher: SourceFetching {
             url: post.url,
             author: author,
             body: post.body,
-            thumbnailURL: post.thumbnailURL ?? post.mediaURLs.first,
+            thumbnailURL: candidateThumbnailURL(from: post),
             mediaURLs: post.mediaURLs.map(\.absoluteString),
             publishedAt: post.publishedAt,
             sourceID: sourceID
         )
+    }
+
+    /// Candidate thumbnails stay image URLs. A playable `.mp4` is never used as a poster fallback.
+    static func candidateThumbnailURL(from post: Post) -> URL? {
+        if let thumbnail = post.thumbnailURL, !MediaClassifier.isDirectVideoURL(thumbnail) {
+            return thumbnail
+        }
+        return post.mediaURLs.first { !MediaClassifier.isDirectVideoURL($0) }
     }
 
     static func statusURL(tweetID: String, username: String) -> URL? {
@@ -448,6 +589,7 @@ struct XRecentSearchResponse: Decodable, Sendable {
 struct XIncludes: Decodable, Sendable {
     var users: [XUser]?
     var media: [XMedia]?
+    var tweets: [XTweet]?
 }
 
 struct XUser: Decodable, Sendable {
@@ -456,17 +598,36 @@ struct XUser: Decodable, Sendable {
     var name: String?
 }
 
+struct XResolvedMedia: Equatable, Sendable {
+    var url: URL
+    var thumbnailURL: URL?
+}
+
 struct XMedia: Decodable, Sendable {
     var mediaKey: String?
     var type: String?
     var url: String?
     var previewImageURL: String?
+    var variants: [XMediaVariant]?
 
     enum CodingKeys: String, CodingKey {
         case mediaKey = "media_key"
         case type
         case url
         case previewImageURL = "preview_image_url"
+        case variants
+    }
+}
+
+struct XMediaVariant: Decodable, Sendable {
+    var bitRate: Int?
+    var contentType: String?
+    var url: String?
+
+    enum CodingKeys: String, CodingKey {
+        case bitRate = "bit_rate"
+        case contentType = "content_type"
+        case url
     }
 }
 
@@ -482,6 +643,25 @@ struct XAttachments: Decodable, Sendable {
     }
 }
 
+struct XReferencedTweet: Decodable, Sendable {
+    var type: String?
+    var id: String?
+}
+
+struct XEntities: Decodable, Sendable {
+    var urls: [XURLEntity]?
+}
+
+struct XURLEntity: Decodable, Sendable {
+    var images: [XURLImage]?
+}
+
+struct XURLImage: Decodable, Sendable {
+    var url: String?
+    var width: Int?
+    var height: Int?
+}
+
 struct XTweet: Decodable, Sendable {
     var id: String
     var text: String?
@@ -489,6 +669,8 @@ struct XTweet: Decodable, Sendable {
     var authorID: String?
     var noteTweet: XNoteTweet?
     var attachments: XAttachments?
+    var referencedTweets: [XReferencedTweet]?
+    var entities: XEntities?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -497,6 +679,8 @@ struct XTweet: Decodable, Sendable {
         case authorID = "author_id"
         case noteTweet = "note_tweet"
         case attachments
+        case referencedTweets = "referenced_tweets"
+        case entities
     }
 }
 
