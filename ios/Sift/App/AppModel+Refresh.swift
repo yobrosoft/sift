@@ -530,60 +530,43 @@ extension AppModel {
 
         refreshPollTaskBox.replace(with: Task { [weak self] in
             while !Task.isCancelled {
-                let sleepConfig: (clock: any RefreshClock, interval: TimeInterval)?
-                sleepConfig = self.map { ($0.refreshClock, $0.refreshPollInterval) }
-                guard let sleepConfig else { return }
-
+                // Load the clock weakly so this task does not keep AppModel
+                // alive across the poll interval; deinit can still cancel it.
+                guard let pollInterval = self?.refreshPollInterval else { return }
                 do {
-                    try await sleepConfig.clock.sleep(for: sleepConfig.interval)
+                    try await self?.refreshClock.sleep(for: pollInterval)
                 } catch {
                     return
                 }
                 guard !Task.isCancelled else { return }
 
-                let shouldPoll: Bool
-                if let modelAfterSleep = self {
-                    guard generation == modelAfterSleep.refreshPollGeneration,
-                          lockToken == modelAfterSleep.refreshLockGeneration,
-                          session == modelAfterSleep.settingsGeneration
-                    else { return }
-
-                    if modelAfterSleep.refreshClock.monotonicElapsed - startedAt >= timeout {
-                        modelAfterSleep.releaseRefreshLockIfCurrent(
-                            generation: generation,
-                            lockToken: lockToken,
-                            session: session
-                        )
-                        return
-                    }
-                    shouldPoll = true
-                } else {
-                    return
-                }
-
-                if shouldPoll {
-                    await self?.pollFeedDuringRefresh(
-                        generation: generation,
-                        lockToken: lockToken,
-                        session: session,
-                        snapshot: snapshot
-                    )
-                }
-
-                guard let modelAfterPoll = self else { return }
-                guard generation == modelAfterPoll.refreshPollGeneration,
-                      lockToken == modelAfterPoll.refreshLockGeneration,
-                      session == modelAfterPoll.settingsGeneration
+                guard let self else { return }
+                guard generation == self.refreshPollGeneration,
+                      lockToken == self.refreshLockGeneration,
+                      session == self.settingsGeneration
                 else { return }
-                if !modelAfterPoll.isRefreshLocked {
-                    return
-                }
-                if modelAfterPoll.refreshClock.monotonicElapsed - startedAt >= timeout {
-                    modelAfterPoll.releaseRefreshLockIfCurrent(
+
+                if self.refreshClock.monotonicElapsed - startedAt >= timeout {
+                    self.releaseRefreshLockIfCurrent(
                         generation: generation,
                         lockToken: lockToken,
                         session: session
                     )
+                    return
+                }
+
+                await self.pollFeedDuringRefresh(
+                    generation: generation,
+                    lockToken: lockToken,
+                    session: session,
+                    snapshot: snapshot
+                )
+
+                guard generation == self.refreshPollGeneration,
+                      lockToken == self.refreshLockGeneration,
+                      session == self.settingsGeneration
+                else { return }
+                if !self.isRefreshLocked {
                     return
                 }
             }
