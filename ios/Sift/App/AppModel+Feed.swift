@@ -7,12 +7,12 @@ import FoundationNetworking
 @MainActor
 extension AppModel {
     var visiblePosts: [Post] {
-        FeedFiltering.posts(posts, matching: feedFilter).filter { !dismissedPostIDs.contains($0.id) }
+        FeedFiltering.posts(posts, matching: feedFilter).filter { !isPostDismissed($0) }
     }
 
     /// Pending posts that would appear under the active source filter.
     var pendingPostsForActiveFilter: [Post] {
-        FeedFiltering.posts(pendingPosts, matching: feedFilter).filter { !dismissedPostIDs.contains($0.id) }
+        FeedFiltering.posts(pendingPosts, matching: feedFilter).filter { !isPostDismissed($0) }
     }
 
     var feedFilters: [FeedFilter] {
@@ -76,12 +76,17 @@ extension AppModel {
                 feedToken: feedToken
             ) else { return }
             if reset {
-                posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
-                pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                posts = excludingDismissedPosts(LocalPostMerge.merge(backend: page.posts, local: localPosts))
+                pendingPosts = excludingDismissedPosts(
+                    PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                )
             } else {
                 posts = LocalPostMerge.appending(page.posts, onto: posts)
                 posts = LocalPostMerge.appending(localPosts, onto: posts)
-                pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                posts = excludingDismissedPosts(posts)
+                pendingPosts = excludingDismissedPosts(
+                    PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                )
             }
             nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
             if reset {
@@ -120,10 +125,10 @@ extension AppModel {
     /// and enforcing the 200-post cap, then clears the pending buffer.
     func applyPendingPosts() {
         guard !pendingPosts.isEmpty else { return }
-        let incoming = pendingPosts
+        let incoming = excludingDismissedPosts(pendingPosts)
         persistLocalPostsFromPending(incoming)
         let visibleWithLocal = LocalPostMerge.merge(backend: posts, local: localPosts)
-        posts = PendingFeedQueue.merge(pending: incoming, visible: visibleWithLocal)
+        posts = excludingDismissedPosts(PendingFeedQueue.merge(pending: incoming, visible: visibleWithLocal))
         pendingPosts = []
         if !posts.isEmpty {
             feedState = .loaded
@@ -175,7 +180,7 @@ extension AppModel {
     }
 
     private func persistLocalPostsFromPending(_ incoming: [Post]) {
-        let localIncoming = incoming.filter { $0.id.hasPrefix(LocalPostID.prefix) }
+        let localIncoming = excludingDismissedPosts(incoming).filter { $0.id.hasPrefix(LocalPostID.prefix) }
         guard !localIncoming.isEmpty else { return }
         var seen = Set(localPosts.map { LocalPostID.canonicalKey(for: $0.url) })
         var merged = localPosts
