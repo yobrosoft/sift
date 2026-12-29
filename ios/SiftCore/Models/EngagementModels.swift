@@ -5,6 +5,7 @@ public enum EngagementLimits {
     public static let maxLeads = 80
     public static let maxDismissedLeads = 120
     public static let maxDismissedPosts = 200
+    public static let maxDismissedCanonicalURLs = 200
     public static let fastScrollSeconds: TimeInterval = 1
     public static let dwellSeconds: TimeInterval = 10
     public static let videoWatchSeconds: TimeInterval = 15
@@ -236,6 +237,8 @@ public struct EngagementSnapshot: Codable, Equatable, Sendable {
     public var events: [EngagementEvent]
     public var leads: [ExpansionLead]
     public var dismissedPostIDs: [String]
+    /// Canonical URLs of dismissed posts, oldest first, so local-to-backend ID changes still hide the same story.
+    public var dismissedCanonicalURLs: [String]
     /// Hard-muted lead IDs persisted separately so eviction of lead records cannot revive them.
     public var dismissedLeadIDs: [String]
     /// Handle (`@name`) to canonical `UC…` channel ID aliases.
@@ -247,6 +250,7 @@ public struct EngagementSnapshot: Codable, Equatable, Sendable {
         events: [EngagementEvent] = [],
         leads: [ExpansionLead] = [],
         dismissedPostIDs: [String] = [],
+        dismissedCanonicalURLs: [String] = [],
         dismissedLeadIDs: [String] = [],
         youtubeChannelAliases: [String: String] = [:],
         schedulerPreset: SchedulerPreset = .default
@@ -254,6 +258,7 @@ public struct EngagementSnapshot: Codable, Equatable, Sendable {
         self.events = events
         self.leads = leads
         self.dismissedPostIDs = dismissedPostIDs
+        self.dismissedCanonicalURLs = dismissedCanonicalURLs
         self.dismissedLeadIDs = dismissedLeadIDs
         self.youtubeChannelAliases = youtubeChannelAliases
         self.schedulerPreset = schedulerPreset
@@ -264,6 +269,7 @@ public struct EngagementSnapshot: Codable, Equatable, Sendable {
         events = try container.decodeIfPresent([EngagementEvent].self, forKey: .events) ?? []
         leads = try container.decodeIfPresent([ExpansionLead].self, forKey: .leads) ?? []
         dismissedPostIDs = try container.decodeIfPresent([String].self, forKey: .dismissedPostIDs) ?? []
+        dismissedCanonicalURLs = try container.decodeIfPresent([String].self, forKey: .dismissedCanonicalURLs) ?? []
         dismissedLeadIDs = try container.decodeIfPresent([String].self, forKey: .dismissedLeadIDs) ?? []
         youtubeChannelAliases = try container.decodeIfPresent([String: String].self, forKey: .youtubeChannelAliases) ?? [:]
         schedulerPreset = SchedulerPreset.resolved(
@@ -276,13 +282,14 @@ public struct EngagementSnapshot: Codable, Equatable, Sendable {
         try container.encode(events, forKey: .events)
         try container.encode(leads, forKey: .leads)
         try container.encode(dismissedPostIDs, forKey: .dismissedPostIDs)
+        try container.encode(dismissedCanonicalURLs, forKey: .dismissedCanonicalURLs)
         try container.encode(dismissedLeadIDs, forKey: .dismissedLeadIDs)
         try container.encode(youtubeChannelAliases, forKey: .youtubeChannelAliases)
         try container.encode(schedulerPreset, forKey: .schedulerPreset)
     }
 
     enum CodingKeys: String, CodingKey {
-        case events, leads, dismissedPostIDs, dismissedLeadIDs, youtubeChannelAliases, schedulerPreset
+        case events, leads, dismissedPostIDs, dismissedCanonicalURLs, dismissedLeadIDs, youtubeChannelAliases, schedulerPreset
     }
 
     public static let empty = EngagementSnapshot()

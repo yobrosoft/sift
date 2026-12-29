@@ -7,12 +7,12 @@ import FoundationNetworking
 @MainActor
 extension AppModel {
     var visiblePosts: [Post] {
-        FeedFiltering.posts(posts, matching: feedFilter).filter { !dismissedPostIDs.contains($0.id) }
+        FeedFiltering.posts(posts, matching: feedFilter).filter { !isPostDismissed($0) }
     }
 
     /// Pending posts that would appear under the active source filter.
     var pendingPostsForActiveFilter: [Post] {
-        FeedFiltering.posts(pendingPosts, matching: feedFilter).filter { !dismissedPostIDs.contains($0.id) }
+        FeedFiltering.posts(pendingPosts, matching: feedFilter).filter { !isPostDismissed($0) }
     }
 
     var feedFilters: [FeedFilter] {
@@ -35,7 +35,7 @@ extension AppModel {
         await advanceFeedUntilVisiblePostsGrow(from: 0)
     }
 
-    func loadFeed(reset: Bool, preserveBannerError: Bool = false) async {
+    func loadFeed(reset: Bool, preserveBannerError: Bool = false, advanceEmptyFeed: Bool = true) async {
         guard isConfigured else {
             feedState = .idle
             posts = []
@@ -75,19 +75,30 @@ extension AppModel {
                 session: session,
                 feedToken: feedToken
             ) else { return }
+            let unfilteredCount: Int
             if reset {
-                posts = LocalPostMerge.merge(backend: page.posts, local: localPosts)
-                pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                let merged = LocalPostMerge.merge(backend: page.posts, local: localPosts)
+                unfilteredCount = merged.count
+                posts = excludingDismissedPosts(merged)
+                pendingPosts = excludingDismissedPosts(
+                    PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                )
             } else {
-                posts = LocalPostMerge.appending(page.posts, onto: posts)
-                posts = LocalPostMerge.appending(localPosts, onto: posts)
-                pendingPosts = PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                var appended = LocalPostMerge.appending(page.posts, onto: posts)
+                appended = LocalPostMerge.appending(localPosts, onto: appended)
+                unfilteredCount = appended.count
+                posts = excludingDismissedPosts(appended)
+                pendingPosts = excludingDismissedPosts(
+                    PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+                )
             }
             nextCursor = FeedPagination.normalizedCursor(page.nextCursor)
+            // Pause on raw server/merge progress so an all-dismissed page with a
+            // remaining cursor can still advance to later undismissed posts.
             if reset {
-                feedPagingPaused = posts.isEmpty && hasMorePages
+                feedPagingPaused = unfilteredCount == 0 && hasMorePages
             } else {
-                feedPagingPaused = posts.count == previousCount && hasMorePages
+                feedPagingPaused = unfilteredCount == previousCount && hasMorePages
             }
             feedState = .loaded
             bannerError = preserveBannerError ? preservedBannerError : nil
@@ -95,6 +106,16 @@ extension AppModel {
                 awaitingFirstCuration = false
             }
             unlockRefreshLockIfNewPostsArrived(in: posts)
+            if advanceEmptyFeed, posts.isEmpty, hasMorePages, !feedPagingPaused {
+                // Nested page loads need `isLoadingMore == false` to start; the
+                // empty-feed ProgressView stays mounted via `shouldShowEmptyFeedAutoAdvance`.
+                isLoadingMore = false
+                await advanceEmptyFeedUntilPostsAppear(
+                    session: session,
+                    auth: authGeneration,
+                    feedToken: feedToken
+                )
+            }
         } catch {
             guard session == settingsGeneration, feedToken == feedGeneration else { return }
             if isCancellation(error) || Task.isCancelled {
@@ -120,10 +141,10 @@ extension AppModel {
     /// and enforcing the 200-post cap, then clears the pending buffer.
     func applyPendingPosts() {
         guard !pendingPosts.isEmpty else { return }
-        let incoming = pendingPosts
+        let incoming = excludingDismissedPosts(pendingPosts)
         persistLocalPostsFromPending(incoming)
         let visibleWithLocal = LocalPostMerge.merge(backend: posts, local: localPosts)
-        posts = PendingFeedQueue.merge(pending: incoming, visible: visibleWithLocal)
+        posts = excludingDismissedPosts(PendingFeedQueue.merge(pending: incoming, visible: visibleWithLocal))
         pendingPosts = []
         if !posts.isEmpty {
             feedState = .loaded
@@ -139,6 +160,48 @@ extension AppModel {
     func loadMoreIfFeedHasCursor() async {
         guard hasMorePages, !feedPagingPaused else { return }
         await loadFeed(reset: false)
+    }
+
+    /// Keeps the empty-feed ProgressView mounted while a bounded auto-advance is in flight.
+    var shouldShowEmptyFeedAutoAdvance: Bool {
+        posts.isEmpty
+            && hasMorePages
+            && !feedPagingPaused
+            && (isLoadingMore || shouldAutoAdvanceFeed)
+    }
+
+    /// Loads later pages while the visible feed is empty because every returned
+    /// post was dismissed. Caps consecutive advances so a fully dismissed feed
+    /// cannot spin forever.
+    private func advanceEmptyFeedUntilPostsAppear(session: Int, auth: Int, feedToken: Int) async {
+        var advances = 0
+        while posts.isEmpty,
+              hasMorePages,
+              !feedPagingPaused,
+              advances < FeedPagination.maxEmptyPageAdvances {
+            if Task.isCancelled { return }
+            guard session == settingsGeneration,
+                  auth == authGeneration,
+                  feedToken == feedGeneration,
+                  isSignedIn
+            else { return }
+            let cursorBefore = nextCursor
+            let countBefore = posts.count
+            await loadFeed(reset: false, advanceEmptyFeed: false)
+            advances += 1
+            if Task.isCancelled { return }
+            if !posts.isEmpty {
+                return
+            }
+            if nextCursor == cursorBefore, posts.count == countBefore {
+                break
+            }
+        }
+        if Task.isCancelled { return }
+        guard session == settingsGeneration, feedToken == feedGeneration else { return }
+        if posts.isEmpty, hasMorePages {
+            feedPagingPaused = true
+        }
     }
 
     /// Fetches more pages until `visiblePosts` grows, the cursor is exhausted, or the scan bound is hit.
@@ -175,7 +238,7 @@ extension AppModel {
     }
 
     private func persistLocalPostsFromPending(_ incoming: [Post]) {
-        let localIncoming = incoming.filter { $0.id.hasPrefix(LocalPostID.prefix) }
+        let localIncoming = excludingDismissedPosts(incoming).filter { $0.id.hasPrefix(LocalPostID.prefix) }
         guard !localIncoming.isEmpty else { return }
         var seen = Set(localPosts.map { LocalPostID.canonicalKey(for: $0.url) })
         var merged = localPosts
