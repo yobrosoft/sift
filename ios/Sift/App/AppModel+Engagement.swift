@@ -79,8 +79,23 @@ extension AppModel {
     func dismissLead(for post: Post) {
         if let leadID = post.leadID {
             leadLedger.dismiss(id: leadID)
+            purgePosts(sharingLeadID: leadID)
         }
         dismissPost(post)
+    }
+
+    private func purgePosts(sharingLeadID leadID: String) {
+        let siblings = (posts + pendingPosts + localPosts).filter { $0.leadID == leadID }
+        for sibling in siblings {
+            rememberDismissedPost(sibling.id)
+        }
+        posts.removeAll { $0.leadID == leadID }
+        pendingPosts.removeAll { $0.leadID == leadID }
+        let localBefore = localPosts.count
+        localPosts.removeAll { $0.leadID == leadID }
+        if localPosts.count != localBefore {
+            persistLocalPosts()
+        }
     }
 
     func setSchedulerPreset(_ preset: SchedulerPreset) {

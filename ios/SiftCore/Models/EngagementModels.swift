@@ -82,6 +82,7 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
     public var lastEngagedAt: Date
     public var lastFetchedAt: Date?
     public var dismissed: Bool
+    public var dormant: Bool
     public var metered: Bool
 
     public init(
@@ -95,7 +96,8 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         lastFetchedAt: Date? = nil,
         dismissed: Bool = false,
         provenancePostIDs: [String] = [],
-        metered: Bool = false
+        metered: Bool = false,
+        dormant: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -108,6 +110,7 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         self.lastEngagedAt = lastEngagedAt
         self.lastFetchedAt = lastFetchedAt
         self.dismissed = dismissed
+        self.dormant = dormant
         self.metered = metered
     }
 
@@ -162,7 +165,9 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         halfLifeNs: UInt64 = EngagementMath.defaultHalfLifeNs,
         threshold: UInt64 = EngagementMath.defaultPruneThreshold
     ) -> Bool {
-        dismissed || EngagementMath.shouldPrune(weight: currentMicroWeight(now: now, halfLifeNs: halfLifeNs), threshold: threshold)
+        dismissed
+            || dormant
+            || EngagementMath.shouldPrune(weight: currentMicroWeight(now: now, halfLifeNs: halfLifeNs), threshold: threshold)
     }
 
     public func isSchedulable(
@@ -170,12 +175,12 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         halfLifeNs: UInt64 = EngagementMath.defaultHalfLifeNs,
         threshold: UInt64 = EngagementMath.defaultPruneThreshold
     ) -> Bool {
-        isActive && !isDormant(now: now, halfLifeNs: halfLifeNs, threshold: threshold)
+        isActive && !dormant && !isDormant(now: now, halfLifeNs: halfLifeNs, threshold: threshold)
     }
 
     enum CodingKeys: String, CodingKey {
         case id, kind, value, provenancePostID, provenancePostIDs, provenanceLabel
-        case weight, lastEngagedAt, lastFetchedAt, dismissed, metered
+        case weight, lastEngagedAt, lastFetchedAt, dismissed, dormant, metered
     }
 
     public init(from decoder: Decoder) throws {
@@ -191,6 +196,7 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         lastEngagedAt = try container.decodeIfPresent(Date.self, forKey: .lastEngagedAt) ?? Date(timeIntervalSince1970: 0)
         lastFetchedAt = try container.decodeIfPresent(Date.self, forKey: .lastFetchedAt)
         dismissed = try container.decodeIfPresent(Bool.self, forKey: .dismissed) ?? false
+        dormant = try container.decodeIfPresent(Bool.self, forKey: .dormant) ?? false
         metered = try container.decodeIfPresent(Bool.self, forKey: .metered) ?? false
     }
 
@@ -206,6 +212,7 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         try container.encode(lastEngagedAt, forKey: .lastEngagedAt)
         try container.encodeIfPresent(lastFetchedAt, forKey: .lastFetchedAt)
         try container.encode(dismissed, forKey: .dismissed)
+        try container.encode(dormant, forKey: .dormant)
         try container.encode(metered, forKey: .metered)
     }
 
@@ -394,6 +401,7 @@ public struct LeadLedger: Equatable, Sendable {
             }
             existing.weight = min(1.0, max(existing.weight, incoming.weight) + incoming.weight * 0.25)
             existing.lastEngagedAt = max(existing.lastEngagedAt, incoming.lastEngagedAt)
+            existing.dormant = false
             existing = existing.mergingProvenance(from: incoming)
             if existing.lastFetchedAt == nil {
                 existing.lastFetchedAt = incoming.lastFetchedAt
@@ -484,6 +492,7 @@ public struct LeadLedger: Equatable, Sendable {
         dismissedIDs.remove(canonicalLeadID(for: incoming))
         if let index = leads.firstIndex(where: { $0.id == incoming.id }) {
             leads[index].dismissed = false
+            leads[index].dormant = false
             leads[index].weight = incoming.weight
             leads[index].lastEngagedAt = incoming.lastEngagedAt
             leads[index] = leads[index].mergingProvenance(from: incoming)
@@ -491,6 +500,7 @@ public struct LeadLedger: Equatable, Sendable {
         }
         var revived = incoming
         revived.dismissed = false
+        revived.dormant = false
         leads.append(revived)
         leads = Self.bounded(leads)
         return revived
@@ -505,14 +515,15 @@ public struct LeadLedger: Equatable, Sendable {
         )
         leads[index].weight = EngagementMath.unitWeight(fromMicro: next)
         leads[index].lastEngagedAt = now
+        leads[index].dormant = false
     }
 
+    /// Marks leads whose read-only decayed score is below the prune threshold.
+    /// Stored `weight` and `lastEngagedAt` stay unchanged so decay cannot compound.
     public mutating func markDormantLeads(now: Date = Date()) {
         for index in leads.indices where leads[index].isActive {
             if leads[index].isDormant(now: now) {
-                leads[index].weight = EngagementMath.unitWeight(
-                    fromMicro: leads[index].currentMicroWeight(now: now)
-                )
+                leads[index].dormant = true
             }
         }
     }
@@ -629,7 +640,7 @@ public enum LeadFetchScheduler: Sendable {
         let free = ranked.filter { !$0.metered }.map(\.id)
         let metered = ranked.filter(\.metered).map(\.id)
         let allocation = FetchBudgetAllocator.allocate(
-            n: max(cycleSize, coreIDs.count),
+            n: cycleSize,
             leadShare: preset.leadShare,
             meteredShare: preset.meteredShare,
             core: coreIDs,

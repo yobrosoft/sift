@@ -259,6 +259,8 @@ final class AppModel {
 final class LeadWorkTaskBox: @unchecked Sendable {
     private let lock = NSLock()
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    /// IDs whose tasks finished before `add` stored the handle.
+    private var finishedIDs: Set<UUID> = []
 
     var pendingCount: Int {
         lock.lock()
@@ -273,6 +275,10 @@ final class LeadWorkTaskBox: @unchecked Sendable {
             self?.remove(id)
         }
         lock.lock()
+        if finishedIDs.remove(id) != nil {
+            lock.unlock()
+            return
+        }
         tasks[id] = task
         lock.unlock()
     }
@@ -281,13 +287,16 @@ final class LeadWorkTaskBox: @unchecked Sendable {
         lock.lock()
         let running = Array(tasks.values)
         tasks.removeAll()
+        finishedIDs.removeAll()
         lock.unlock()
         running.forEach { $0.cancel() }
     }
 
     private func remove(_ id: UUID) {
         lock.lock()
-        tasks.removeValue(forKey: id)
+        if tasks.removeValue(forKey: id) == nil {
+            finishedIDs.insert(id)
+        }
         lock.unlock()
     }
 }

@@ -179,6 +179,84 @@ final class EngagementSchedulerTests: XCTestCase {
         XCTAssertTrue(LeadFetchScheduler.dueLeads(from: ledger, now: now).isEmpty)
     }
 
+    func testMarkDormantLeadsDoesNotCompoundDecay() {
+        var ledger = LeadLedger()
+        let engagedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let lead = ExpansionLead(
+            id: "github:yobrosoft/sift",
+            kind: .githubRepo,
+            value: "yobrosoft/sift",
+            provenancePostID: "p1",
+            provenanceLabel: "From a GitHub link you opened",
+            weight: 1.0,
+            lastEngagedAt: engagedAt
+        )
+        ledger.upsert(lead)
+
+        let halfLife = engagedAt.addingTimeInterval(EngagementMath.unitHalfLifeSeconds)
+        ledger.markDormantLeads(now: halfLife)
+        ledger.markDormantLeads(now: halfLife)
+        ledger.markDormantLeads(now: halfLife)
+        let afterHalfLife = ledger.lead(id: lead.id)!
+        XCTAssertEqual(afterHalfLife.weight, 1.0)
+        XCTAssertEqual(afterHalfLife.lastEngagedAt, engagedAt)
+        XCTAssertEqual(afterHalfLife.currentMicroWeight(now: halfLife), 500_000)
+        XCTAssertFalse(afterHalfLife.dormant)
+
+        let later = engagedAt.addingTimeInterval(EngagementMath.unitHalfLifeSeconds * 2)
+        ledger.markDormantLeads(now: later)
+        ledger.markDormantLeads(now: later)
+        let afterTwoHalfLives = ledger.lead(id: lead.id)!
+        XCTAssertEqual(afterTwoHalfLives.weight, 1.0)
+        XCTAssertEqual(afterTwoHalfLives.lastEngagedAt, engagedAt)
+        XCTAssertEqual(afterTwoHalfLives.currentMicroWeight(now: later), 250_000)
+
+        let stale = engagedAt.addingTimeInterval(40 * 24 * 60 * 60)
+        ledger.markDormantLeads(now: stale)
+        ledger.markDormantLeads(now: stale)
+        let dormant = ledger.lead(id: lead.id)!
+        XCTAssertEqual(dormant.weight, 1.0)
+        XCTAssertEqual(dormant.lastEngagedAt, engagedAt)
+        XCTAssertTrue(dormant.dormant)
+        XCTAssertEqual(
+            dormant.currentMicroWeight(now: stale),
+            EngagementMath.decayLeadWeight(
+                weight: 1_000_000,
+                now: stale,
+                lastEngagedAt: engagedAt
+            )
+        )
+        XCTAssertTrue(LeadFetchScheduler.dueLeads(from: ledger, now: stale).isEmpty)
+    }
+
+    func testFixedCycleSizeIgnoresCoreSourceCount() {
+        var ledger = LeadLedger()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        for index in 0..<8 {
+            ledger.upsert(
+                ExpansionLead(
+                    id: "github:owner/repo\(index)",
+                    kind: .githubRepo,
+                    value: "owner/repo\(index)",
+                    provenancePostID: "p\(index)",
+                    provenanceLabel: "From a GitHub link you opened",
+                    weight: 0.9,
+                    lastEngagedAt: now
+                )
+            )
+        }
+        let coreIDs = (0..<20).map { "core-\($0)" }
+        let due = LeadFetchScheduler.dueLeads(
+            from: ledger,
+            now: now,
+            preset: .balanced,
+            coreIDs: coreIDs,
+            cycleSize: EngagementLimits.defaultFetchCycleSize
+        )
+        XCTAssertEqual(due.count, 3)
+        XCTAssertEqual(EngagementMath.leadCap(n: EngagementLimits.defaultFetchCycleSize, leadShare: 30), 3)
+    }
+
     func testDismissedLeadGuardDoesNotReviveOnAutomatedUpsert() {
         var ledger = LeadLedger()
         let lead = ExpansionLead(
@@ -280,6 +358,12 @@ final class EngagementSchedulerTests: XCTestCase {
         await fulfillment(of: [started], timeout: 1)
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(box.pendingCount, 0)
+
+        for _ in 0..<40 {
+            box.add {}
+        }
+        try? await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(box.pendingCount, 0)
     }
 
     @MainActor
@@ -308,6 +392,50 @@ final class EngagementSchedulerTests: XCTestCase {
         XCTAssertTrue(model.dismissedPostIDs.contains("p-race"))
         XCTAssertTrue(model.expansionLeadsForTesting.allSatisfy(\.dismissed) || model.expansionLeadsForTesting.isEmpty)
         XCTAssertFalse(model.expansionLeadsForTesting.contains(where: { $0.id == "github:yobrosoft/sift" && !$0.dismissed }))
+    }
+
+    @MainActor
+    func testDismissLeadRemovesSiblingVisibleAndPendingPosts() {
+        let secrets = InMemorySecretStore()
+        let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
+        let model = AppModel(
+            settingsStore: SettingsStore(secrets: secrets, persistence: persistence),
+            secrets: secrets
+        )
+        model.isSignedIn = true
+        model.feedSourcesUserID = "joel"
+        let leadID = "github:yobrosoft/sift"
+        let tapped = Self.leadPost(id: "lead-1", url: "https://example.com/a", leadID: leadID)
+        let siblingVisible = Self.leadPost(id: "lead-2", url: "https://example.com/b", leadID: leadID)
+        let siblingPending = Self.leadPost(id: "lead-3", url: "https://example.com/c", leadID: leadID)
+        let siblingLocal = Self.leadPost(id: "local-lead-4", url: "https://example.com/d", leadID: leadID)
+        let unrelated = Self.leadPost(id: "other-1", url: "https://example.com/e", leadID: "rss:https://blog.example.com/feed.xml")
+        model.posts = [tapped, siblingVisible, unrelated]
+        model.pendingPosts = [siblingPending]
+        model.localPosts = [siblingLocal]
+
+        model.dismissLead(for: tapped)
+
+        XCTAssertEqual(model.posts.map(\.id), ["other-1"])
+        XCTAssertTrue(model.pendingPosts.isEmpty)
+        XCTAssertTrue(model.localPosts.isEmpty)
+        XCTAssertTrue(model.leadLedger.isDismissed(leadID))
+        XCTAssertTrue(model.dismissedPostIDs.isSuperset(of: ["lead-1", "lead-2", "lead-3", "local-lead-4"]))
+    }
+
+    private static func leadPost(id: String, url: String, leadID: String) -> Post {
+        Post(
+            id: id,
+            platform: .web,
+            url: URL(string: url)!,
+            authorName: "Ada",
+            authorHandle: "ada",
+            summary: "Discovered",
+            publishedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            curatedAt: Date(timeIntervalSince1970: 1_800_000_100),
+            leadID: leadID,
+            provenanceLabel: "From a GitHub link you opened"
+        )
     }
 }
 
