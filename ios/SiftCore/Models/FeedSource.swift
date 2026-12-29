@@ -25,7 +25,7 @@ public enum SourceKind: String, Codable, CaseIterable, Equatable, Hashable, Send
         switch self {
         case .x: return "@handle or topic"
         case .hackernews: return "Top, Show HN, or topic"
-        case .youtube: return "@channel or topic"
+        case .youtube: return "@channel or UC... ID"
         }
     }
 }

@@ -428,6 +428,7 @@ final class DecisionEngineTests: XCTestCase {
         XCTAssertEqual(post.body, "A short excerpt.")
         XCTAssertEqual(post.authorName, "ada")
         XCTAssertEqual(post.thumbnailURL, candidate.thumbnailURL)
+        XCTAssertEqual(post.mediaURLs, [])
         XCTAssertEqual(post.publishedAt, published)
         XCTAssertEqual(post.curatedAt, curated)
     }

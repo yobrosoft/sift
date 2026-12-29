@@ -164,6 +164,76 @@ final class YouTubeSourceFetcherTests: XCTestCase {
         XCTAssertEqual(posts.map(\.title), ["First video"])
     }
 
+    func testHandleResolutionSucceedsForChannelHTMLLargerThanDefaultHTMLCap() async throws {
+        let html = Self.channelHTML(
+            channelID: channelID,
+            minimumBytes: 2_600_000
+        )
+        XCTAssertGreaterThan(html.utf8.count, SourceFetchLimits.maxHTMLBytes)
+        XCTAssertGreaterThan(html.utf8.count, 2_097_152)
+        XCTAssertLessThanOrEqual(html.utf8.count, YouTubeSourceFetcher.maxChannelHTMLBytes)
+        XCTAssertTrue(html.contains("<head>"))
+        XCTAssertTrue(html.contains(channelID))
+
+        MockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if path == "/@3blue1brown" {
+                return .init(
+                    status: 200,
+                    headers: [
+                        "Content-Type": "text/html",
+                        "Content-Length": "\(html.utf8.count)",
+                    ],
+                    body: Data(html.utf8)
+                )
+            }
+            if path == "/feeds/videos.xml" {
+                let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                XCTAssertEqual(items.first(where: { $0.name == "channel_id" })?.value, self.channelID)
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/atom+xml"],
+                    body: Data(Self.sampleFeed.utf8)
+                )
+            }
+            XCTFail("unexpected path \(path)")
+            return .init(status: 404, headers: [:], body: Data())
+        }
+
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: "@3blue1brown")
+        let posts = try await fetcher.fetchCandidates(for: source, limit: 10)
+        XCTAssertEqual(posts.map(\.title), ["First video", "Second video"])
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 2)
+        XCTAssertEqual(MockURLProtocol.recordedRequests[0].request.url?.path, "/@3blue1brown")
+        XCTAssertEqual(MockURLProtocol.recordedRequests[1].request.url?.path, "/feeds/videos.xml")
+    }
+
+    func testHandleResolutionRejectsChannelHTMLAboveSafetyBound() async {
+        MockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.url?.path, "/@huge")
+            let body = Data(repeating: 0x61, count: YouTubeSourceFetcher.maxChannelHTMLBytes + 8)
+            return .init(
+                status: 200,
+                headers: [
+                    "Content-Type": "text/html",
+                    "Content-Length": "\(body.count)",
+                ],
+                body: body
+            )
+        }
+
+        let source = FeedSource(kind: .youtube, identifier: "@huge")
+        do {
+            _ = try await fetcher.fetchCandidates(for: source, limit: 5)
+            XCTFail("expected oversized response")
+        } catch let error as SourceFetchError {
+            XCTAssertEqual(error, .oversizedResponse)
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
+    }
+
     func testHandleResolutionFailsWhenChannelIDMissing() async {
         MockURLProtocol.setHandler { request in
             XCTAssertEqual(request.url?.path, "/@missing")
@@ -288,6 +358,17 @@ final class YouTubeSourceFetcherTests: XCTestCase {
         } catch {
             XCTFail("unexpected error \(error)")
         }
+    }
+
+    private static func channelHTML(channelID: String, minimumBytes: Int) -> String {
+        let prefix = """
+        <html><head>
+        <link rel="canonical" href="https://www.youtube.com/channel/\(channelID)">
+        </head><body>
+        """
+        let suffix = "</body></html>"
+        let paddingCount = max(0, minimumBytes - prefix.utf8.count - suffix.utf8.count)
+        return prefix + String(repeating: "x", count: paddingCount) + suffix
     }
 
     private static let sampleFeed = """

@@ -33,7 +33,7 @@ final class FeedSourceTests: XCTestCase {
         XCTAssertEqual(SourceKind.youtube.displayName, "YouTube")
         XCTAssertEqual(SourceKind.x.inputPlaceholder, "@handle or topic")
         XCTAssertEqual(SourceKind.hackernews.inputPlaceholder, "Top, Show HN, or topic")
-        XCTAssertEqual(SourceKind.youtube.inputPlaceholder, "@channel or topic")
+        XCTAssertEqual(SourceKind.youtube.inputPlaceholder, "@channel or UC... ID")
         XCTAssertEqual(SourceKind.x.platform.badgeLabel, "X")
         XCTAssertEqual(SourceKind.hackernews.platform.badgeLabel, "HN")
         XCTAssertEqual(SourceKind.youtube.platform.badgeLabel, "YouTube")

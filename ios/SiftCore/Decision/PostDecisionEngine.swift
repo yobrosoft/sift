@@ -360,6 +360,7 @@ extension CandidatePost {
             summary: DecisionPromptBuilder.trimmedSummary(summary, fallback: fallbackSummary),
             body: body,
             thumbnailURL: thumbnailURL,
+            mediaURLs: mediaURLs.compactMap(WebURL.httpURL(from:)),
             publishedAt: publishedAt ?? curatedAt,
             curatedAt: curatedAt,
             leadID: leadID,

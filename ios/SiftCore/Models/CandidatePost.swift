@@ -7,6 +7,7 @@ public struct CandidatePost: Sendable, Equatable, Hashable {
     public var author: String?
     public var body: String?
     public var thumbnailURL: URL?
+    public var mediaURLs: [String] = []
     public var publishedAt: Date?
     public var sourceID: UUID?
 
@@ -17,6 +18,7 @@ public struct CandidatePost: Sendable, Equatable, Hashable {
         author: String? = nil,
         body: String? = nil,
         thumbnailURL: URL? = nil,
+        mediaURLs: [String] = [],
         publishedAt: Date? = nil,
         sourceID: UUID? = nil
     ) {
@@ -26,6 +28,7 @@ public struct CandidatePost: Sendable, Equatable, Hashable {
         self.author = author
         self.body = body
         self.thumbnailURL = thumbnailURL
+        self.mediaURLs = mediaURLs
         self.publishedAt = publishedAt
         self.sourceID = sourceID
     }
