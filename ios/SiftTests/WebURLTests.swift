@@ -62,4 +62,27 @@ final class WebURLTests: XCTestCase {
             XCTAssertNil(WebURL.httpURL(from: constructed))
         }
     }
+
+    func testNormalizedHostUsesASCIILowercasingAndScalarDotTrimming() {
+        XCTAssertEqual(WebURL.normalizedHost("Example.COM."), "example.com")
+        XCTAssertEqual(WebURL.normalizedHost("EXAMPLE.com.."), "example.com")
+        XCTAssertEqual(WebURL.normalizedHost("  Twitter.COM  "), "twitter.com")
+        XCTAssertEqual(WebURL.normalizedHost("TWİTTER.com"), "twİtter.com")
+        XCTAssertEqual(WebURL.normalizedHost("twİtter.com"), "twİtter.com")
+        XCTAssertEqual(WebURL.normalizedHost("K.example.com"), "K.example.com")
+        XCTAssertEqual(WebURL.normalizedHost("[::1]"), "[::1]")
+        XCTAssertNil(WebURL.normalizedHost(""))
+        XCTAssertNil(WebURL.normalizedHost("..."))
+        XCTAssertNil(WebURL.normalizedHost("   "))
+        XCTAssertNotEqual(WebURL.normalizedHost("TWİTTER.com"), "twitter.com")
+        XCTAssertNotEqual(WebURL.normalizedHost("K.example.com"), "k.example.com")
+    }
+
+    func testPercentDecodeUTF8DecodesMultiByteSequences() {
+        XCTAssertEqual(WebURL.percentDecodeUTF8("tw%C4%B0tter.com"), "twİtter.com")
+        XCTAssertEqual(WebURL.percentDecodeUTF8("%E2%84%AA.example.com"), "K.example.com")
+        XCTAssertEqual(WebURL.percentDecodeUTF8("%E2%82%AC"), "€")
+        XCTAssertEqual(WebURL.percentDecodeUTF8("example.com"), "example.com")
+        XCTAssertEqual(WebURL.percentDecodeUTF8("%ZZ"), "%ZZ")
+    }
 }

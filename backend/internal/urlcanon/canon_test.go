@@ -122,6 +122,31 @@ func TestCanonicalize(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "does not unicode-fold dotted I onto twitter",
+			in:   "https://TWİTTER.com/jack/status/20",
+			want: "https://twİtter.com/jack/status/20",
+		},
+		{
+			name: "does not unicode-fold percent-encoded dotted I onto twitter",
+			in:   "https://tw%C4%B0tter.com/a",
+			want: "https://twİtter.com/a",
+		},
+		{
+			name: "does not unicode-fold Kelvin sign onto ASCII k",
+			in:   "https://K.example.com/a",
+			want: "https://K.example.com/a",
+		},
+		{
+			name: "does not unicode-fold percent-encoded Kelvin sign",
+			in:   "https://%E2%84%AA.example.com/a",
+			want: "https://K.example.com/a",
+		},
+		{
+			name: "ascii-lowercases mixed-case host and strips trailing dot",
+			in:   "https://Twitter.COM./jack/status/20",
+			want: "https://x.com/i/status/20",
+		},
+		{
 			name: "preserves brackets on portless ipv6 hosts",
 			in:   "http://[::1]/",
 			want: "http://[::1]/",

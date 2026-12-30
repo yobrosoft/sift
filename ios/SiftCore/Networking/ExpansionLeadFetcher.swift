@@ -58,12 +58,10 @@ public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
 
     static func isYouTubeHTMLURL(_ url: URL) -> Bool {
         guard let safe = WebURL.httpURL(from: url),
-              var host = safe.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !host.isEmpty
+              let host = safe.host.flatMap(WebURL.normalizedHost)
         else {
             return false
         }
-        while host.hasSuffix(".") { host.removeLast() }
         let youtubeHosts: Set<String> = [
             "youtube.com", "www.youtube.com", "m.youtube.com",
             "youtube-nocookie.com", "www.youtube-nocookie.com",

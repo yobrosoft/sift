@@ -77,6 +77,19 @@ final class MediaClassifierTests: XCTestCase {
         XCTAssertNil(MediaClassifier.youtubeVideoID(from: "https://www.youtube.com/shorts/"))
         XCTAssertNil(MediaClassifier.youtubeVideoID(from: "https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv"))
         XCTAssertNil(MediaClassifier.youtubeVideoID(from: URL(string: "https://user:secret@www.youtube.com/watch?v=dQw4w9WgXcQ")!))
+        XCTAssertNil(MediaClassifier.youtubeVideoID(from: "https://youtuK.be/dQw4w9WgXcQ"))
+        XCTAssertNil(MediaClassifier.youtubeVideoID(from: "https://you%E2%84%AAtube.com/watch?v=dQw4w9WgXcQ"))
+    }
+
+    func testYouTubeHostNormalizationIsASCIIOnlyAndStripsTrailingDots() {
+        XCTAssertEqual(
+            MediaClassifier.youtubeVideoID(from: "https://WWW.YouTube.COM./watch?v=dQw4w9WgXcQ"),
+            "dQw4w9WgXcQ"
+        )
+        XCTAssertEqual(
+            MediaClassifier.youtubeVideoID(from: "https://YOUTU.BE./dQw4w9WgXcQ"),
+            "dQw4w9WgXcQ"
+        )
     }
 
     func testCanonicalEmbedAndFallbackThumbnailURLs() throws {

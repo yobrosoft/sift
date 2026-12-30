@@ -36,19 +36,40 @@ final class CanonicalURLTests: XCTestCase {
         )
     }
 
+    func testLookalikeUnicodeHostsDoNotFoldOntoX() {
+        XCTAssertEqual(
+            CanonicalURL.key(parsing: "https://TWİTTER.com/jack/status/20"),
+            "https://twİtter.com/jack/status/20"
+        )
+        XCTAssertEqual(
+            CanonicalURL.key(parsing: "https://tw%C4%B0tter.com/a"),
+            "https://twİtter.com/a"
+        )
+        XCTAssertEqual(
+            CanonicalURL.key(parsing: "https://K.example.com/a"),
+            "https://K.example.com/a"
+        )
+        XCTAssertEqual(
+            CanonicalURL.key(parsing: "https://%E2%84%AA.example.com/a"),
+            "https://K.example.com/a"
+        )
+        XCTAssertNotEqual(
+            CanonicalURL.key(parsing: "https://TWİTTER.com/jack/status/20"),
+            CanonicalURL.key(parsing: "https://x.com/i/status/20")
+        )
+    }
+
     func testSharedCanonicalURLFixture() throws {
         let fixture = try loadSharedCanonicalURLFixture()
         XCTAssertFalse(fixture.cases.isEmpty, "shared fixture has no cases")
         for testCase in fixture.cases {
-            let url = try XCTUnwrap(URL(string: testCase.input), testCase.name)
             XCTAssertEqual(
-                CanonicalURL.key(for: url),
+                CanonicalURL.key(parsing: testCase.input),
                 testCase.canonical,
                 "\(testCase.category): \(testCase.name)"
             )
-            let canonicalURL = try XCTUnwrap(URL(string: testCase.canonical), testCase.name)
             XCTAssertEqual(
-                CanonicalURL.key(for: canonicalURL),
+                CanonicalURL.key(parsing: testCase.canonical),
                 testCase.canonical,
                 "idempotence \(testCase.category): \(testCase.name)"
             )

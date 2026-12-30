@@ -11,21 +11,37 @@ public enum CanonicalURL {
     /// Deterministic key for cross-source candidate deduplication.
     /// Mirrors backend `urlcanon.Canonicalize` host, path, and tracking-param rules.
     public static func key(for url: URL) -> String? {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
         }
+        let encodedHost = components.percentEncodedHost ?? components.host
+        return canonicalize(components: components, encodedHost: encodedHost)
+    }
+
+    /// Canonicalize a raw URL string without Foundation IDNA/UTS46 host mapping.
+    /// Shared fixtures use this so Swift, Go, and Lean see the same host spelling.
+    public static func key(parsing raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: trimmed) else {
+            return nil
+        }
+        let encodedHost = rawHost(from: trimmed) ?? components.percentEncodedHost ?? components.host
+        return canonicalize(components: components, encodedHost: encodedHost)
+    }
+
+    private static let hostPlaceholder = "sift-host-placeholder.invalid"
+
+    private static func canonicalize(components: URLComponents, encodedHost: String?) -> String? {
+        var components = components
         guard let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return nil
         }
-        guard var host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !host.isEmpty
+        guard let encodedHost,
+              let decodedHost = WebURL.percentDecodeUTF8(encodedHost),
+              var host = WebURL.normalizedHost(decodedHost)
         else {
             return nil
         }
-        while host.hasSuffix(".") {
-            host.removeLast()
-        }
-        guard !host.isEmpty else { return nil }
 
         components.scheme = scheme
         components.user = nil
@@ -45,7 +61,6 @@ public enum CanonicalURL {
             port: components.port,
             path: path
         )
-        components.host = host
 
         if path.count > 1, path.hasSuffix("/") {
             path.removeLast()
@@ -68,7 +83,74 @@ public enum CanonicalURL {
         }
         components.queryItems = filtered.isEmpty ? nil : filtered
 
-        return components.string
+        return render(components: components, host: host)
+    }
+
+    /// Render the canonical URL without assigning a non-ASCII host back through
+    /// `URLComponents.host`, which would apply UTS46 mapping and fold lookalikes.
+    private static func render(components: URLComponents, host: String) -> String? {
+        var components = components
+        let hostIsASCII = host.unicodeScalars.allSatisfy(\.isASCII)
+        components.host = hostIsASCII ? host : hostPlaceholder
+        guard let rendered = components.string else { return nil }
+        guard !hostIsASCII else { return rendered }
+        guard let range = rendered.range(of: "://\(hostPlaceholder)") else { return nil }
+        return rendered.replacingCharacters(in: range, with: "://\(host)")
+    }
+
+    /// Extract the host spelling from a raw URL so literal Unicode hosts are
+    /// preserved instead of Foundation's IDNA/UTS46 mapping.
+    private static func rawHost(from raw: String) -> String? {
+        let scalars = Array(raw.unicodeScalars)
+        guard let separator = schemeSeparatorIndex(scalars) else { return nil }
+        var index = separator
+        var authorityEnd = index
+        var atIndex: Int?
+        while authorityEnd < scalars.count {
+            let scalar = scalars[authorityEnd]
+            if scalar == "/" || scalar == "?" || scalar == "#" {
+                break
+            }
+            if scalar == "@" {
+                atIndex = authorityEnd
+            }
+            authorityEnd += 1
+        }
+        if let atIndex {
+            index = atIndex + 1
+        }
+        guard index < authorityEnd else { return nil }
+
+        var hostEnd = index
+        if scalars[index] == "[" {
+            hostEnd = index + 1
+            while hostEnd < authorityEnd && scalars[hostEnd] != "]" {
+                hostEnd += 1
+            }
+            if hostEnd < authorityEnd {
+                hostEnd += 1
+            }
+        } else {
+            while hostEnd < authorityEnd && scalars[hostEnd] != ":" {
+                hostEnd += 1
+            }
+        }
+        guard hostEnd > index else { return nil }
+        var view = String.UnicodeScalarView()
+        for offset in index..<hostEnd {
+            view.append(scalars[offset])
+        }
+        return String(view)
+    }
+
+    private static func schemeSeparatorIndex(_ scalars: [Unicode.Scalar]) -> Int? {
+        guard scalars.count >= 3 else { return nil }
+        for index in 0..<(scalars.count - 2) {
+            if scalars[index] == ":" && scalars[index + 1] == "/" && scalars[index + 2] == "/" {
+                return index + 3
+            }
+        }
+        return nil
     }
 
     static func richness(of candidate: CandidatePost) -> Int {

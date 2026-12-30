@@ -5,10 +5,13 @@ URL canonicalization matching iOS `CanonicalURL.key` and
 Rules mirrored from `ios/SiftCore/Support/CanonicalURL.swift`, including
 `URLComponents` decoding and re-encoding:
 - only `http` / `https` with a non-empty host succeed
-- scheme and host are lowercased; trailing host dots are stripped
+- scheme is lowercased; hosts use ASCII-only lowercasing and trailing dots
+  are stripped so non-ASCII lookalikes never fold onto `twitter.com` / `x.com`
 - userinfo and fragment are dropped
 - default ports 80/443 are stripped; an empty port is treated as absent
-- path and query items are percent-decoded, then re-encoded on output
+- path, query, and host percent-decoding accumulates bytes and interprets
+  valid UTF-8, matching Go and Swift; invalid UTF-8 falls back to Latin-1
+  so re-encoding restores the original bytes
 - valueless query items (`?flag`) stay distinct from empty values (`?flag=`)
 - X/Twitter hosts fold to `x.com` and drop `s`/`t` query params
 - X/Twitter status paths `/<handle>/status/<id>`, `/i/status/<id>`, and
@@ -71,17 +74,30 @@ def hexChar (n : Nat) : Char :=
   if n < 10 then Char.ofNat ('0'.toNat + n)
   else Char.ofNat ('A'.toNat + (n - 10))
 
-/-- Percent-decode `%HH` sequences. Incomplete or invalid escapes stay literal. -/
-def percentDecodeChars : List Char → List Char
-  | '%' :: a :: b :: rest =>
-    match hexValue a, hexValue b with
-    | some ha, some hb => Char.ofNat (ha * 16 + hb) :: percentDecodeChars rest
-    | _, _ => '%' :: percentDecodeChars (a :: b :: rest)
-  | c :: rest => c :: percentDecodeChars rest
-  | [] => []
+def appendCharUTF8 (acc : ByteArray) (c : Char) : ByteArray :=
+  acc ++ (String.singleton c).toUTF8
 
+/-- Latin-1 fallback so invalid UTF-8 percent sequences re-encode to the same bytes. -/
+def latin1String (bytes : ByteArray) : String :=
+  String.ofList (bytes.toList.map fun b => Char.ofNat b.toNat)
+
+/-- Accumulate percent-decoded bytes. Incomplete or invalid escapes stay literal. -/
+def percentDecodeBytes : List Char → ByteArray → ByteArray
+  | '%' :: a :: b :: rest, acc =>
+    match hexValue a, hexValue b with
+    | some ha, some hb =>
+      percentDecodeBytes rest (acc.push (UInt8.ofNat (ha * 16 + hb)))
+    | _, _ =>
+      percentDecodeBytes rest (appendCharUTF8 (appendCharUTF8 (appendCharUTF8 acc '%') a) b)
+  | c :: rest, acc => percentDecodeBytes rest (appendCharUTF8 acc c)
+  | [], acc => acc
+
+/-- Percent-decode `%HH` sequences as UTF-8. Invalid UTF-8 uses a Latin-1 fallback. -/
 def percentDecode (s : String) : String :=
-  String.ofList (percentDecodeChars s.toList)
+  let bytes := percentDecodeBytes s.toList ByteArray.empty
+  match String.fromUTF8? bytes with
+  | some decoded => decoded
+  | none => latin1String bytes
 
 def isUnreserved (c : Char) : Bool :=
   ('A' ≤ c && c ≤ 'Z') ||
@@ -102,12 +118,16 @@ def isQuerySafe (c : Char) : Bool :=
     c == '(' || c == ')' || c == '*' || c == '+' ||
     c == ',' || c == ';'
 
+def encodeByte (b : UInt8) : List Char :=
+  let n := b.toNat
+  ['%', hexChar (n / 16), hexChar (n % 16)]
+
 def encodeChar (safe : Char → Bool) (c : Char) : List Char :=
-  if safe c then
+  let bytes := (String.singleton c).toUTF8
+  if bytes.size == 1 && safe c then
     [c]
   else
-    let n := c.toNat
-    ['%', hexChar (n / 16), hexChar (n % 16)]
+    bytes.toList.flatMap encodeByte
 
 def percentEncode (safe : Char → Bool) (s : String) : String :=
   String.ofList (s.toList.flatMap (encodeChar safe))
@@ -346,7 +366,7 @@ def canonicalize (raw : String) : Option String :=
       match parseHostPort authority with
       | none => none
       | some (hostRaw, port) =>
-        let host1 := dropTrailingDots (percentDecode hostRaw).toLower
+        let host1 := dropTrailingDots (asciiLower (percentDecode hostRaw))
         if host1.isEmpty then
           none
         else

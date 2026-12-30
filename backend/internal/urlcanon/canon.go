@@ -66,7 +66,7 @@ func Canonicalize(raw string) (string, error) {
 		return "", fmt.Errorf("url scheme must be http or https")
 	}
 
-	host := strings.ToLower(u.Hostname())
+	host := asciiLower(u.Hostname())
 	host = strings.TrimRight(host, ".")
 	if host == "" {
 		return "", fmt.Errorf("url host is required")
@@ -170,6 +170,27 @@ func xStatusID(path string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// asciiLower maps ASCII A–Z to a–z and leaves every other byte unchanged.
+// Hosts use this instead of Unicode strings.ToLower so lookalikes such as
+// U+0130 LATIN CAPITAL LETTER I WITH DOT ABOVE and U+212A KELVIN SIGN never
+// fold onto twitter.com / x.com or ASCII k.
+func asciiLower(s string) string {
+	var b []byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			if b == nil {
+				b = []byte(s)
+			}
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	if b == nil {
+		return s
+	}
+	return string(b)
 }
 
 // asciiEqualFold reports whether s and t are equal under ASCII-only case
