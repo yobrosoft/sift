@@ -142,7 +142,8 @@ final class VisiblePostsCacheTests: XCTestCase {
         model.isSignedIn = true
         model.feedSourcesUserID = "joel"
         let existing = Self.makePost(id: "existing", url: "https://example.com/existing")
-        let pending = Self.makePost(id: "fresh", url: "https://example.com/fresh")
+        var pending = Self.makePost(id: "fresh", url: "https://example.com/fresh")
+        pending.curatedAt = Date(timeIntervalSince1970: 1_798_300_000)
         model.posts = [existing]
         model.pendingPosts = [pending]
         model.setFeedFilter(.all)

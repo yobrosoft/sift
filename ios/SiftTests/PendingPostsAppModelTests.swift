@@ -125,6 +125,53 @@ final class PendingPostsAppModelTests: XCTestCase {
         XCTAssertEqual(model.feedState, .loaded)
     }
 
+    func testPullToRefreshAppliesPendingPostsIntoFeedAndClearsBuffer() async throws {
+        let feedIDs = ["existing"]
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/feed" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: feedIDs).utf8)
+                )
+            }
+            if request.url?.path == "/v1/refresh" {
+                return .init(
+                    status: 202,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"status":"refresh_requested"}"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"instructions":"from server","updated_at":null,"last_refresh_requested_at":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        await model.loadInstructions()
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+
+        model.pendingPosts = [
+            Self.makePost(
+                id: "pending-local",
+                curatedAt: Date(timeIntervalSince1970: 1_798_400_000)
+            )
+        ]
+        XCTAssertEqual(model.pendingPosts.map(\.id), ["pending-local"])
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+
+        await model.refreshFeedFromPull()
+
+        XCTAssertEqual(model.posts.map(\.id), ["pending-local", "existing"])
+        XCTAssertTrue(model.pendingPosts.isEmpty)
+        XCTAssertEqual(model.visiblePosts.map(\.id), ["pending-local", "existing"])
+        XCTAssertEqual(model.feedState, .loaded)
+    }
+
     func testApplyPendingPostsEnforcesTwoHundredPostCap() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/feed" {
@@ -191,7 +238,7 @@ final class PendingPostsAppModelTests: XCTestCase {
 
         await model.loadFeed(reset: true)
 
-        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertEqual(model.posts.map(\.id), ["existing", "fresh"])
         XCTAssertTrue(model.pendingPosts.isEmpty)
     }
 

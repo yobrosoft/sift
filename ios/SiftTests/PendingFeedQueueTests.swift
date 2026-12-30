@@ -81,7 +81,7 @@ final class PendingFeedQueueTests: XCTestCase {
         )
     }
 
-    func testMergeMatchesLocalPostMergePublishedAtThenCuratedAtOrder() {
+    func testMergePlacesNewlyCuratedOlderPublishedAtPostAtTop() {
         let visibleNewerPublished = Self.post(
             id: "visible-published-later",
             url: "https://example.com/visible-published-later",
@@ -111,20 +111,17 @@ final class PendingFeedQueueTests: XCTestCase {
 
         XCTAssertEqual(
             merged.map(\.id),
-            ["visible-published-later", "pending-curated-later", "visible-published-earlier"]
+            ["pending-curated-later", "visible-published-earlier", "visible-published-later"]
         )
         XCTAssertEqual(merged.map(\.id), localOrdered.map(\.id))
-        XCTAssertEqual(
-            merged.filter { $0.id.hasPrefix("visible-") }.map(\.id),
-            visible.map(\.id)
-        )
+        XCTAssertEqual(merged.first?.id, "pending-curated-later")
     }
 
-    func testMergeUsesStableTieBreakerWhenPublishedAndCuratedAtMatch() {
+    func testMergeUsesIDTieBreakerWhenPublishedAndCuratedAtMatch() {
         let stamp = Self.t(10)
         let pending = [
-            Self.post(id: "pending-a", url: "https://example.com/pending-a", curatedAt: stamp),
             Self.post(id: "pending-b", url: "https://example.com/pending-b", curatedAt: stamp),
+            Self.post(id: "pending-a", url: "https://example.com/pending-a", curatedAt: stamp),
         ]
         let visible = [
             Self.post(id: "visible-a", url: "https://example.com/visible-a", curatedAt: stamp),
@@ -158,6 +155,33 @@ final class PendingFeedQueueTests: XCTestCase {
         XCTAssertEqual(merged.first?.id, "pending-19")
         XCTAssertFalse(merged.contains(where: { $0.id == "visible-0" }))
         XCTAssertEqual(Set(merged.map(\.id)).count, 200)
+    }
+
+    func testMergeCapPreservesNewlyArrivedPostsWithOlderPublishedAt() {
+        let visible = (0..<200).map { index in
+            Self.post(
+                id: "visible-\(index)",
+                url: "https://example.com/visible-\(index)",
+                publishedAt: Self.t(TimeInterval(10_000 + index)),
+                curatedAt: Self.t(TimeInterval(index))
+            )
+        }
+        let pending = [
+            Self.post(
+                id: "pending-old-publish",
+                url: "https://example.com/pending-old-publish",
+                publishedAt: Self.t(1),
+                curatedAt: Self.t(5_000)
+            )
+        ]
+
+        let merged = PendingFeedQueue.merge(pending: pending, visible: visible)
+
+        XCTAssertEqual(merged.count, 200)
+        XCTAssertEqual(merged.first?.id, "pending-old-publish")
+        XCTAssertTrue(merged.contains(where: { $0.id == "pending-old-publish" }))
+        XCTAssertFalse(merged.contains(where: { $0.id == "visible-0" }))
+        XCTAssertTrue(merged.contains(where: { $0.id == "visible-199" }))
     }
 
     func testReconcileDropsPendingPostsAlreadyVisible() {

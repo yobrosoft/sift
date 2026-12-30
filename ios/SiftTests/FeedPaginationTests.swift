@@ -577,7 +577,7 @@ final class FeedPaginationTests: XCTestCase {
         await waitUntil { !model.isRefreshLocked }
 
         XCTAssertFalse(model.isRefreshLocked)
-        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertEqual(model.posts.map(\.id), ["existing", "fresh"])
         XCTAssertNil(model.nextCursor)
         XCTAssertFalse(model.hasMorePages)
         XCTAssertEqual(model.feedState, .loaded)
@@ -690,7 +690,7 @@ final class FeedPaginationTests: XCTestCase {
         await waitUntil { !model.isRefreshLocked }
 
         XCTAssertFalse(model.isRefreshLocked)
-        XCTAssertEqual(model.posts.map(\.id), burstIDs)
+        XCTAssertEqual(model.posts.map(\.id), burstIDs.sorted())
         XCTAssertFalse(model.posts.contains(where: { $0.id == "page-1" || $0.id == "page-2" }))
         XCTAssertEqual(model.nextCursor, "burst-2")
         XCTAssertTrue(model.hasMorePages)
@@ -727,11 +727,11 @@ final class FeedPaginationTests: XCTestCase {
         let model = makeModel(refreshClock: clock)
         try await signIn(model)
         await model.loadFeed(reset: true)
-        XCTAssertEqual(model.posts.map(\.id), page1IDs)
+        XCTAssertEqual(model.posts.map(\.id), page1IDs.sorted())
         XCTAssertEqual(model.posts.count, SiftAPIClient.defaultFeedLimit)
 
         await model.loadFeed(reset: false)
-        XCTAssertEqual(model.posts.map(\.id), page1IDs + ["p2-1", "p2-2"])
+        XCTAssertEqual(model.posts.map(\.id), page1IDs.sorted() + ["p2-1", "p2-2"])
         XCTAssertNil(model.nextCursor)
         XCTAssertFalse(model.hasMorePages)
 

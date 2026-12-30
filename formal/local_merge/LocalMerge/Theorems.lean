@@ -6,15 +6,24 @@ namespace LocalMerge
 
 theorem mergeBefore_iff (a b : Ranked) :
     mergeBefore a b = true ↔
-      b.post.publishedAt < a.post.publishedAt ∨
-      (a.post.publishedAt = b.post.publishedAt ∧
-        b.post.curatedAt < a.post.curatedAt) ∨
-      (a.post.publishedAt = b.post.publishedAt ∧
-        a.post.curatedAt = b.post.curatedAt ∧ a.offset < b.offset) := by
+      b.post.curatedAt < a.post.curatedAt ∨
+      (a.post.curatedAt = b.post.curatedAt ∧
+        b.post.publishedAt < a.post.publishedAt) ∨
+      (a.post.curatedAt = b.post.curatedAt ∧
+        a.post.publishedAt = b.post.publishedAt ∧ a.post.id < b.post.id) ∨
+      (a.post.curatedAt = b.post.curatedAt ∧
+        a.post.publishedAt = b.post.publishedAt ∧
+        a.post.id = b.post.id ∧ a.offset < b.offset) := by
   simp [mergeBefore, gt_iff_lt]
 
 theorem mergeBefore_irrefl (p : Ranked) : mergeBefore p p = false := by
   simp [mergeBefore, Std.lt_irrefl]
+
+theorem string_lt_asymm {a b : String} (h : a < b) : ¬ b < a :=
+  Std.not_gt_of_lt h
+
+theorem string_lt_irrefl (a : String) : ¬ a < a :=
+  Std.lt_irrefl (a := a)
 
 theorem mergeBefore_asymm {a b : Ranked} (h : mergeBefore a b = true) :
     mergeBefore b a = false := by
@@ -22,22 +31,31 @@ theorem mergeBefore_asymm {a b : Ranked} (h : mergeBefore a b = true) :
   cases hb : mergeBefore b a
   · rfl
   · have hb' := (mergeBefore_iff b a).1 hb
-    rcases h' with hgt | hrest
-    · rcases hb' with hgt' | hrest'
-      · exact (Int.lt_asymm hgt hgt').elim
-      · rcases hrest' with ⟨heq, _⟩ | ⟨heq, _, _⟩
-        · exact (Int.lt_irrefl _ (heq ▸ hgt)).elim
-        · exact (Int.lt_irrefl _ (heq ▸ hgt)).elim
-    · rcases hrest with ⟨heq, hcur⟩ | ⟨heq, hcur, hoff⟩
-      · rcases hb' with hgt' | hrest'
-        · exact (Int.lt_irrefl _ (heq ▸ hgt')).elim
-        · rcases hrest' with ⟨_, hcur'⟩ | ⟨_, hcur', _⟩
-          · exact (Int.lt_asymm hcur hcur').elim
-          · exact (Int.lt_irrefl _ (hcur' ▸ hcur)).elim
-      · rcases hb' with hgt' | hrest'
-        · exact (Int.lt_irrefl _ (heq ▸ hgt')).elim
-        · rcases hrest' with ⟨_, hcur'⟩ | ⟨_, hcur', hoff'⟩
-          · exact (Int.lt_irrefl _ (hcur ▸ hcur')).elim
+    rcases h' with hcur | hrest
+    · rcases hb' with hcur' | hrest'
+      · exact (Int.lt_asymm hcur hcur').elim
+      · rcases hrest' with ⟨heq, _⟩ | ⟨heq, _, _⟩ | ⟨heq, _, _, _⟩
+        · exact (Int.lt_irrefl _ (heq ▸ hcur)).elim
+        · exact (Int.lt_irrefl _ (heq ▸ hcur)).elim
+        · exact (Int.lt_irrefl _ (heq ▸ hcur)).elim
+    · rcases hrest with ⟨heq, hpub⟩ | ⟨heq, hpub, hid⟩ | ⟨heq, hpub, hid, hoff⟩
+      · rcases hb' with hcur' | hrest'
+        · exact (Int.lt_irrefl _ (heq ▸ hcur')).elim
+        · rcases hrest' with ⟨_, hpub'⟩ | ⟨_, hpub', _⟩ | ⟨_, hpub', _, _⟩
+          · exact (Int.lt_asymm hpub hpub').elim
+          · exact (Int.lt_irrefl _ (hpub' ▸ hpub)).elim
+          · exact (Int.lt_irrefl _ (hpub' ▸ hpub)).elim
+      · rcases hb' with hcur' | hrest'
+        · exact (Int.lt_irrefl _ (heq ▸ hcur')).elim
+        · rcases hrest' with ⟨_, hpub'⟩ | ⟨_, hpub', hid'⟩ | ⟨_, hpub', hid', _⟩
+          · exact (Int.lt_irrefl _ (hpub ▸ hpub')).elim
+          · exact (string_lt_asymm hid hid').elim
+          · exact (string_lt_irrefl _ (hid' ▸ hid)).elim
+      · rcases hb' with hcur' | hrest'
+        · exact (Int.lt_irrefl _ (heq ▸ hcur')).elim
+        · rcases hrest' with ⟨_, hpub'⟩ | ⟨_, hpub', hid'⟩ | ⟨_, hpub', hid', hoff'⟩
+          · exact (Int.lt_irrefl _ (hpub ▸ hpub')).elim
+          · exact (string_lt_irrefl _ (hid ▸ hid')).elim
           · exact (Nat.lt_asymm hoff hoff').elim
 
 theorem mergeBefore_trans {a b c : Ranked}
@@ -46,23 +64,33 @@ theorem mergeBefore_trans {a b c : Ranked}
   have hab' := (mergeBefore_iff a b).1 hab
   have hbc' := (mergeBefore_iff b c).1 hbc
   refine (mergeBefore_iff a c).2 ?_
-  rcases hab' with habPub | habRest
-  · rcases hbc' with hbcPub | hbcRest
-    · exact Or.inl (Int.lt_trans hbcPub habPub)
-    · rcases hbcRest with ⟨hbcEq, _⟩ | ⟨hbcEq, _, _⟩
-      · exact Or.inl (hbcEq ▸ habPub)
-      · exact Or.inl (hbcEq ▸ habPub)
-  · rcases habRest with ⟨habEq, habCur⟩ | ⟨habEq, habCur, habOff⟩
-    · rcases hbc' with hbcPub | hbcRest
-      · exact Or.inl (habEq ▸ hbcPub)
-      · rcases hbcRest with ⟨hbcEq, hbcCur⟩ | ⟨hbcEq, hbcCur, _⟩
-        · exact Or.inr (Or.inl ⟨habEq.trans hbcEq, Int.lt_trans hbcCur habCur⟩)
-        · exact Or.inr (Or.inl ⟨habEq.trans hbcEq, hbcCur ▸ habCur⟩)
-    · rcases hbc' with hbcPub | hbcRest
-      · exact Or.inl (habEq ▸ hbcPub)
-      · rcases hbcRest with ⟨hbcEq, hbcCur⟩ | ⟨hbcEq, hbcCur, hbcOff⟩
-        · exact Or.inr (Or.inl ⟨habEq.trans hbcEq, habCur ▸ hbcCur⟩)
-        · exact Or.inr (Or.inr ⟨habEq.trans hbcEq, habCur.trans hbcCur, Nat.lt_trans habOff hbcOff⟩)
+  rcases hab' with habCur | habRest
+  · rcases hbc' with hbcCur | hbcRest
+    · exact Or.inl (Int.lt_trans hbcCur habCur)
+    · rcases hbcRest with ⟨hbcEq, _⟩ | ⟨hbcEq, _, _⟩ | ⟨hbcEq, _, _, _⟩
+      · exact Or.inl (hbcEq ▸ habCur)
+      · exact Or.inl (hbcEq ▸ habCur)
+      · exact Or.inl (hbcEq ▸ habCur)
+  · rcases habRest with ⟨habEq, habPub⟩ | ⟨habEq, habPub, habId⟩ | ⟨habEq, habPub, habId, habOff⟩
+    · rcases hbc' with hbcCur | hbcRest
+      · exact Or.inl (habEq ▸ hbcCur)
+      · rcases hbcRest with ⟨hbcEq, hbcPub⟩ | ⟨hbcEq, hbcPub, _⟩ | ⟨hbcEq, hbcPub, _, _⟩
+        · exact Or.inr (Or.inl ⟨habEq.trans hbcEq, Int.lt_trans hbcPub habPub⟩)
+        · exact Or.inr (Or.inl ⟨habEq.trans hbcEq, hbcPub ▸ habPub⟩)
+        · exact Or.inr (Or.inl ⟨habEq.trans hbcEq, hbcPub ▸ habPub⟩)
+    · rcases hbc' with hbcCur | hbcRest
+      · exact Or.inl (habEq ▸ hbcCur)
+      · rcases hbcRest with ⟨hbcEq, hbcPub⟩ | ⟨hbcEq, hbcPub, hbcId⟩ | ⟨hbcEq, hbcPub, hbcId, _⟩
+        · exact Or.inr (Or.inl ⟨habEq.trans hbcEq, habPub ▸ hbcPub⟩)
+        · exact Or.inr (Or.inr (Or.inl ⟨habEq.trans hbcEq, habPub.trans hbcPub, Std.lt_trans habId hbcId⟩))
+        · exact Or.inr (Or.inr (Or.inl ⟨habEq.trans hbcEq, habPub.trans hbcPub, hbcId ▸ habId⟩))
+    · rcases hbc' with hbcCur | hbcRest
+      · exact Or.inl (habEq ▸ hbcCur)
+      · rcases hbcRest with ⟨hbcEq, hbcPub⟩ | ⟨hbcEq, hbcPub, hbcId⟩ | ⟨hbcEq, hbcPub, hbcId, hbcOff⟩
+        · exact Or.inr (Or.inl ⟨habEq.trans hbcEq, habPub ▸ hbcPub⟩)
+        · exact Or.inr (Or.inr (Or.inl ⟨habEq.trans hbcEq, habPub.trans hbcPub, habId ▸ hbcId⟩))
+        · exact Or.inr (Or.inr (Or.inr
+            ⟨habEq.trans hbcEq, habPub.trans hbcPub, habId.trans hbcId, Nat.lt_trans habOff hbcOff⟩))
 
 theorem mergeLe_eq_true (a b : Ranked) :
     mergeLe a b = true ↔ mergeBefore b a = false := by
@@ -79,6 +107,55 @@ theorem mergeLe_total (a b : Ranked) : (mergeLe a b || mergeLe b a) = true := by
   · have : mergeBefore b a = false := mergeBefore_asymm hab
     simp [mergeLe, hab, this]
 
+theorem mergeBefore_keys_eq {a b : Ranked}
+    (hab : mergeBefore a b = false) (hba : mergeBefore b a = false) :
+    a.post.curatedAt = b.post.curatedAt ∧
+      a.post.publishedAt = b.post.publishedAt ∧
+      a.post.id = b.post.id ∧ a.offset = b.offset := by
+  rcases Int.lt_trichotomy a.post.curatedAt b.post.curatedAt with hc | hc | hc
+  · have : mergeBefore b a = true := (mergeBefore_iff b a).2 (Or.inl hc)
+    simp [hba] at this
+  · rcases Int.lt_trichotomy a.post.publishedAt b.post.publishedAt with hp | hp | hp
+    · have : mergeBefore b a = true :=
+        (mergeBefore_iff b a).2 (Or.inr (Or.inl ⟨hc.symm, hp⟩))
+      simp [hba] at this
+    · rcases Std.lt_trichotomy a.post.id b.post.id with hi | hi | hi
+      · have : mergeBefore a b = true :=
+          (mergeBefore_iff a b).2 (Or.inr (Or.inr (Or.inl ⟨hc, hp, hi⟩)))
+        simp [hab] at this
+      · rcases Nat.lt_trichotomy a.offset b.offset with ho | ho | ho
+        · have : mergeBefore a b = true :=
+            (mergeBefore_iff a b).2 (Or.inr (Or.inr (Or.inr ⟨hc, hp, hi, ho⟩)))
+          simp [hab] at this
+        · exact ⟨hc, hp, hi, ho⟩
+        · have : mergeBefore b a = true :=
+            (mergeBefore_iff b a).2 (Or.inr (Or.inr (Or.inr ⟨hc.symm, hp.symm, hi.symm, ho⟩)))
+          simp [hba] at this
+      · have : mergeBefore b a = true :=
+          (mergeBefore_iff b a).2 (Or.inr (Or.inr (Or.inl ⟨hc.symm, hp.symm, hi⟩)))
+        simp [hba] at this
+    · have : mergeBefore a b = true :=
+        (mergeBefore_iff a b).2 (Or.inr (Or.inl ⟨hc, hp⟩))
+      simp [hab] at this
+  · have : mergeBefore a b = true := (mergeBefore_iff a b).2 (Or.inl hc)
+    simp [hab] at this
+
+theorem mergeBefore_congr_right {a b c : Ranked}
+    (hkeys : a.post.curatedAt = b.post.curatedAt ∧
+      a.post.publishedAt = b.post.publishedAt ∧
+      a.post.id = b.post.id ∧ a.offset = b.offset)
+    (h : mergeBefore c a = true) :
+    mergeBefore c b = true := by
+  have h' := (mergeBefore_iff c a).1 h
+  refine (mergeBefore_iff c b).2 ?_
+  rcases hkeys with ⟨hc, hp, hi, ho⟩
+  rcases h' with hcur | hrest
+  · exact Or.inl (hc ▸ hcur)
+  · rcases hrest with ⟨heq, hpub⟩ | ⟨heq, hpub, hid⟩ | ⟨heq, hpub, hid, hoff⟩
+    · exact Or.inr (Or.inl ⟨heq.trans hc, hp ▸ hpub⟩)
+    · exact Or.inr (Or.inr (Or.inl ⟨heq.trans hc, hpub.trans hp, hi ▸ hid⟩))
+    · exact Or.inr (Or.inr (Or.inr ⟨heq.trans hc, hpub.trans hp, hid.trans hi, ho ▸ hoff⟩))
+
 theorem mergeLe_trans {a b c : Ranked}
     (hab : mergeLe a b = true) (hbc : mergeLe b c = true) :
     mergeLe a c = true := by
@@ -87,57 +164,32 @@ theorem mergeLe_trans {a b c : Ranked}
   refine (mergeLe_eq_true a c).2 ?_
   cases hca : mergeBefore c a
   · rfl
-  · have hcb : mergeBefore c b = true := by
-      have hca' := (mergeBefore_iff c a).1 hca
-      refine (mergeBefore_iff c b).2 ?_
-      rcases hca' with hPub | hRest
-      · rcases Int.lt_trichotomy b.post.publishedAt a.post.publishedAt with ht | ht | ht
-        · exact Or.inl (Int.lt_trans ht hPub)
-        · exact Or.inl (ht ▸ hPub)
-        · have : mergeBefore b a = true := (mergeBefore_iff b a).2 (Or.inl ht)
-          simp [nab] at this
-      · rcases hRest with ⟨hEq, hCur⟩ | ⟨hEq, hCur, hOff⟩
-        · rcases Int.lt_trichotomy b.post.publishedAt a.post.publishedAt with ht | ht | ht
-          · exact Or.inl (hEq ▸ ht)
-          · rcases Int.lt_trichotomy b.post.curatedAt a.post.curatedAt with hc | hc | hc
-            · exact Or.inr (Or.inl ⟨hEq.trans ht.symm, Int.lt_trans hc hCur⟩)
-            · exact Or.inr (Or.inl ⟨hEq.trans ht.symm, hc.symm ▸ hCur⟩)
-            · have : mergeBefore b a = true :=
-                (mergeBefore_iff b a).2 (Or.inr (Or.inl ⟨ht, hc⟩))
-              simp [nab] at this
-          · have : mergeBefore b a = true := (mergeBefore_iff b a).2 (Or.inl ht)
-            simp [nab] at this
-        · rcases Int.lt_trichotomy b.post.publishedAt a.post.publishedAt with ht | ht | ht
-          · exact Or.inl (hEq ▸ ht)
-          · rcases Int.lt_trichotomy b.post.curatedAt a.post.curatedAt with hc | hc | hc
-            · exact Or.inr (Or.inl ⟨hEq.trans ht.symm, hCur ▸ hc⟩)
-            · rcases Nat.lt_trichotomy b.offset a.offset with ho | ho | ho
-              · have : mergeBefore b a = true :=
-                  (mergeBefore_iff b a).2 (Or.inr (Or.inr ⟨ht, hc, ho⟩))
-                simp [nab] at this
-              · exact Or.inr (Or.inr ⟨hEq.trans ht.symm, hCur.trans hc.symm, ho ▸ hOff⟩)
-              · exact Or.inr (Or.inr ⟨hEq.trans ht.symm, hCur.trans hc.symm, Nat.lt_trans hOff ho⟩)
-            · have : mergeBefore b a = true :=
-                (mergeBefore_iff b a).2 (Or.inr (Or.inl ⟨ht, hc⟩))
-              simp [nab] at this
-          · have : mergeBefore b a = true := (mergeBefore_iff b a).2 (Or.inl ht)
-            simp [nab] at this
-    simp [nbc] at hcb
+  · cases hab' : mergeBefore a b
+    · have hkeys := mergeBefore_keys_eq hab' nab
+      have : mergeBefore c b = true := mergeBefore_congr_right hkeys hca
+      simp [nbc] at this
+    · have : mergeBefore c b = true := mergeBefore_trans hca hab'
+      simp [nbc] at this
 
 theorem chronoLe_of_mergeLe {a b : Ranked} (h : mergeLe a b = true) :
     chronoLe a.post b.post = true := by
   have hnba : mergeBefore b a = false := (mergeLe_eq_true a b).1 h
   simp [chronoLe]
-  rcases Int.lt_trichotomy a.post.publishedAt b.post.publishedAt with ht | ht | ht
-  · have : mergeBefore b a = true := (mergeBefore_iff b a).2 (Or.inl ht)
+  rcases Int.lt_trichotomy a.post.curatedAt b.post.curatedAt with hc | hc | hc
+  · have : mergeBefore b a = true := (mergeBefore_iff b a).2 (Or.inl hc)
     simp [hnba] at this
-  · rcases Int.lt_trichotomy a.post.curatedAt b.post.curatedAt with hc | hc | hc
+  · rcases Int.lt_trichotomy a.post.publishedAt b.post.publishedAt with hp | hp | hp
     · have : mergeBefore b a = true :=
-        (mergeBefore_iff b a).2 (Or.inr (Or.inl ⟨ht.symm, hc⟩))
+        (mergeBefore_iff b a).2 (Or.inr (Or.inl ⟨hc.symm, hp⟩))
       simp [hnba] at this
-    · exact Or.inr ⟨ht, Int.le_of_eq hc.symm⟩
-    · exact Or.inr ⟨ht, Int.le_of_lt hc⟩
-  · exact Or.inl ht
+    · rcases Std.lt_trichotomy a.post.id b.post.id with hi | hi | hi
+      · exact Or.inr (Or.inr ⟨hc, hp, Std.le_of_lt hi⟩)
+      · exact Or.inr (Or.inr ⟨hc, hp, Std.le_of_eq hi⟩)
+      · have : mergeBefore b a = true :=
+          (mergeBefore_iff b a).2 (Or.inr (Or.inr (Or.inl ⟨hc.symm, hp.symm, hi⟩)))
+        simp [hnba] at this
+    · exact Or.inr (Or.inl ⟨hc, hp⟩)
+  · exact Or.inl hc
 
 /-! ### Sort -/
 
