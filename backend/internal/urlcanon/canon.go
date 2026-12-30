@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 var trackingParams = map[string]struct{}{
@@ -70,6 +71,9 @@ func Canonicalize(raw string) (string, error) {
 	host = strings.TrimRight(host, ".")
 	if host == "" {
 		return "", fmt.Errorf("url host is required")
+	}
+	if !utf8.ValidString(host) {
+		return "", fmt.Errorf("url host is not valid utf-8")
 	}
 
 	port := u.Port()

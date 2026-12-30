@@ -410,10 +410,7 @@ public final class SettingsStore: @unchecked Sendable {
     /// up new rules such as X status URLs collapsing onto `/i/status/<id>`.
     /// Non-canonicalizable values are kept as stored.
     private static func recanonicalizedDismissedURL(_ raw: String) -> String {
-        guard let url = URL(string: raw), let canonical = CanonicalURL.key(for: url) else {
-            return raw
-        }
-        return canonical
+        CanonicalURL.key(parsing: raw) ?? raw
     }
 
     @discardableResult

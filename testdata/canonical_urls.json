@@ -548,7 +548,7 @@
       "canonical": "https://K.example.com/a"
     },
     {
-      "name": "percent-decodes multi-byte utf-8 host and keeps lookalike I",
+      "name": "percent-decodes multi-byte utf-8 host",
       "category": "non-ascii-host",
       "input": "https://ex%C3%A4mple.com/Path",
       "canonical": "https://exämple.com/Path"
@@ -582,6 +582,42 @@
       "category": "non-ascii-host",
       "input": "https://example.com/%C4%B0",
       "canonical": "https://example.com/%C4%B0"
+    },
+    {
+      "name": "keeps invalid utf-8 path bytes",
+      "category": "non-ascii-host",
+      "input": "https://example.com/%C3",
+      "canonical": "https://example.com/%C3"
+    },
+    {
+      "name": "keeps unicode host with non-default port",
+      "category": "non-ascii-host",
+      "input": "https://exämple.com:8443/a",
+      "canonical": "https://exämple.com:8443/a"
+    },
+    {
+      "name": "keeps ipv6 host and strips default port",
+      "category": "non-ascii-host",
+      "input": "http://[::1]:80/path/",
+      "canonical": "http://[::1]/path"
+    },
+    {
+      "name": "rejects invalid utf-8 host",
+      "category": "non-ascii-host",
+      "input": "https://%C3.com/a",
+      "canonical": null
+    },
+    {
+      "name": "rejects ascii percent-escape in host",
+      "category": "non-ascii-host",
+      "input": "https://%41.com/a",
+      "canonical": null
+    },
+    {
+      "name": "rejects encoded space in host",
+      "category": "non-ascii-host",
+      "input": "https://%20x.com/jack/status/20",
+      "canonical": null
     }
   ]
 }

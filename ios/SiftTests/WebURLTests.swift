@@ -66,7 +66,9 @@ final class WebURLTests: XCTestCase {
     func testNormalizedHostUsesASCIILowercasingAndScalarDotTrimming() {
         XCTAssertEqual(WebURL.normalizedHost("Example.COM."), "example.com")
         XCTAssertEqual(WebURL.normalizedHost("EXAMPLE.com.."), "example.com")
-        XCTAssertEqual(WebURL.normalizedHost("  Twitter.COM  "), "twitter.com")
+        XCTAssertNil(WebURL.normalizedHost("  Twitter.COM  "))
+        XCTAssertNil(WebURL.normalizedHost("x.com "))
+        XCTAssertNil(WebURL.normalizedHost(" x.com"))
         XCTAssertEqual(WebURL.normalizedHost("TWİTTER.com"), "twİtter.com")
         XCTAssertEqual(WebURL.normalizedHost("twİtter.com"), "twİtter.com")
         XCTAssertEqual(WebURL.normalizedHost("K.example.com"), "K.example.com")

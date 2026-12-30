@@ -42,15 +42,19 @@ public enum WebURL {
         return httpURL(from: url)
     }
 
-    /// ASCII-only host normalization: trim whitespace, lowercase A–Z only, and
-    /// strip trailing dots on Unicode scalars so lookalike characters such as
-    /// U+0130 and U+212A never fold onto ASCII letters and combining marks
-    /// cannot fuse with `.`.
+    /// ASCII-only host normalization: lowercase A–Z only and strip trailing
+    /// dots on Unicode scalars so lookalike characters such as U+0130 and
+    /// U+212A never fold onto ASCII letters and combining marks cannot fuse
+    /// with `.`. Whitespace and control characters are rejected.
     public static func normalizedHost(_ host: String) -> String? {
-        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !host.isEmpty else { return nil }
+        if host.unicodeScalars.contains(where: { scalar in
+            scalar.value <= 32 || scalar.value == 127
+        }) {
+            return nil
+        }
 
-        var scalars = Array(trimmed.unicodeScalars)
+        var scalars = Array(host.unicodeScalars)
         for index in scalars.indices {
             let value = scalars[index].value
             if value >= 65 && value <= 90 {
