@@ -138,21 +138,23 @@ public enum CanonicalURL {
     }
 
     private static func xStatusID(_ path: String) -> String? {
-        var normalized = path.isEmpty ? "/" : path
-        while normalized.count > 1, normalized.hasSuffix("/") {
-            normalized.removeLast()
+        // Operate on Unicode scalars so a combining mark after "/" cannot fuse
+        // with the slash into one Character and diverge from Go and Lean.
+        var scalars = Array((path.isEmpty ? "/" : path).unicodeScalars)
+        while scalars.count > 1, scalars.last == "/" {
+            scalars.removeLast()
         }
-        guard normalized.hasPrefix("/") else { return nil }
-        let parts = normalized.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard scalars.first == "/" else { return nil }
+        let parts = splitPathSegments(scalars.dropFirst())
         switch parts.count {
         case 3:
-            if !parts[0].isEmpty, parts[1].lowercased() == "status", isTweetID(parts[2]) {
+            if !parts[0].isEmpty, asciiEqualFold(parts[1], "status"), isTweetID(parts[2]) {
                 return parts[2]
             }
         case 4:
-            if parts[0].lowercased() == "i",
-               parts[1].lowercased() == "web",
-               parts[2].lowercased() == "status",
+            if asciiEqualFold(parts[0], "i"),
+               asciiEqualFold(parts[1], "web"),
+               asciiEqualFold(parts[2], "status"),
                isTweetID(parts[3]) {
                 return parts[3]
             }
@@ -162,10 +164,44 @@ public enum CanonicalURL {
         return nil
     }
 
+    private static func splitPathSegments(_ scalars: ArraySlice<Unicode.Scalar>) -> [String] {
+        var parts: [String] = []
+        var current = String.UnicodeScalarView()
+        for scalar in scalars {
+            if scalar == "/" {
+                parts.append(String(current))
+                current = String.UnicodeScalarView()
+            } else {
+                current.append(scalar)
+            }
+        }
+        parts.append(String(current))
+        return parts
+    }
+
+    /// ASCII-only case fold so Unicode letters such as U+017F never match
+    /// `status` / `i` / `web`.
+    private static func asciiEqualFold(_ value: String, _ asciiLower: String) -> Bool {
+        let left = Array(value.unicodeScalars)
+        let right = Array(asciiLower.unicodeScalars)
+        guard left.count == right.count else { return false }
+        for index in left.indices {
+            var scalar = left[index].value
+            if scalar >= 65 && scalar <= 90 {
+                scalar += 32
+            }
+            if scalar != right[index].value {
+                return false
+            }
+        }
+        return true
+    }
+
     /// Non-empty ASCII digit string whose length fits a uint64 snowflake id.
     private static func isTweetID(_ id: String) -> Bool {
-        guard !id.isEmpty, id.count <= 20 else { return false }
-        return id.unicodeScalars.allSatisfy { scalar in
+        let scalars = Array(id.unicodeScalars)
+        guard !scalars.isEmpty, scalars.count <= 20 else { return false }
+        return scalars.allSatisfy { scalar in
             scalar.value >= 48 && scalar.value <= 57
         }
     }

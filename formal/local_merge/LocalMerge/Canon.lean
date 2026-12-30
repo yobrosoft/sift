@@ -220,6 +220,16 @@ def containsSlash (s : String) : Bool :=
 def isAsciiDigitChar (c : Char) : Bool :=
   '0' ≤ c && c ≤ '9'
 
+/-- ASCII-only lowercase so Unicode letters such as U+017F never match `status`. -/
+def asciiLowerChar (c : Char) : Char :=
+  if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+
+def asciiLower (s : String) : String :=
+  String.ofList (s.toList.map asciiLowerChar)
+
+def asciiEqualFold (s t : String) : Bool :=
+  asciiLower s == asciiLower t
+
 /-- Non-empty ASCII digit string whose length fits a uint64 snowflake id. -/
 def isTweetID (id : String) : Bool :=
   let n := id.length
@@ -244,12 +254,12 @@ def xStatusID (path : String) : Option String :=
   else
     match ((normalized.drop 1).toString.splitOn "/") with
     | [handle, status, id] =>
-      if !handle.isEmpty && status.toLower == "status" && isTweetID id then
+      if !handle.isEmpty && asciiEqualFold status "status" && isTweetID id then
         some id
       else
         none
     | [i, web, status, id] =>
-      if i.toLower == "i" && web.toLower == "web" && status.toLower == "status" && isTweetID id then
+      if asciiEqualFold i "i" && asciiEqualFold web "web" && asciiEqualFold status "status" && isTweetID id then
         some id
       else
         none

@@ -468,6 +468,54 @@
       "category": "x-status-edge",
       "input": "https://x.com/jack/status/123456789012345678901",
       "canonical": "https://x.com/jack/status/123456789012345678901"
+    },
+    {
+      "name": "does not treat unicode long s as status",
+      "category": "x-status-edge",
+      "input": "https://x.com/jack/%C5%BFtatus/20",
+      "canonical": "https://x.com/jack/%C5%BFtatus/20"
+    },
+    {
+      "name": "rewrites combining-mark handle status urls by tweet id",
+      "category": "x-status-edge",
+      "input": "https://x.com/%CC%81jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "leaves unicode digit status ids untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/jack/status/%D9%A1%D9%A2",
+      "canonical": "https://x.com/jack/status/%D9%A1%D9%A2"
+    },
+    {
+      "name": "leaves double leading slash status paths untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com//jack/status/20",
+      "canonical": "https://x.com//jack/status/20"
+    },
+    {
+      "name": "strips trailing slash on i/web/status urls",
+      "category": "x-status-edge",
+      "input": "https://x.com/i/web/status/20/",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "leaves http urls with https default port untouched",
+      "category": "x-status-edge",
+      "input": "http://x.com:443/jack/status/20",
+      "canonical": "http://x.com:443/jack/status/20"
+    },
+    {
+      "name": "leaves status urls missing a handle untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/status/20",
+      "canonical": "https://x.com/status/20"
+    },
+    {
+      "name": "leaves extra status path segments untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/a/b/status/20",
+      "canonical": "https://x.com/a/b/status/20"
     }
   ]
 }

@@ -72,6 +72,16 @@ func TestCanonicalize(t *testing.T) {
 			want: "https://x.com:8080/jack/status/20",
 		},
 		{
+			name: "does not unicode-fold long s into status",
+			in:   "https://x.com/jack/%C5%BFtatus/20",
+			want: "https://x.com/jack/%C5%BFtatus/20",
+		},
+		{
+			name: "rewrites combining-mark handles by tweet id",
+			in:   "https://x.com/%CC%81jack/status/20",
+			want: "https://x.com/i/status/20",
+		},
+		{
 			name: "percent-decodes slash in path",
 			in:   "https://example.com/a%2Fb",
 			want: "https://example.com/a/b",
