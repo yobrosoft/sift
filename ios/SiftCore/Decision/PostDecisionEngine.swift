@@ -280,9 +280,11 @@ public enum LocalPostID {
 public enum LocalPostMerge {
     /// Combines backend and on-device posts, dropping local duplicates of a
     /// backend `id` or canonical URL. The merged list is newest first by
-    /// `curatedAt`, then `publishedAt`, then `id` ascending, matching the
-    /// backend's `curated_at` feed order so newly curated posts land at the top
-    /// even when their `publishedAt` is hours or days old.
+    /// `curatedAt`, then `publishedAt`, then `id` ascending, so newly curated
+    /// posts land at the top even when their `publishedAt` is hours or days old.
+    /// Backend pages are ordered by `curated_at` descending; this local merge
+    /// uses the same primary key, with `publishedAt` and ascending `id` as
+    /// deterministic tie-breakers.
     ///
     /// `Post.publishedAt` is a required `Date`. Candidates that arrive without
     /// a publish time store `publishedAt == curatedAt` before they reach merge.

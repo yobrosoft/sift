@@ -1,6 +1,4 @@
-#if canImport(CryptoKit)
 import CryptoKit
-#endif
 import Foundation
 
 public struct AppSettings: Equatable, Sendable {
@@ -734,13 +732,8 @@ private final class DebouncedSnapshotFileStore: @unchecked Sendable {
     static func fileName(forUserID userID: String) -> String? {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        #if canImport(CryptoKit)
         let digest = SHA256.hash(data: Data(trimmed.utf8))
         return digest.map { String(format: "%02x", $0) }.joined() + ".json"
-        #else
-        // Linux package tests do not ship CryptoKit; keep a portable fallback there.
-        return LocalPostID.sha256Hex(trimmed) + ".json"
-        #endif
     }
 
     func localPosts(forUserID userID: String) -> [Post] {
@@ -865,7 +858,7 @@ private final class DebouncedSnapshotFileStore: @unchecked Sendable {
                 return
             }
             guard !Task.isCancelled else { return }
-            self?.ioQueue.async { [weak self] in
+            self?.ioQueue.async {
                 self?.writeIfCurrent(key: key, generation: generation)
             }
         }

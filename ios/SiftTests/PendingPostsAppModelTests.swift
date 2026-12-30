@@ -172,6 +172,65 @@ final class PendingPostsAppModelTests: XCTestCase {
         XCTAssertEqual(model.feedState, .loaded)
     }
 
+    func testPullToRefreshDoesNotApplyPendingPostsAfterSignOut() async throws {
+        let holdFeed = DispatchSemaphore(value: 0)
+        let feedStarted = expectation(description: "pull feed request started")
+        var holdNextFeed = false
+        MockURLProtocol.onRequestStarted = { request in
+            if holdNextFeed, request.url?.path == "/v1/feed" {
+                feedStarted.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/feed" {
+                if holdNextFeed {
+                    return .init(
+                        status: 200,
+                        headers: ["Content-Type": "application/json"],
+                        body: Data(Self.feedJSON(ids: ["existing"]).utf8),
+                        hold: holdFeed
+                    )
+                }
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(Self.feedJSON(ids: ["existing"]).utf8)
+                )
+            }
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"instructions":"from server","updated_at":null,"last_refresh_requested_at":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model)
+        await model.loadFeed(reset: true)
+        await model.loadInstructions()
+        model.pendingPosts = [
+            Self.makePost(
+                id: "pending-local",
+                curatedAt: Date(timeIntervalSince1970: 1_798_400_000)
+            )
+        ]
+
+        holdNextFeed = true
+        let pull = Task { await model.refreshFeedFromPull() }
+        await fulfillment(of: [feedStarted], timeout: 2)
+        await model.signOut()
+        holdFeed.signal()
+        await pull.value
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertTrue(model.pendingPosts.isEmpty)
+        XCTAssertEqual(model.feedState, .idle)
+    }
+
     func testApplyPendingPostsEnforcesTwoHundredPostCap() async throws {
         MockURLProtocol.setHandler { request in
             if request.url?.path == "/v1/feed" {

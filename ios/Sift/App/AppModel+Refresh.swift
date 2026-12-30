@@ -130,8 +130,20 @@ extension AppModel {
             return
         }
         let refreshAlreadyLocked = isRefreshLocked
+        let session = settingsGeneration
+        let auth = authGeneration
         await loadFeed(reset: true)
+        guard !Task.isCancelled,
+              session == settingsGeneration,
+              auth == authGeneration,
+              isSignedIn
+        else { return }
         applyPendingPosts()
+        guard !Task.isCancelled,
+              session == settingsGeneration,
+              auth == authGeneration,
+              isSignedIn
+        else { return }
         await loadInstructions()
         // Finish the pull gesture after the cached feed reload; curate in the background.
         if !refreshAlreadyLocked, !isRefreshLocked {
