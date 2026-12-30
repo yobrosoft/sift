@@ -217,7 +217,7 @@ final class XSourceWiringTests: XCTestCase {
         let secrets = InMemorySecretStore()
         let stateStore = InMemoryXFetchStateStore()
         let persistence = InMemorySettingsPersistence()
-        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let store = SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let stale = Self.candidate(
             title: "Stale X post",
             url: "https://x.com/openai/status/1",
@@ -278,7 +278,7 @@ final class XSourceWiringTests: XCTestCase {
     func testAccountSwitchDoesNotReuseAnotherUsersTokenOrNotice() async throws {
         let secrets = InMemorySecretStore()
         let persistence = InMemorySettingsPersistence()
-        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let store = SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let fetcher = XWiringFeedSourceFetcher()
         let model = AppModel(
             settingsStore: store,
@@ -340,7 +340,7 @@ final class XSourceWiringTests: XCTestCase {
         let stateStore = InMemoryXFetchStateStore()
         let persistence = InMemorySettingsPersistence()
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: persistence),
+            settingsStore: SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets,
             session: MockURLProtocol.makeSession(),
             xFetchStateStore: stateStore,
@@ -389,7 +389,7 @@ final class XSourceWiringTests: XCTestCase {
         )
         let persistence = InMemorySettingsPersistence()
         let secrets = InMemorySecretStore()
-        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let store = SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let model = AppModel(
             settingsStore: store,
             secrets: secrets,
@@ -442,7 +442,7 @@ final class XSourceWiringTests: XCTestCase {
             userID: "joel"
         )
         let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
-        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let store = SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         store.saveLastXRefreshAt(Date(timeIntervalSince1970: 1_800_000_000), forUserID: "joel")
         let model = AppModel(
             settingsStore: store,
@@ -485,7 +485,7 @@ final class XSourceWiringTests: XCTestCase {
         let secrets = InMemorySecretStore()
         let stateStore = InMemoryXFetchStateStore()
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets,
             session: MockURLProtocol.makeSession(),
             xFetchStateStore: stateStore,
@@ -517,7 +517,7 @@ final class XSourceWiringTests: XCTestCase {
     func testSaveXBearerTokenReturnsFalseOnFailureAndTrueOnSuccess() async throws {
         let secrets = InMemorySecretStore()
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets,
             session: MockURLProtocol.makeSession(),
             feedSourceFetcher: XWiringFeedSourceFetcher(),
@@ -548,7 +548,7 @@ final class XSourceWiringTests: XCTestCase {
 
         let failing = FailingXTokenSecretStore()
         let failingModel = AppModel(
-            settingsStore: SettingsStore(secrets: failing, persistence: InMemorySettingsPersistence()),
+            settingsStore: SettingsStore(secrets: failing, persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: failing,
             session: MockURLProtocol.makeSession(),
             feedSourceFetcher: XWiringFeedSourceFetcher(),
@@ -568,7 +568,7 @@ final class XSourceWiringTests: XCTestCase {
     func testCadencePersistsPerUser() async throws {
         let persistence = InMemorySettingsPersistence()
         let secrets = InMemorySecretStore()
-        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let store = SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         store.saveXRefreshCadence(.eightHours, forUserID: "user-a")
         store.saveXRefreshCadence(.manualOnly, forUserID: "user-b")
         XCTAssertEqual(store.xRefreshCadence(forUserID: "user-a"), .eightHours)
@@ -642,7 +642,7 @@ final class XSourceWiringTests: XCTestCase {
     ) async throws -> AppModel {
         let persistence = InMemorySettingsPersistence()
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: persistence),
+            settingsStore: SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets,
             session: MockURLProtocol.makeSession(),
             feedSourceFetcher: fetcher,

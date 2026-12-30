@@ -23,7 +23,9 @@ final class KeychainStoreTests: XCTestCase {
         let secrets = InMemorySecretStore()
         let store = SettingsStore(
             secrets: secrets,
-            persistence: UserDefaultsSettingsPersistence(defaults: defaults)
+            persistence: UserDefaultsSettingsPersistence(defaults: defaults),
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
         )
 
         try store.save(AppSettings(baseURLString: "https://sift.example.com"))
@@ -41,7 +43,7 @@ final class KeychainStoreTests: XCTestCase {
 
     func testSavingBaseURLDoesNotWriteTokens() throws {
         let secrets = InMemorySecretStore()
-        let store = SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence())
+        let store = SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         try store.save(AppSettings(baseURLString: "https://sift.example.com"))
         XCTAssertNil(try secrets.string(for: SettingsStore.legacyAPIKeyAccount))
         XCTAssertEqual(try store.load().baseURLString, "https://sift.example.com")

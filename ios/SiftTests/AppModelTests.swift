@@ -51,7 +51,7 @@ final class AppModelTests: XCTestCase {
 
         let secrets = InMemorySecretStore()
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
         )
@@ -96,7 +96,7 @@ final class AppModelTests: XCTestCase {
         try secrets.set("refresh-1", for: AuthSessionManager.refreshTokenAccount)
         let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: persistence),
+            settingsStore: SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
         )
@@ -130,7 +130,9 @@ final class AppModelTests: XCTestCase {
         let model = AppModel(
             settingsStore: SettingsStore(
                 secrets: secrets,
-                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test")
+                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test"),
+                storageDirectory: makeTestSnapshotDirectory(),
+                debounceInterval: 0
             ),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
@@ -158,7 +160,7 @@ final class AppModelTests: XCTestCase {
 
         let secrets = InMemorySecretStore()
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
         )
@@ -209,7 +211,7 @@ final class AppModelTests: XCTestCase {
 
         let secrets = InMemorySecretStore()
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
         )

@@ -640,7 +640,7 @@ final class DismissalCanonicalURLTests: XCTestCase {
 
     func testDismissedCanonicalURLsPersistCapDecodeLegacyAndIsolateByUser() async throws {
         let persistence = InMemorySettingsPersistence()
-        let store = SettingsStore(persistence: persistence)
+        let store = SettingsStore(persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let secrets = InMemorySecretStore()
         let model = makeModel(settingsStore: store, secrets: secrets)
         try await signIn(model, userID: "joel")
@@ -709,7 +709,7 @@ final class DismissalCanonicalURLTests: XCTestCase {
 
     func testLegacyHandleStatusDismissalsRecanonicalizeOnLoad() async throws {
         let persistence = InMemorySettingsPersistence()
-        let store = SettingsStore(persistence: persistence)
+        let store = SettingsStore(persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let legacy = Data(#"{"events":[],"leads":[],"dismissedPostIDs":[],"dismissedCanonicalURLs":["https://x.com/jack/status/20","https://twitter.com/jack/status/20/","not-a-url"]}"#.utf8)
         persistence.setEngagementData(legacy, forUserID: "joel")
 
@@ -745,7 +745,9 @@ final class DismissalCanonicalURLTests: XCTestCase {
         return AppModel(
             settingsStore: settingsStore ?? SettingsStore(
                 secrets: secrets,
-                persistence: InMemorySettingsPersistence()
+                persistence: InMemorySettingsPersistence(),
+                storageDirectory: makeTestSnapshotDirectory(),
+                debounceInterval: 0
             ),
             secrets: secrets,
             session: MockURLProtocol.makeSession(),

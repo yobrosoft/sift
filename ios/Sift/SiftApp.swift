@@ -19,6 +19,9 @@ struct SiftApp: App {
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             model.setScenePhaseActive(phase == .active)
+            if phase == .background {
+                model.flushPendingPersistence()
+            }
             if phase != .active {
                 BackgroundAppRefresh.scheduleNext()
             }

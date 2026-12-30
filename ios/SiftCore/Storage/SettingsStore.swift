@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct AppSettings: Equatable, Sendable {
@@ -37,19 +38,34 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
     public static let lastXRefreshAtKeyPrefix = "sift.xLastRefreshAt."
 
     private let defaults: UserDefaults
+    private let lock = NSLock()
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
     }
 
     public var baseURLString: String {
-        get { defaults.string(forKey: Self.baseURLKey) ?? "" }
-        set { defaults.set(newValue, forKey: Self.baseURLKey) }
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return defaults.string(forKey: Self.baseURLKey) ?? ""
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            defaults.set(newValue, forKey: Self.baseURLKey)
+        }
     }
 
     public var decisionModelModeRawValue: String? {
-        get { defaults.string(forKey: Self.decisionModelModeKey) }
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return defaults.string(forKey: Self.decisionModelModeKey)
+        }
         set {
+            lock.lock()
+            defer { lock.unlock() }
             if let newValue {
                 defaults.set(newValue, forKey: Self.decisionModelModeKey)
             } else {
@@ -80,11 +96,15 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
 
     public func feedSourcesData(forUserID userID: String) -> Data? {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.feedSourcesKeyPrefix) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         return defaults.data(forKey: key)
     }
 
     public func setFeedSourcesData(_ data: Data?, forUserID userID: String) {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.feedSourcesKeyPrefix) else { return }
+        lock.lock()
+        defer { lock.unlock() }
         if let data {
             defaults.set(data, forKey: key)
         } else {
@@ -94,11 +114,15 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
 
     public func localPostsData(forUserID userID: String) -> Data? {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.localPostsKeyPrefix) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         return defaults.data(forKey: key)
     }
 
     public func setLocalPostsData(_ data: Data?, forUserID userID: String) {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.localPostsKeyPrefix) else { return }
+        lock.lock()
+        defer { lock.unlock() }
         if let data {
             defaults.set(data, forKey: key)
         } else {
@@ -108,11 +132,15 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
 
     public func engagementData(forUserID userID: String) -> Data? {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.engagementKeyPrefix) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         return defaults.data(forKey: key)
     }
 
     public func setEngagementData(_ data: Data?, forUserID userID: String) {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.engagementKeyPrefix) else { return }
+        lock.lock()
+        defer { lock.unlock() }
         if let data {
             defaults.set(data, forKey: key)
         } else {
@@ -122,11 +150,15 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
 
     public func xRefreshCadenceRawValue(forUserID userID: String) -> String? {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.xRefreshCadenceKeyPrefix) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         return defaults.string(forKey: key)
     }
 
     public func setXRefreshCadenceRawValue(_ rawValue: String?, forUserID userID: String) {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.xRefreshCadenceKeyPrefix) else { return }
+        lock.lock()
+        defer { lock.unlock() }
         if let rawValue {
             defaults.set(rawValue, forKey: key)
         } else {
@@ -136,12 +168,16 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
 
     public func lastXRefreshAt(forUserID userID: String) -> Date? {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.lastXRefreshAtKeyPrefix) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         guard defaults.object(forKey: key) != nil else { return nil }
         return Date(timeIntervalSince1970: defaults.double(forKey: key))
     }
 
     public func setLastXRefreshAt(_ date: Date?, forUserID userID: String) {
         guard let key = Self.storageKey(forUserID: userID, prefix: Self.lastXRefreshAtKeyPrefix) else { return }
+        lock.lock()
+        defer { lock.unlock() }
         if let date {
             defaults.set(date.timeIntervalSince1970, forKey: key)
         } else {
@@ -157,13 +193,40 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
 }
 
 public final class InMemorySettingsPersistence: SettingsPersisting {
-    public var baseURLString: String
-    public var decisionModelModeRawValue: String?
-    public var feedSourcesByUserID: [String: Data]
-    public var localPostsByUserID: [String: Data]
-    public var engagementByUserID: [String: Data]
-    public var xRefreshCadenceByUserID: [String: String]
-    public var lastXRefreshAtByUserID: [String: Date]
+    private let lock = NSLock()
+    private var storedBaseURLString: String
+    private var storedDecisionModelModeRawValue: String?
+    private var feedSourcesByUserID: [String: Data]
+    private var localPostsByUserID: [String: Data]
+    private var engagementByUserID: [String: Data]
+    private var xRefreshCadenceByUserID: [String: String]
+    private var lastXRefreshAtByUserID: [String: Date]
+
+    public var baseURLString: String {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedBaseURLString
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            storedBaseURLString = newValue
+        }
+    }
+
+    public var decisionModelModeRawValue: String? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedDecisionModelModeRawValue
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            storedDecisionModelModeRawValue = newValue
+        }
+    }
 
     public init(
         baseURLString: String = "",
@@ -174,8 +237,8 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
         xRefreshCadenceByUserID: [String: String] = [:],
         lastXRefreshAtByUserID: [String: Date] = [:]
     ) {
-        self.baseURLString = baseURLString
-        self.decisionModelModeRawValue = decisionModelModeRawValue
+        self.storedBaseURLString = baseURLString
+        self.storedDecisionModelModeRawValue = decisionModelModeRawValue
         self.feedSourcesByUserID = feedSourcesByUserID
         self.localPostsByUserID = localPostsByUserID
         self.engagementByUserID = engagementByUserID
@@ -186,12 +249,16 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
     public func feedSourcesData(forUserID userID: String) -> Data? {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         return feedSourcesByUserID[trimmed]
     }
 
     public func setFeedSourcesData(_ data: Data?, forUserID userID: String) {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
         if let data {
             feedSourcesByUserID[trimmed] = data
         } else {
@@ -202,12 +269,16 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
     public func localPostsData(forUserID userID: String) -> Data? {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         return localPostsByUserID[trimmed]
     }
 
     public func setLocalPostsData(_ data: Data?, forUserID userID: String) {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
         if let data {
             localPostsByUserID[trimmed] = data
         } else {
@@ -218,12 +289,16 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
     public func engagementData(forUserID userID: String) -> Data? {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         return engagementByUserID[trimmed]
     }
 
     public func setEngagementData(_ data: Data?, forUserID userID: String) {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
         if let data {
             engagementByUserID[trimmed] = data
         } else {
@@ -234,12 +309,16 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
     public func xRefreshCadenceRawValue(forUserID userID: String) -> String? {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         return xRefreshCadenceByUserID[trimmed]
     }
 
     public func setXRefreshCadenceRawValue(_ rawValue: String?, forUserID userID: String) {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
         if let rawValue {
             xRefreshCadenceByUserID[trimmed] = rawValue
         } else {
@@ -250,12 +329,16 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
     public func lastXRefreshAt(forUserID userID: String) -> Date? {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
         return lastXRefreshAtByUserID[trimmed]
     }
 
     public func setLastXRefreshAt(_ date: Date?, forUserID userID: String) {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
         if let date {
             lastXRefreshAtByUserID[trimmed] = date
         } else {
@@ -266,20 +349,85 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
 
 public final class SettingsStore: @unchecked Sendable {
     public static let legacyAPIKeyAccount = "sift.apiKey"
+    public static let defaultSnapshotDebounceInterval: TimeInterval = 1.5
+
+    public static var defaultSnapshotStorageDirectory: URL {
+        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return root.appendingPathComponent("Sift", isDirectory: true)
+    }
 
     private let persistence: SettingsPersisting
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
-    private let postEncoder = JSONEncoder.sift
-    private let postDecoder = JSONDecoder.sift
+    private let snapshots: DebouncedSnapshotFileStore
 
-    public init(persistence: SettingsPersisting) {
+    public init(
+        persistence: SettingsPersisting,
+        storageDirectory: URL = SettingsStore.defaultSnapshotStorageDirectory,
+        debounceInterval: TimeInterval = SettingsStore.defaultSnapshotDebounceInterval
+    ) {
         self.persistence = persistence
+        self.snapshots = DebouncedSnapshotFileStore(
+            storageDirectory: storageDirectory,
+            debounceInterval: debounceInterval,
+            persistence: persistence
+        )
     }
 
-    public init(secrets: SecretStore, persistence: SettingsPersisting) {
+    public init(
+        secrets: SecretStore,
+        persistence: SettingsPersisting,
+        storageDirectory: URL = SettingsStore.defaultSnapshotStorageDirectory,
+        debounceInterval: TimeInterval = SettingsStore.defaultSnapshotDebounceInterval
+    ) {
         self.persistence = persistence
+        self.snapshots = DebouncedSnapshotFileStore(
+            storageDirectory: storageDirectory,
+            debounceInterval: debounceInterval,
+            persistence: persistence
+        )
         try? secrets.remove(account: Self.legacyAPIKeyAccount)
+    }
+
+    /// Writes any pending local-post and engagement snapshots immediately.
+    public func flushPendingWrites() {
+        snapshots.flushPendingWrites()
+    }
+
+    func deleteLocalPosts(forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        snapshots.delete(.localPosts, userID: trimmed)
+    }
+
+    func deleteEngagementSnapshot(forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        snapshots.delete(.engagement, userID: trimmed)
+    }
+
+    /// Deterministic on-disk filename for a user snapshot. The digest keeps
+    /// arbitrary user IDs from affecting the path.
+    public static func snapshotFileName(forUserID userID: String) -> String? {
+        DebouncedSnapshotFileStore.fileName(forUserID: userID)
+    }
+
+    public var snapshotDiskWriteCountForTesting: Int {
+        snapshots.diskWriteCountForTesting
+    }
+
+    public var engagementSnapshotSaveCountForTesting: Int {
+        snapshots.engagementSaveCountForTesting
+    }
+
+    var snapshotWriteDelayForTesting: TimeInterval {
+        get { snapshots.writeDelayForTesting }
+        set { snapshots.writeDelayForTesting = newValue }
+    }
+
+    var hasPendingSnapshotWritesForTesting: Bool {
+        snapshots.hasPendingWrites
     }
 
     public func load() throws -> AppSettings {
@@ -317,33 +465,28 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func localPosts(forUserID userID: String) -> [Post] {
-        guard let data = persistence.localPostsData(forUserID: userID), !data.isEmpty else {
-            return []
-        }
-        return decodeLocalPosts(from: data)
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        return snapshots.localPosts(forUserID: trimmed)
     }
 
     public func saveLocalPosts(_ posts: [Post], forUserID userID: String) throws {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let bounded = Array(posts.prefix(DecisionEngineLimits.maxLocalPosts))
-        persistence.setLocalPostsData(try postEncoder.encode(bounded), forUserID: trimmed)
+        snapshots.saveLocalPosts(bounded, forUserID: trimmed)
     }
 
     public func engagementSnapshot(forUserID userID: String) -> EngagementSnapshot {
-        guard let data = persistence.engagementData(forUserID: userID), !data.isEmpty else {
-            return .empty
-        }
-        guard let decoded = try? postDecoder.decode(EngagementSnapshot.self, from: data) else {
-            return .empty
-        }
-        return Self.bounded(decoded)
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .empty }
+        return snapshots.engagementSnapshot(forUserID: trimmed)
     }
 
     public func saveEngagementSnapshot(_ snapshot: EngagementSnapshot, forUserID userID: String) throws {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        persistence.setEngagementData(try postEncoder.encode(Self.bounded(snapshot)), forUserID: trimmed)
+        snapshots.saveEngagementSnapshot(Self.bounded(snapshot), forUserID: trimmed)
     }
 
     public func xRefreshCadence(forUserID userID: String) -> XRefreshCadence {
@@ -491,13 +634,6 @@ public final class SettingsStore: @unchecked Sendable {
         }
         return []
     }
-
-    private func decodeLocalPosts(from data: Data) -> [Post] {
-        if let decoded = try? postDecoder.decode([LossyPost].self, from: data) {
-            return Array(decoded.compactMap(\.value).prefix(DecisionEngineLimits.maxLocalPosts))
-        }
-        return []
-    }
 }
 
 private struct LossyFeedSource: Decodable {
@@ -513,5 +649,409 @@ private struct LossyPost: Decodable {
 
     init(from decoder: Decoder) throws {
         value = try? Post(from: decoder)
+    }
+}
+
+/// File-backed local-post and engagement snapshots with a read-through cache
+/// and coalesced, generation-checked disk writes.
+private final class DebouncedSnapshotFileStore: @unchecked Sendable {
+    enum Kind: String {
+        case localPosts
+        case engagement
+
+        var directoryName: String {
+            switch self {
+            case .localPosts: return "local-posts"
+            case .engagement: return "engagement"
+            }
+        }
+    }
+
+    private struct Key: Hashable {
+        var kind: Kind
+        var userID: String
+    }
+
+    private struct Slot {
+        var loaded = false
+        var localPosts: [Post] = []
+        var engagement: EngagementSnapshot = .empty
+        var pending: Pending?
+        var generation: UInt64 = 0
+        var dirty = false
+        var legacyCleanupNeeded = true
+    }
+
+    private enum Pending {
+        case localPosts([Post])
+        case engagement(EngagementSnapshot)
+        case deleted
+    }
+
+    private let storageDirectory: URL
+    private let debounceInterval: TimeInterval
+    private let persistence: SettingsPersisting
+    private let lock = NSLock()
+    private let ioQueueKey = DispatchSpecificKey<UInt8>()
+    private let ioQueue: DispatchQueue
+    private var slots: [Key: Slot] = [:]
+    private var debounceTasks: [Key: Task<Void, Never>] = [:]
+    private var diskWriteCount = 0
+    private var engagementSaveCount = 0
+    var writeDelayForTesting: TimeInterval = 0
+
+    var diskWriteCountForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return diskWriteCount
+    }
+
+    var engagementSaveCountForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return engagementSaveCount
+    }
+
+    var hasPendingWrites: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return slots.contains { $0.value.dirty }
+    }
+
+    init(storageDirectory: URL, debounceInterval: TimeInterval, persistence: SettingsPersisting) {
+        self.storageDirectory = storageDirectory
+        self.debounceInterval = debounceInterval
+        self.persistence = persistence
+        let queue = DispatchQueue(label: "sift.settings.snapshots")
+        queue.setSpecific(key: ioQueueKey, value: 1)
+        self.ioQueue = queue
+    }
+
+    deinit {
+        cancelDebounceTasks()
+        flushPendingWrites()
+    }
+
+    static func fileName(forUserID userID: String) -> String? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let digest = SHA256.hash(data: Data(trimmed.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined() + ".json"
+    }
+
+    func localPosts(forUserID userID: String) -> [Post] {
+        let key = Key(kind: .localPosts, userID: userID)
+        ensureLoaded(key)
+        lock.lock()
+        defer { lock.unlock() }
+        return slots[key]?.localPosts ?? []
+    }
+
+    func engagementSnapshot(forUserID userID: String) -> EngagementSnapshot {
+        let key = Key(kind: .engagement, userID: userID)
+        ensureLoaded(key)
+        lock.lock()
+        defer { lock.unlock() }
+        return slots[key]?.engagement ?? .empty
+    }
+
+    func saveLocalPosts(_ posts: [Post], forUserID userID: String) {
+        enqueue(key: Key(kind: .localPosts, userID: userID), pending: .localPosts(posts), countEngagementSave: false)
+    }
+
+    func saveEngagementSnapshot(_ snapshot: EngagementSnapshot, forUserID userID: String) {
+        enqueue(key: Key(kind: .engagement, userID: userID), pending: .engagement(snapshot), countEngagementSave: true)
+    }
+
+    func delete(_ kind: Kind, userID: String) {
+        let key = Key(kind: kind, userID: userID)
+        lock.lock()
+        debounceTasks[key]?.cancel()
+        debounceTasks[key] = nil
+        var slot = slots[key] ?? Slot()
+        slot.generation += 1
+        slot.loaded = true
+        slot.localPosts = []
+        slot.engagement = .empty
+        slot.pending = .deleted
+        slot.dirty = true
+        let generation = slot.generation
+        slots[key] = slot
+        lock.unlock()
+
+        performOnIOQueue {
+            self.writeIfCurrent(key: key, generation: generation)
+        }
+    }
+
+    func flushPendingWrites() {
+        cancelDebounceTasks()
+        lock.lock()
+        let dirtyKeys = slots.compactMap { key, slot in slot.dirty ? key : nil }
+        lock.unlock()
+        guard !dirtyKeys.isEmpty else { return }
+        performOnIOQueue {
+            for key in dirtyKeys {
+                self.lock.lock()
+                let generation = self.slots[key]?.generation ?? 0
+                let dirty = self.slots[key]?.dirty ?? false
+                self.lock.unlock()
+                guard dirty else { continue }
+                self.writeIfCurrent(key: key, generation: generation)
+            }
+        }
+    }
+
+    private func cancelDebounceTasks() {
+        lock.lock()
+        let tasks = Array(debounceTasks.values)
+        debounceTasks.removeAll()
+        lock.unlock()
+        for task in tasks {
+            task.cancel()
+        }
+    }
+
+    private func performOnIOQueue(_ work: () -> Void) {
+        if DispatchQueue.getSpecific(key: ioQueueKey) != nil {
+            work()
+        } else {
+            ioQueue.sync(execute: work)
+        }
+    }
+
+    private func enqueue(key: Key, pending: Pending, countEngagementSave: Bool) {
+        lock.lock()
+        debounceTasks[key]?.cancel()
+        debounceTasks[key] = nil
+        var slot = slots[key] ?? Slot()
+        slot.generation += 1
+        slot.loaded = true
+        slot.pending = pending
+        slot.dirty = true
+        switch pending {
+        case .localPosts(let posts):
+            slot.localPosts = posts
+        case .engagement(let snapshot):
+            slot.engagement = snapshot
+        case .deleted:
+            slot.localPosts = []
+            slot.engagement = .empty
+        }
+        if countEngagementSave {
+            engagementSaveCount += 1
+        }
+        let generation = slot.generation
+        slots[key] = slot
+        lock.unlock()
+
+        if debounceInterval <= 0 {
+            performOnIOQueue {
+                self.writeIfCurrent(key: key, generation: generation)
+            }
+            return
+        }
+
+        let interval = debounceInterval
+        let task = Task.detached { [weak self] in
+            let nanoseconds = UInt64(max(interval, 0) * 1_000_000_000)
+            do {
+                try await Task.sleep(nanoseconds: nanoseconds)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.ioQueue.async {
+                self?.writeIfCurrent(key: key, generation: generation)
+            }
+        }
+        lock.lock()
+        if slots[key]?.generation == generation {
+            debounceTasks[key] = task
+        } else {
+            task.cancel()
+        }
+        lock.unlock()
+    }
+
+    private func writeIfCurrent(key: Key, generation: UInt64) {
+        lock.lock()
+        guard let slot = slots[key], slot.generation == generation, slot.dirty else {
+            lock.unlock()
+            return
+        }
+        let pending = slot.pending
+        let delay = writeDelayForTesting
+        lock.unlock()
+
+        if delay > 0 {
+            Thread.sleep(forTimeInterval: delay)
+        }
+
+        lock.lock()
+        guard let latest = slots[key], latest.generation == generation, latest.dirty else {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+
+        let url = fileURL(kind: key.kind, userID: key.userID)
+        do {
+            switch pending {
+            case .deleted:
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            case .localPosts(let posts):
+                try writeAtomically(try JSONEncoder.sift.encode(posts), to: url)
+            case .engagement(let snapshot):
+                try writeAtomically(try JSONEncoder.sift.encode(snapshot), to: url)
+            case .none:
+                return
+            }
+        } catch {
+            return
+        }
+
+        lock.lock()
+        var shouldClearLegacy = false
+        if var current = slots[key], current.generation == generation {
+            current.dirty = false
+            current.pending = nil
+            if current.legacyCleanupNeeded {
+                current.legacyCleanupNeeded = false
+                shouldClearLegacy = true
+            }
+            slots[key] = current
+            debounceTasks[key] = nil
+            diskWriteCount += 1
+        }
+        lock.unlock()
+        if shouldClearLegacy {
+            clearLegacy(kind: key.kind, userID: key.userID)
+        }
+    }
+
+    private func ensureLoaded(_ key: Key) {
+        lock.lock()
+        if slots[key]?.loaded == true {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+
+        let loaded = loadFromDiskOrMigrate(key)
+
+        lock.lock()
+        if slots[key]?.loaded == true {
+            lock.unlock()
+            return
+        }
+        var slot = slots[key] ?? Slot()
+        slot.loaded = true
+        slot.legacyCleanupNeeded = loaded.legacyCleanupNeeded
+        switch key.kind {
+        case .localPosts:
+            slot.localPosts = loaded.posts
+        case .engagement:
+            slot.engagement = loaded.engagement
+        }
+        slots[key] = slot
+        lock.unlock()
+    }
+
+    private func loadFromDiskOrMigrate(_ key: Key) -> (posts: [Post], engagement: EngagementSnapshot, legacyCleanupNeeded: Bool) {
+        let url = fileURL(kind: key.kind, userID: key.userID)
+        if FileManager.default.fileExists(atPath: url.path),
+           let data = try? Data(contentsOf: url) {
+            clearLegacyIfNeeded(key)
+            if data.isEmpty {
+                return ([], .empty, false)
+            }
+            let decoded = decode(kind: key.kind, data: data)
+            return (decoded.posts, decoded.engagement, false)
+        }
+
+        guard let legacy = legacyData(kind: key.kind, userID: key.userID), !legacy.isEmpty else {
+            return ([], .empty, false)
+        }
+        do {
+            try writeAtomically(legacy, to: url)
+            clearLegacyIfNeeded(key)
+            let decoded = decode(kind: key.kind, data: legacy)
+            return (decoded.posts, decoded.engagement, false)
+        } catch {
+            // Keep serving the legacy payload; the UserDefaults key stays until a later write succeeds.
+            let decoded = decode(kind: key.kind, data: legacy)
+            return (decoded.posts, decoded.engagement, true)
+        }
+    }
+
+    private func decode(kind: Kind, data: Data) -> (posts: [Post], engagement: EngagementSnapshot) {
+        let decoder = JSONDecoder.sift
+        switch kind {
+        case .localPosts:
+            if let decoded = try? decoder.decode([LossyPost].self, from: data) {
+                let posts = Array(decoded.compactMap(\.value).prefix(DecisionEngineLimits.maxLocalPosts))
+                return (posts, .empty)
+            }
+            return ([], .empty)
+        case .engagement:
+            guard let decoded = try? decoder.decode(EngagementSnapshot.self, from: data) else {
+                return ([], .empty)
+            }
+            return ([], SettingsStore.bounded(decoded))
+        }
+    }
+
+    private func writeAtomically(_ data: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        var options: Data.WritingOptions = [.atomic]
+        #if os(iOS)
+        options.insert(.completeFileProtectionUntilFirstUserAuthentication)
+        #endif
+        try data.write(to: url, options: options)
+    }
+
+    private func fileURL(kind: Kind, userID: String) -> URL {
+        let name = Self.fileName(forUserID: userID) ?? "invalid.json"
+        return storageDirectory
+            .appendingPathComponent(kind.directoryName, isDirectory: true)
+            .appendingPathComponent(name, isDirectory: false)
+    }
+
+    private func legacyData(kind: Kind, userID: String) -> Data? {
+        switch kind {
+        case .localPosts:
+            return persistence.localPostsData(forUserID: userID)
+        case .engagement:
+            return persistence.engagementData(forUserID: userID)
+        }
+    }
+
+    private func clearLegacyIfNeeded(_ key: Key) {
+        lock.lock()
+        var slot = slots[key] ?? Slot()
+        let needed = slot.legacyCleanupNeeded
+        if needed {
+            slot.legacyCleanupNeeded = false
+            slots[key] = slot
+        }
+        lock.unlock()
+        if needed {
+            clearLegacy(kind: key.kind, userID: key.userID)
+        }
+    }
+
+    private func clearLegacy(kind: Kind, userID: String) {
+        switch kind {
+        case .localPosts:
+            persistence.setLocalPostsData(nil, forUserID: userID)
+        case .engagement:
+            persistence.setEngagementData(nil, forUserID: userID)
+        }
     }
 }

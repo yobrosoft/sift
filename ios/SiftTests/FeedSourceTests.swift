@@ -70,7 +70,7 @@ final class FeedSourceTests: XCTestCase {
         XCTAssertThrowsError(try FeedSource.validateIdentifier("https://x.com/karpathy")) { error in
             XCTAssertEqual(error as? FeedSourceError, .urlNotAllowed)
         }
-        let store = SettingsStore(persistence: InMemorySettingsPersistence())
+        let store = SettingsStore(persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "https://user:token@example.com/feed", forUserID: userA)) { error in
             XCTAssertEqual(error as? FeedSourceError, .urlNotAllowed)
         }
@@ -96,7 +96,7 @@ final class FeedSourceTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
+        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         XCTAssertTrue(store.feedSources(forUserID: userA).isEmpty)
 
         let x = try store.addSource(kind: .x, identifier: "  @karpathy ", forUserID: userA)
@@ -114,7 +114,7 @@ final class FeedSourceTests: XCTestCase {
         try store.deleteSource(id: yt.id, forUserID: userA)
         XCTAssertEqual(store.feedSources(forUserID: userA).map(\.id), [x.id, hn.id])
 
-        let reloaded = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
+        let reloaded = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let sources = reloaded.feedSources(forUserID: userA)
         XCTAssertEqual(sources.count, 2)
         XCTAssertEqual(sources[0].identifier, "@karpathy")
@@ -129,7 +129,7 @@ final class FeedSourceTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
+        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         XCTAssertEqual(store.feedSources(forUserID: userA), [])
 
         let key = UserDefaultsSettingsPersistence.feedSourcesKey(forUserID: userA)
@@ -163,7 +163,7 @@ final class FeedSourceTests: XCTestCase {
         """
         defaults.set(Data(mixed.utf8), forKey: UserDefaultsSettingsPersistence.feedSourcesKey(forUserID: userA))
 
-        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
+        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let loaded = store.feedSources(forUserID: userA)
         XCTAssertEqual(loaded.map(\.id), [validA.id, validB.id])
         XCTAssertEqual(loaded.map(\.identifier), ["@openai", "@mkbhd"])
@@ -171,7 +171,7 @@ final class FeedSourceTests: XCTestCase {
     }
 
     func testDuplicatePreventionIsPerKindAndCaseInsensitive() throws {
-        let store = SettingsStore(persistence: InMemorySettingsPersistence())
+        let store = SettingsStore(persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
 
         _ = try store.addSource(kind: .x, identifier: "@openai", forUserID: userA)
         XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "  @OpenAI ", forUserID: userA)) { error in
@@ -202,7 +202,7 @@ final class FeedSourceTests: XCTestCase {
     }
 
     func testAddSourceRejectsEmptyWhitespaceAndOverlongInput() {
-        let store = SettingsStore(persistence: InMemorySettingsPersistence())
+        let store = SettingsStore(persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         XCTAssertThrowsError(try store.addSource(kind: .x, identifier: "   ", forUserID: userA)) { error in
             XCTAssertEqual(error as? FeedSourceError, .emptyIdentifier)
         }
@@ -214,7 +214,7 @@ final class FeedSourceTests: XCTestCase {
     }
 
     func testSavedSourceCountIsCapped() throws {
-        let store = SettingsStore(persistence: InMemorySettingsPersistence())
+        let store = SettingsStore(persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         for index in 0..<FeedSource.maxSavedCount {
             _ = try store.addSource(kind: .x, identifier: "topic-\(index)", forUserID: userA)
         }
@@ -225,7 +225,7 @@ final class FeedSourceTests: XCTestCase {
     }
 
     func testSourcesAreIsolatedPerUserID() throws {
-        let store = SettingsStore(persistence: InMemorySettingsPersistence())
+        let store = SettingsStore(persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         _ = try store.addSource(kind: .x, identifier: "@alice", forUserID: userA)
         _ = try store.addSource(kind: .hackernews, identifier: "Top", forUserID: userB)
 
@@ -241,7 +241,7 @@ final class FeedSourceTests: XCTestCase {
     func testAppModelSourceMutationsPersistThroughSettingsStore() async throws {
         let persistence = InMemorySettingsPersistence()
         let secrets = InMemorySecretStore()
-        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let store = SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let model = AppModel(
             settingsStore: store,
             secrets: secrets,
@@ -283,7 +283,7 @@ final class FeedSourceTests: XCTestCase {
 
     func testUpdateSourceReplacesIdentifierAndRejectsDuplicates() throws {
         let persistence = InMemorySettingsPersistence()
-        let store = SettingsStore(persistence: persistence)
+        let store = SettingsStore(persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let youtube = try store.addSource(kind: .youtube, identifier: "@mkbhd", forUserID: userA)
         _ = try store.addSource(kind: .youtube, identifier: "@veritasium", forUserID: userA)
 
@@ -300,7 +300,7 @@ final class FeedSourceTests: XCTestCase {
     func testDeletingOrEditingYouTubeSourceInvalidatesHandleCache() async throws {
         let persistence = InMemorySettingsPersistence()
         let secrets = InMemorySecretStore()
-        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let store = SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let handleStore = InMemoryYouTubeHandleChannelIDStore()
         handleStore.store(channelID: "UCBJycsmduvYEL83R_U4JriQ", forHandle: "@mkbhd")
         handleStore.store(channelID: "UCXuqSBlHAE6Xw-yeJA0Tunw", forHandle: "@veritasium")
@@ -345,7 +345,7 @@ final class FeedSourceTests: XCTestCase {
 
         let persistence = InMemorySettingsPersistence()
         let secrets = InMemorySecretStore()
-        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let store = SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let model = AppModel(
             settingsStore: store,
             secrets: secrets,

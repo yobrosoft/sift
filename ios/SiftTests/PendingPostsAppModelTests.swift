@@ -415,7 +415,9 @@ final class PendingPostsAppModelTests: XCTestCase {
         return AppModel(
             settingsStore: SettingsStore(
                 secrets: secrets,
-                persistence: InMemorySettingsPersistence()
+                persistence: InMemorySettingsPersistence(),
+                storageDirectory: makeTestSnapshotDirectory(),
+                debounceInterval: 0
             ),
             secrets: secrets,
             session: MockURLProtocol.makeSession(),
