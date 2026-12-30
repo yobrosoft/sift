@@ -68,7 +68,6 @@ extension AppModel {
             startBackgroundRefreshLoopIfNeeded()
         } else {
             stopBackgroundRefreshLoop()
-            flushPendingPersistence()
         }
     }
 

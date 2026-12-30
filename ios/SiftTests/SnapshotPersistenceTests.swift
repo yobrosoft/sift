@@ -136,7 +136,9 @@ final class SnapshotPersistenceTests: XCTestCase {
             .appendingPathComponent(try XCTUnwrap(SettingsStore.snapshotFileName(forUserID: "joel")))
         XCTAssertFalse(FileManager.default.fileExists(atPath: postsFile.path))
 
-        try await Task.sleep(for: .milliseconds(500))
+        try await waitUntil(timeout: 5) {
+            store.snapshotDiskWriteCountForTesting >= 2
+        }
 
         XCTAssertEqual(store.snapshotDiskWriteCountForTesting, 2)
         let reloaded = SettingsStore(
@@ -191,7 +193,9 @@ final class SnapshotPersistenceTests: XCTestCase {
         XCTAssertTrue(store.localPosts(forUserID: "joel").isEmpty)
         XCTAssertTrue(store.engagementSnapshot(forUserID: "joel").dismissedPostIDs.isEmpty)
 
-        try await Task.sleep(for: .milliseconds(600))
+        try await waitUntil(timeout: 5) {
+            !store.hasPendingSnapshotWritesForTesting
+        }
 
         let reloaded = SettingsStore(
             persistence: InMemorySettingsPersistence(),
@@ -268,6 +272,139 @@ final class SnapshotPersistenceTests: XCTestCase {
         model.dismissPost(post)
         XCTAssertEqual(store.engagementSnapshotSaveCountForTesting, before + 1)
         XCTAssertTrue(store.engagementSnapshot(forUserID: "joel").dismissedPostIDs.contains("once"))
+    }
+
+    func testNewerSaveWinsWhenOlderDiskWriteIsInFlight() async throws {
+        let directory = makeTestSnapshotDirectory()
+        let store = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: directory,
+            debounceInterval: 0.05
+        )
+        store.snapshotWriteDelayForTesting = 0.25
+
+        try store.saveLocalPosts([Self.makePost(id: "older")], forUserID: "joel")
+        try await waitUntil(timeout: 5) {
+            store.snapshotDiskWriteCountForTesting == 0 && store.hasPendingSnapshotWritesForTesting
+        }
+        try await Task.sleep(for: .milliseconds(80))
+
+        try store.saveLocalPosts([Self.makePost(id: "newer")], forUserID: "joel")
+        store.flushPendingWrites()
+
+        let reloaded = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: directory,
+            debounceInterval: 0
+        )
+        XCTAssertEqual(reloaded.localPosts(forUserID: "joel").map(\.id), ["newer"])
+        XCTAssertEqual(store.localPosts(forUserID: "joel").map(\.id), ["newer"])
+    }
+
+    @MainActor
+    func testPendingWritesForUserAStayIsolatedWhenUserBSignsIn() async throws {
+        MockURLProtocol.reset()
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let directory = makeTestSnapshotDirectory()
+        let store = SettingsStore(
+            persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test"),
+            storageDirectory: directory,
+            debounceInterval: 30
+        )
+        let secrets = InMemorySecretStore()
+        let model = makeModel(settingsStore: store, secrets: secrets)
+        try await signInUser(model, userID: "user-a")
+        let post = Self.makePost(id: "a-dismiss", url: "https://example.com/a-dismiss")
+        model.posts = [post]
+        model.dismissPost(post)
+        XCTAssertTrue(store.hasPendingSnapshotWritesForTesting)
+
+        await model.signOut()
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "test-access-token-b",
+            refreshToken: "test-refresh-token-b",
+            userID: "user-b"
+        )
+
+        XCTAssertTrue(model.dismissedPostIDs.isEmpty)
+        XCTAssertTrue(store.engagementSnapshot(forUserID: "user-b").dismissedPostIDs.isEmpty)
+        XCTAssertTrue(store.engagementSnapshot(forUserID: "user-a").dismissedPostIDs.contains("a-dismiss"))
+
+        store.flushPendingWrites()
+        let reloaded = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: directory,
+            debounceInterval: 0
+        )
+        XCTAssertTrue(reloaded.engagementSnapshot(forUserID: "user-a").dismissedPostIDs.contains("a-dismiss"))
+        XCTAssertTrue(reloaded.engagementSnapshot(forUserID: "user-b").dismissedPostIDs.isEmpty)
+    }
+
+    func testCorruptSnapshotJSONRecoversToEmptyAndOverwritesOnNextSave() throws {
+        let directory = makeTestSnapshotDirectory()
+        let fileName = try XCTUnwrap(SettingsStore.snapshotFileName(forUserID: "joel"))
+        let postsDir = directory.appendingPathComponent("local-posts", isDirectory: true)
+        let engagementDir = directory.appendingPathComponent("engagement", isDirectory: true)
+        try FileManager.default.createDirectory(at: postsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: engagementDir, withIntermediateDirectories: true)
+        try Data("{truncated".utf8).write(to: postsDir.appendingPathComponent(fileName))
+        try Data(#"{"events":["#.utf8).write(to: engagementDir.appendingPathComponent(fileName))
+
+        let store = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: directory,
+            debounceInterval: 0
+        )
+        XCTAssertTrue(store.localPosts(forUserID: "joel").isEmpty)
+        XCTAssertTrue(store.engagementSnapshot(forUserID: "joel").events.isEmpty)
+
+        try store.saveLocalPosts([Self.makePost(id: "recovered")], forUserID: "joel")
+        try store.saveEngagementSnapshot(
+            EngagementSnapshot(dismissedPostIDs: ["recovered"]),
+            forUserID: "joel"
+        )
+
+        let reloaded = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: directory,
+            debounceInterval: 0
+        )
+        XCTAssertEqual(reloaded.localPosts(forUserID: "joel").map(\.id), ["recovered"])
+        XCTAssertEqual(reloaded.engagementSnapshot(forUserID: "joel").dismissedPostIDs, ["recovered"])
+    }
+
+    @MainActor
+    private func signInUser(_ model: AppModel, userID: String) async throws {
+        try await model.saveSettings(baseURLString: "https://sift.test")
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "test-access-token",
+            refreshToken: "test-refresh-token",
+            userID: userID
+        )
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: @escaping () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(condition(), "Condition not met before timeout", file: file, line: line)
     }
 
     private static func makePost(

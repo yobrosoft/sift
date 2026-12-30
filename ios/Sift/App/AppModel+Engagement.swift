@@ -418,10 +418,6 @@ extension AppModel {
     }
 
     func flushPendingPersistence() {
-        if feedSourcesUserID != nil {
-            persistEngagement()
-            persistLocalPosts()
-        }
         settingsStore.flushPendingWrites()
     }
 
