@@ -306,10 +306,48 @@ extension AppModel {
     }
 
     private func loadPageLeads(from url: URL) async -> CachedPageLeads? {
+        if let cached = cachedYouTubeHandlePageLeads(for: url) {
+            return cached
+        }
         let fetcher = leadFetcher
-        return try? await pageLeadFetchCoordinator.pageLeads(for: url) { pageURL in
+        let pageLeads = try? await pageLeadFetchCoordinator.pageLeads(for: url) { pageURL in
             try await fetcher.fetchHTML(from: pageURL)
         }
+        persistResolvedYouTubeHandle(from: pageLeads, pageURL: url)
+        return pageLeads
+    }
+
+    private func cachedYouTubeHandlePageLeads(for url: URL) -> CachedPageLeads? {
+        let identity = leadFetcher.cachedYouTubeIdentity(for: url)
+            ?? cachedYouTubeIdentityFromStore(for: url)
+        guard let identity, let channelID = identity.channelID else { return nil }
+        guard let handle = identity.handle ?? LeadExtractor.youtubeChannel(from: url),
+              handle.hasPrefix("@")
+        else {
+            return nil
+        }
+        return CachedPageLeads(
+            youtubeChannel: channelID,
+            youtubeHandle: handle,
+            youtubeChannelID: channelID
+        )
+    }
+
+    private func cachedYouTubeIdentityFromStore(for url: URL) -> YouTubeChannelIdentity? {
+        guard let handle = LeadExtractor.youtubeChannel(from: url), handle.hasPrefix("@"),
+              let channelID = youtubeHandleChannelIDStore.channelID(forHandle: handle)
+        else {
+            return nil
+        }
+        return YouTubeChannelIdentity(handle: handle, channelID: channelID)
+    }
+
+    private func persistResolvedYouTubeHandle(from pageLeads: CachedPageLeads?, pageURL: URL) {
+        guard let pageLeads, let channelID = pageLeads.youtubeChannelID else { return }
+        let handle = pageLeads.youtubeHandle
+            ?? LeadExtractor.youtubeChannel(from: pageURL).flatMap { $0.hasPrefix("@") ? $0 : nil }
+        guard let handle else { return }
+        youtubeHandleChannelIDStore.store(channelID: channelID, forHandle: handle)
     }
 
     private func extractedLeads(

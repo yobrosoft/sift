@@ -35,11 +35,30 @@ public struct CachedPageLeads: Equatable, Sendable {
     public static func extract(fromHTML html: String, pageURL: URL) -> CachedPageLeads {
         let identity = LeadExtractor.youtubeIdentity(fromHTML: html)
         return CachedPageLeads(
-            discoveredFeedURL: LeadExtractor.discoverFeedURL(in: html, pageURL: pageURL),
+            discoveredFeedURL: discoveredFeedURL(in: html, pageURL: pageURL),
             youtubeChannel: LeadExtractor.youtubeChannel(fromHTML: html),
             youtubeHandle: identity.handle,
             youtubeChannelID: identity.channelID
         )
+    }
+
+    /// YouTube channel pages advertise `feeds/videos.xml`; that feed is the channel lead, not a separate RSS lead.
+    private static func discoveredFeedURL(in html: String, pageURL: URL) -> URL? {
+        if LeadExtractor.youtubeChannel(from: pageURL) != nil {
+            return nil
+        }
+        guard let feed = LeadExtractor.discoverFeedURL(in: html, pageURL: pageURL) else {
+            return nil
+        }
+        if isYouTubeChannelFeed(feed) {
+            return nil
+        }
+        return feed
+    }
+
+    private static func isYouTubeChannelFeed(_ url: URL) -> Bool {
+        guard ExpansionLeadFetcher.isYouTubeHTMLURL(url) else { return false }
+        return url.path.lowercased().contains("/feeds/videos.xml")
     }
 
     public var youtubeIdentity: YouTubeChannelIdentity {

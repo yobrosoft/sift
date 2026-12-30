@@ -406,7 +406,10 @@ final class PageLeadFetchCoordinatorTests: XCTestCase {
             curatedAt: Date()
         )
         model.recordEngagementForTesting(post, kind: .openedLink)
-        await waitUntil { model.pageLeadCacheCountForTesting == 1 }
+        await waitUntil {
+            model.pageLeadCacheCountForTesting == 1
+                && model.expansionLeadsForTesting.contains(where: { $0.kind == .rssFeed })
+        }
         let firstFetches = await fetcher.htmlFetchCount
         XCTAssertEqual(firstFetches, 1)
         XCTAssertTrue(model.expansionLeadsForTesting.contains(where: { $0.kind == .rssFeed }))
@@ -431,6 +434,7 @@ final class PageLeadFetchCoordinatorTests: XCTestCase {
                 debounceInterval: 0
             ),
             secrets: secrets,
+            youtubeHandleChannelIDStore: InMemoryYouTubeHandleChannelIDStore(),
             leadFetcher: fetcher
         )
         model.isSignedIn = true
@@ -490,6 +494,7 @@ final class PageLeadFetchCoordinatorTests: XCTestCase {
                 debounceInterval: 0
             ),
             secrets: secrets,
+            youtubeHandleChannelIDStore: InMemoryYouTubeHandleChannelIDStore(),
             leadFetcher: fetcher
         )
         model.isSignedIn = true
@@ -519,6 +524,84 @@ final class PageLeadFetchCoordinatorTests: XCTestCase {
         await waitUntil { model.pageLeadCacheCountForTesting == 3 }
         let fetches = await fetcher.htmlFetchCount
         XCTAssertEqual(fetches, 3)
+    }
+
+    @MainActor
+    func testWarmYouTubeHandleCacheResolvesAliasWithZeroNetworkCalls() async throws {
+        let handleStore = InMemoryYouTubeHandleChannelIDStore()
+        handleStore.store(channelID: "UCBJycsmduvYEL83R_U4JriQ", forHandle: "@mkbhd")
+        let fetcher = HoldingExpansionLeadFetcher(html: Self.youtubeHandleHTML, hold: false)
+        let secrets = InMemorySecretStore()
+        let model = AppModel(
+            settingsStore: SettingsStore(
+                secrets: secrets,
+                persistence: InMemorySettingsPersistence(),
+                storageDirectory: makeTestSnapshotDirectory(),
+                debounceInterval: 0
+            ),
+            secrets: secrets,
+            youtubeHandleChannelIDStore: handleStore,
+            leadFetcher: fetcher
+        )
+        model.isSignedIn = true
+        model.feedSourcesUserID = "joel"
+
+        let post = Post(
+            id: "yt-warm",
+            platform: .youtube,
+            url: URL(string: "https://www.youtube.com/@mkbhd")!,
+            authorName: "MKBHD",
+            authorHandle: "@mkbhd",
+            summary: "Channel",
+            publishedAt: Date(),
+            curatedAt: Date()
+        )
+        model.recordEngagementForTesting(post, kind: .openedLink)
+        await waitUntil { model.engagementEventsForTesting.count == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+
+        let fetches = await fetcher.htmlFetchCount
+        XCTAssertEqual(fetches, 0)
+        XCTAssertEqual(model.pageLeadCacheCountForTesting, 0)
+        XCTAssertTrue(model.expansionLeadsForTesting.contains(where: { $0.id == "youtube:UCBJycsmduvYEL83R_U4JriQ" || $0.id == "youtube:@mkbhd" }))
+    }
+
+    @MainActor
+    func testYouTubeHandleCacheMissPopulatesPersistentStoreThroughCoordinator() async throws {
+        let handleStore = InMemoryYouTubeHandleChannelIDStore()
+        let fetcher = HoldingExpansionLeadFetcher(html: Self.youtubeHandleHTMLWithFeed, hold: false)
+        let secrets = InMemorySecretStore()
+        let model = AppModel(
+            settingsStore: SettingsStore(
+                secrets: secrets,
+                persistence: InMemorySettingsPersistence(),
+                storageDirectory: makeTestSnapshotDirectory(),
+                debounceInterval: 0
+            ),
+            secrets: secrets,
+            youtubeHandleChannelIDStore: handleStore,
+            leadFetcher: fetcher
+        )
+        model.isSignedIn = true
+        model.feedSourcesUserID = "joel"
+
+        let post = Post(
+            id: "yt-miss",
+            platform: .youtube,
+            url: URL(string: "https://www.youtube.com/@mkbhd")!,
+            authorName: "MKBHD",
+            authorHandle: "@mkbhd",
+            summary: "Channel",
+            publishedAt: Date(),
+            curatedAt: Date()
+        )
+        model.recordEngagementForTesting(post, kind: .openedLink)
+        await waitUntil { handleStore.channelID(forHandle: "@mkbhd") == "UCBJycsmduvYEL83R_U4JriQ" }
+        let fetches = await fetcher.htmlFetchCount
+        XCTAssertEqual(fetches, 1)
+        XCTAssertEqual(handleStore.channelID(forHandle: "@mkbhd"), "UCBJycsmduvYEL83R_U4JriQ")
+        XCTAssertFalse(model.expansionLeadsForTesting.contains(where: { $0.kind == .rssFeed }))
+        XCTAssertFalse(model.expansionLeadsForTesting.contains(where: { $0.id.hasPrefix("rss:") }))
     }
 
     private func waitUntilQueued(
@@ -557,6 +640,15 @@ final class PageLeadFetchCoordinatorTests: XCTestCase {
     <link rel="canonical" href="https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ">
     <link rel="canonical" href="https://www.youtube.com/@mkbhd">
     <meta itemprop="channelId" content="UCBJycsmduvYEL83R_U4JriQ">
+    </head></html>
+    """
+
+    private static let youtubeHandleHTMLWithFeed = """
+    <html><head>
+    <link rel="canonical" href="https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ">
+    <link rel="canonical" href="https://www.youtube.com/@mkbhd">
+    <meta itemprop="channelId" content="UCBJycsmduvYEL83R_U4JriQ">
+    <link rel="alternate" type="application/atom+xml" href="https://www.youtube.com/feeds/videos.xml?channel_id=UCBJycsmduvYEL83R_U4JriQ">
     </head></html>
     """
 }
