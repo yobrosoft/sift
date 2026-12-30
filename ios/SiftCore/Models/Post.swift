@@ -1,5 +1,81 @@
 import Foundation
 
+/// Parent-post context shown on an X reply card.
+public struct ReplyContext: Codable, Equatable, Hashable, Sendable {
+    public var authorName: String
+    public var authorHandle: String
+    public var text: String
+    public var url: String?
+
+    public init(
+        authorName: String,
+        authorHandle: String,
+        text: String,
+        url: String? = nil
+    ) {
+        self.authorName = authorName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.authorHandle = Post.formattedHandle(authorHandle)
+        self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.url = Self.normalizedURL(url)
+    }
+
+    public var formattedAuthorHandle: String {
+        Post.formattedHandle(authorHandle)
+    }
+
+    /// `"Replying to @handle"`, or `"Replying to <authorName>"` when the handle is empty.
+    public var replyLabel: String {
+        let handle = formattedAuthorHandle
+        if !handle.isEmpty {
+            return "Replying to \(handle)"
+        }
+        if !authorName.isEmpty {
+            return "Replying to \(authorName)"
+        }
+        return "Replying to a post"
+    }
+
+    /// Parent display name when it is distinct from the handle already shown in `replyLabel`.
+    public var distinctAuthorName: String? {
+        guard !authorName.isEmpty else { return nil }
+        let handle = formattedAuthorHandle
+        if handle.isEmpty {
+            return nil
+        }
+        let bareHandle = String(handle.drop(while: { $0 == "@" }))
+        if authorName.caseInsensitiveCompare(handle) == .orderedSame {
+            return nil
+        }
+        if authorName.caseInsensitiveCompare(bareHandle) == .orderedSame {
+            return nil
+        }
+        return authorName
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case authorName = "author_name"
+        case authorHandle = "author_handle"
+        case text
+        case url
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            authorName: try container.decodeIfPresent(String.self, forKey: .authorName) ?? "",
+            authorHandle: try container.decodeIfPresent(String.self, forKey: .authorHandle) ?? "",
+            text: try container.decodeIfPresent(String.self, forKey: .text) ?? "",
+            url: try container.decodeIfPresent(String.self, forKey: .url)
+        )
+    }
+
+    private static func normalizedURL(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
 public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String
     public var platform: Platform
@@ -19,6 +95,8 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var leadID: String?
     /// Human-readable discovery reason shown on the provenance pill.
     public var provenanceLabel: String?
+    /// Original parent post when this card is an X reply.
+    public var replyTo: ReplyContext?
 
     public init(
         id: String,
@@ -36,7 +114,8 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         publishedAt: Date,
         curatedAt: Date,
         leadID: String? = nil,
-        provenanceLabel: String? = nil
+        provenanceLabel: String? = nil,
+        replyTo: ReplyContext? = nil
     ) {
         self.id = id
         self.platform = platform
@@ -54,6 +133,7 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.curatedAt = curatedAt
         self.leadID = Self.normalizedOptional(leadID)
         self.provenanceLabel = Self.normalizedOptional(provenanceLabel)
+        self.replyTo = Self.normalizedReplyTo(replyTo)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -73,6 +153,7 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         case curatedAt = "curated_at"
         case leadID = "lead_id"
         case provenanceLabel = "provenance_label"
+        case replyTo = "reply_to"
     }
 
     public init(from decoder: Decoder) throws {
@@ -102,6 +183,7 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         curatedAt = try container.decode(Date.self, forKey: .curatedAt)
         leadID = Self.normalizedOptional(try container.decodeIfPresent(String.self, forKey: .leadID))
         provenanceLabel = Self.normalizedOptional(try container.decodeIfPresent(String.self, forKey: .provenanceLabel))
+        replyTo = Self.normalizedReplyTo(try container.decodeIfPresent(ReplyContext.self, forKey: .replyTo))
     }
 
     public var isLeadDiscovered: Bool {
@@ -266,6 +348,12 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func normalizedReplyTo(_ raw: ReplyContext?) -> ReplyContext? {
+        guard let raw else { return nil }
+        guard !raw.text.isEmpty else { return nil }
+        return raw
     }
 
     private static func monogram(from raw: String) -> String? {

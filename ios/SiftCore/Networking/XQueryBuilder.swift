@@ -11,7 +11,7 @@ public enum XFetchLimits {
     public static let searchHost = "api.x.com"
     public static let searchPath = "/2/tweets/search/recent"
     public static let tweetFields = "created_at,author_id,entities,note_tweet,attachments,referenced_tweets"
-    public static let expansions = "author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.attachments.media_keys"
+    public static let expansions = "author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.attachments.media_keys,referenced_tweets.id.author_id"
     public static let userFields = "username,name"
     public static let mediaFields = "url,preview_image_url,type,variants"
     public static let maxMediaURLsPerPost = 4
