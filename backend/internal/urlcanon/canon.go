@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 var trackingParams = map[string]struct{}{
@@ -66,10 +67,13 @@ func Canonicalize(raw string) (string, error) {
 		return "", fmt.Errorf("url scheme must be http or https")
 	}
 
-	host := strings.ToLower(u.Hostname())
+	host := asciiLower(u.Hostname())
 	host = strings.TrimRight(host, ".")
 	if host == "" {
 		return "", fmt.Errorf("url host is required")
+	}
+	if !utf8.ValidString(host) {
+		return "", fmt.Errorf("url host is not valid utf-8")
 	}
 
 	port := u.Port()
@@ -82,8 +86,13 @@ func Canonicalize(raw string) (string, error) {
 		return "", err
 	}
 
-	host, path, query := rewritePlatform(host, u.Path, query)
-	scheme, path = rewriteXStatus(scheme, host, port, path)
+	path := u.Path
+	if utf8.ValidString(path) {
+		host, path, query = rewritePlatform(host, path, query)
+		scheme, path = rewriteXStatus(scheme, host, port, path)
+	} else {
+		host, query = foldPlatformHost(host, query)
+	}
 	path = encodePath(cleanPath(path))
 	encodedQuery := encodeQuery(stripTracking(query))
 
@@ -103,6 +112,19 @@ func Canonicalize(raw string) (string, error) {
 func ID(canonicalURL string) string {
 	sum := sha256.Sum256([]byte(canonicalURL))
 	return hex.EncodeToString(sum[:])
+}
+
+// foldPlatformHost applies host-only platform folds when the path is not valid
+// UTF-8, so invalid path bytes cannot trigger youtu/shorts/X-status rewrites.
+func foldPlatformHost(host string, query []queryItem) (string, []queryItem) {
+	switch host {
+	case "x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "www.x.com", "mobile.x.com":
+		return "x.com", dropShareParams(query)
+	case "www.youtube.com", "m.youtube.com", "youtube.com":
+		return "youtube.com", query
+	default:
+		return host, query
+	}
 }
 
 func rewritePlatform(host, path string, query []queryItem) (string, string, []queryItem) {
@@ -170,6 +192,27 @@ func xStatusID(path string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// asciiLower maps ASCII A–Z to a–z and leaves every other byte unchanged.
+// Hosts use this instead of Unicode strings.ToLower so lookalikes such as
+// U+0130 LATIN CAPITAL LETTER I WITH DOT ABOVE and U+212A KELVIN SIGN never
+// fold onto twitter.com / x.com or ASCII k.
+func asciiLower(s string) string {
+	var b []byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			if b == nil {
+				b = []byte(s)
+			}
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	if b == nil {
+		return s
+	}
+	return string(b)
 }
 
 // asciiEqualFold reports whether s and t are equal under ASCII-only case

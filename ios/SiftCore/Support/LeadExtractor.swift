@@ -48,10 +48,7 @@ public enum LeadExtractor: Sendable {
 
     public static func githubRepo(from url: URL) -> String? {
         guard let safe = WebURL.httpURL(from: url) else { return nil }
-        guard var host = safe.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !host.isEmpty
-        else { return nil }
-        while host.hasSuffix(".") { host.removeLast() }
+        guard let host = safe.host.flatMap(WebURL.normalizedHost) else { return nil }
         guard host == "github.com" || host == "www.github.com" else { return nil }
 
         let parts = safe.path
@@ -103,10 +100,7 @@ public enum LeadExtractor: Sendable {
 
     public static func youtubeChannel(from url: URL) -> String? {
         guard let safe = WebURL.httpURL(from: url) else { return nil }
-        guard var host = safe.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !host.isEmpty
-        else { return nil }
-        while host.hasSuffix(".") { host.removeLast() }
+        guard let host = safe.host.flatMap(WebURL.normalizedHost) else { return nil }
         let youtubeHosts: Set<String> = [
             "youtube.com", "www.youtube.com", "m.youtube.com",
             "youtube-nocookie.com", "www.youtube-nocookie.com",

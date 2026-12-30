@@ -516,6 +516,126 @@
       "category": "x-status-edge",
       "input": "https://x.com/a/b/status/20",
       "canonical": "https://x.com/a/b/status/20"
+    },
+    {
+      "name": "ascii-lowercases mixed-case host with trailing dot",
+      "category": "non-ascii-host",
+      "input": "https://Twitter.COM./jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "does not unicode-fold dotted capital I in twitter host",
+      "category": "non-ascii-host",
+      "input": "https://TWİTTER.com/jack/status/20",
+      "canonical": "https://twİtter.com/jack/status/20"
+    },
+    {
+      "name": "does not unicode-fold percent-encoded dotted I in twitter host",
+      "category": "non-ascii-host",
+      "input": "https://tw%C4%B0tter.com/a",
+      "canonical": "https://twİtter.com/a"
+    },
+    {
+      "name": "does not unicode-fold Kelvin sign host onto ASCII k",
+      "category": "non-ascii-host",
+      "input": "https://K.example.com/a",
+      "canonical": "https://K.example.com/a"
+    },
+    {
+      "name": "does not unicode-fold percent-encoded Kelvin sign host",
+      "category": "non-ascii-host",
+      "input": "https://%E2%84%AA.example.com/a",
+      "canonical": "https://K.example.com/a"
+    },
+    {
+      "name": "percent-decodes multi-byte utf-8 host",
+      "category": "non-ascii-host",
+      "input": "https://ex%C3%A4mple.com/Path",
+      "canonical": "https://exämple.com/Path"
+    },
+    {
+      "name": "keeps literal unicode idn host without punycode rewrite",
+      "category": "non-ascii-host",
+      "input": "https://exämple.com/Path",
+      "canonical": "https://exämple.com/Path"
+    },
+    {
+      "name": "keeps punycode host spelling",
+      "category": "non-ascii-host",
+      "input": "https://xn--exmple-cua.com/a",
+      "canonical": "https://xn--exmple-cua.com/a"
+    },
+    {
+      "name": "percent-decodes multi-byte utf-8 path",
+      "category": "non-ascii-host",
+      "input": "https://example.com/%E2%82%ACuro",
+      "canonical": "https://example.com/%E2%82%ACuro"
+    },
+    {
+      "name": "percent-decodes multi-byte utf-8 query",
+      "category": "non-ascii-host",
+      "input": "https://example.com/?q=%E2%82%AC",
+      "canonical": "https://example.com/?q=%E2%82%AC"
+    },
+    {
+      "name": "percent-decodes dotted I in path without folding",
+      "category": "non-ascii-host",
+      "input": "https://example.com/%C4%B0",
+      "canonical": "https://example.com/%C4%B0"
+    },
+    {
+      "name": "keeps invalid utf-8 path bytes",
+      "category": "non-ascii-host",
+      "input": "https://example.com/%C3",
+      "canonical": "https://example.com/%C3"
+    },
+    {
+      "name": "keeps unicode host with non-default port",
+      "category": "non-ascii-host",
+      "input": "https://exämple.com:8443/a",
+      "canonical": "https://exämple.com:8443/a"
+    },
+    {
+      "name": "keeps ipv6 host and strips default port",
+      "category": "non-ascii-host",
+      "input": "http://[::1]:80/path/",
+      "canonical": "http://[::1]/path"
+    },
+    {
+      "name": "rejects invalid utf-8 host",
+      "category": "non-ascii-host",
+      "input": "https://%C3.com/a",
+      "canonical": null
+    },
+    {
+      "name": "rejects ascii percent-escape in host",
+      "category": "non-ascii-host",
+      "input": "https://%41.com/a",
+      "canonical": null
+    },
+    {
+      "name": "rejects encoded space in host",
+      "category": "non-ascii-host",
+      "input": "https://%20x.com/jack/status/20",
+      "canonical": null
+    },
+    {
+      "name": "strips fragment before hash-routed query",
+      "category": "fragment",
+      "input": "https://example.com/#/page?id=1",
+      "canonical": "https://example.com/"
+    },
+    {
+      "name": "folds twitter host and skips status rewrite on invalid utf-8 path",
+      "category": "non-ascii-host",
+      "input": "https://twitter.com/%FF/status/20",
+      "canonical": "https://x.com/%FF/status/20"
+    },
+    {
+      "name": "rewrites youtu.be unicode id as utf-8 query bytes",
+      "category": "non-ascii-host",
+      "input": "https://youtu.be/é",
+      "canonical": "https://youtube.com/watch?v=%C3%A9"
     }
   ]
 }

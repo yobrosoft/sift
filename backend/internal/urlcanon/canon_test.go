@@ -122,6 +122,61 @@ func TestCanonicalize(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "rejects invalid utf-8 host",
+			in:      "https://%C3.com/a",
+			wantErr: true,
+		},
+		{
+			name:    "rejects ascii percent-escape in host",
+			in:      "https://%41.com/a",
+			wantErr: true,
+		},
+		{
+			name: "keeps invalid utf-8 path bytes",
+			in:   "https://example.com/%C3",
+			want: "https://example.com/%C3",
+		},
+		{
+			name: "skips x status rewrite on invalid utf-8 path",
+			in:   "https://twitter.com/%FF/status/20",
+			want: "https://x.com/%FF/status/20",
+		},
+		{
+			name: "strips fragment before hash-routed query",
+			in:   "https://example.com/#/page?id=1",
+			want: "https://example.com/",
+		},
+		{
+			name: "encodes unicode youtu id as utf-8",
+			in:   "https://youtu.be/é",
+			want: "https://youtube.com/watch?v=%C3%A9",
+		},
+		{
+			name: "does not unicode-fold dotted I onto twitter",
+			in:   "https://TWİTTER.com/jack/status/20",
+			want: "https://twİtter.com/jack/status/20",
+		},
+		{
+			name: "does not unicode-fold percent-encoded dotted I onto twitter",
+			in:   "https://tw%C4%B0tter.com/a",
+			want: "https://twİtter.com/a",
+		},
+		{
+			name: "does not unicode-fold Kelvin sign onto ASCII k",
+			in:   "https://K.example.com/a",
+			want: "https://K.example.com/a",
+		},
+		{
+			name: "does not unicode-fold percent-encoded Kelvin sign",
+			in:   "https://%E2%84%AA.example.com/a",
+			want: "https://K.example.com/a",
+		},
+		{
+			name: "ascii-lowercases mixed-case host and strips trailing dot",
+			in:   "https://Twitter.COM./jack/status/20",
+			want: "https://x.com/i/status/20",
+		},
+		{
 			name: "preserves brackets on portless ipv6 hosts",
 			in:   "http://[::1]/",
 			want: "http://[::1]/",
@@ -221,10 +276,10 @@ func TestCanonicalizeSharedFixture(t *testing.T) {
 
 	var fixture struct {
 		Cases []struct {
-			Name      string `json:"name"`
-			Category  string `json:"category"`
-			Input     string `json:"input"`
-			Canonical string `json:"canonical"`
+			Name      string  `json:"name"`
+			Category  string  `json:"category"`
+			Input     string  `json:"input"`
+			Canonical *string `json:"canonical"`
 		} `json:"cases"`
 	}
 	if err := json.Unmarshal(raw, &fixture); err != nil {
@@ -238,11 +293,17 @@ func TestCanonicalizeSharedFixture(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			t.Parallel()
 			got, err := Canonicalize(tc.Input)
+			if tc.Canonical == nil {
+				if err == nil {
+					t.Fatalf("Canonicalize(%q) unexpectedly succeeded: %s", tc.Input, got)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("Canonicalize(%q) error: %v", tc.Input, err)
 			}
-			if got != tc.Canonical {
-				t.Fatalf("Canonicalize(%q) = %q, want %q", tc.Input, got, tc.Canonical)
+			if got != *tc.Canonical {
+				t.Fatalf("Canonicalize(%q) = %q, want %q", tc.Input, got, *tc.Canonical)
 			}
 			again, err := Canonicalize(got)
 			if err != nil {

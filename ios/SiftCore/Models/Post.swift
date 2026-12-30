@@ -169,7 +169,7 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     public var sourceDomain: String? {
-        guard var host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !host.isEmpty else {
+        guard var host = url.host.flatMap(WebURL.normalizedHost) else {
             return nil
         }
         if host.hasPrefix("www.") {

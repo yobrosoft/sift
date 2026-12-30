@@ -166,6 +166,16 @@ final class ExpansionLeadFetcherTests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/@mkbhd"), 0)
     }
 
+    func testYouTubeHTMLHostNormalizationIsASCIIOnlyAndStripsTrailingDots() {
+        XCTAssertTrue(ExpansionLeadFetcher.isYouTubeHTMLURL(URL(string: "https://WWW.YouTube.COM./@mkbhd")!))
+        XCTAssertTrue(ExpansionLeadFetcher.isYouTubeHTMLURL(URL(string: "https://m.youtube.com/@mkbhd")!))
+        XCTAssertFalse(ExpansionLeadFetcher.isYouTubeHTMLURL(URL(string: "https://example.com/article")!))
+        XCTAssertFalse(ExpansionLeadFetcher.isYouTubeHTMLURL(URL(string: "https://youtuK.be/@mkbhd")!))
+        if let lookalike = URL(string: "https://you%E2%84%AAtube.com/@mkbhd") {
+            XCTAssertFalse(ExpansionLeadFetcher.isYouTubeHTMLURL(lookalike))
+        }
+    }
+
     private static func channelHTML(channelID: String, handle: String, minimumBytes: Int) -> String {
         let prefix = """
         <html><head>

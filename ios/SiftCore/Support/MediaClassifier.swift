@@ -141,13 +141,8 @@ public enum MediaClassifier: Sendable {
 
     public static func youtubeVideoID(from url: URL) -> String? {
         guard let safeURL = WebURL.httpURL(from: url) else { return nil }
-        guard var host = safeURL.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !host.isEmpty
-        else {
+        guard let host = safeURL.host.flatMap(WebURL.normalizedHost) else {
             return nil
-        }
-        while host.hasSuffix(".") {
-            host.removeLast()
         }
         guard youtubeHosts.contains(host) else { return nil }
 

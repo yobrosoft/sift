@@ -10,22 +10,34 @@ public enum CanonicalURL {
 
     /// Deterministic key for cross-source candidate deduplication.
     /// Mirrors backend `urlcanon.Canonicalize` host, path, and tracking-param rules.
+    /// Routes through the raw-string parser so host spelling is taken from the
+    /// URL's percent-encoded form rather than Foundation IDNA mapping.
     public static func key(for url: URL) -> String? {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+        key(parsing: url.absoluteString)
+    }
+
+    /// Canonicalize a raw URL string without Foundation IDNA/UTS46 host mapping.
+    public static func key(parsing raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: trimmed) else {
             return nil
         }
+        let encodedHost = rawHost(from: trimmed) ?? components.percentEncodedHost ?? components.host
+        return canonicalize(raw: trimmed, components: components, encodedHost: encodedHost)
+    }
+
+    private static func canonicalize(raw: String, components: URLComponents, encodedHost: String?) -> String? {
+        var components = components
         guard let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return nil
         }
-        guard var host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !host.isEmpty
+        guard let encodedHost,
+              !hasAsciiPercentEscape(encodedHost),
+              let decodedHost = WebURL.percentDecodeUTF8(encodedHost),
+              var host = WebURL.normalizedHost(decodedHost)
         else {
             return nil
         }
-        while host.hasSuffix(".") {
-            host.removeLast()
-        }
-        guard !host.isEmpty else { return nil }
 
         components.scheme = scheme
         components.user = nil
@@ -36,24 +48,26 @@ public enum CanonicalURL {
             components.port = nil
         }
 
-        var path = components.path
-        var items = components.queryItems ?? []
-        (host, path, items) = rewritePlatform(host: host, path: path, queryItems: items)
-        (components.scheme, path) = rewriteXStatus(
-            scheme: scheme,
-            host: host,
-            port: components.port,
-            path: path
-        )
-        components.host = host
-
-        if path.count > 1, path.hasSuffix("/") {
-            path.removeLast()
+        guard let pathBytes = percentDecodeBytes(rawPath(from: raw) ?? components.percentEncodedPath) else {
+            return nil
         }
-        if path.isEmpty {
-            path = "/"
+        let queryRaw = rawQuery(from: raw) ?? components.percentEncodedQuery ?? ""
+        guard var items = parseQueryBytes(queryRaw) else {
+            return nil
         }
-        components.path = path
+        var path = String(bytes: pathBytes, encoding: .utf8)
+        if var decodedPath = path {
+            (host, decodedPath, items) = rewritePlatform(host: host, path: decodedPath, queryItems: items)
+            (components.scheme, decodedPath) = rewriteXStatus(
+                scheme: scheme,
+                host: host,
+                port: components.port,
+                path: decodedPath
+            )
+            path = decodedPath
+        } else {
+            (host, items) = foldPlatformHost(host: host, queryItems: items)
+        }
 
         let filtered = items.filter { item in
             let name = item.name.lowercased()
@@ -66,9 +80,269 @@ public enum CanonicalURL {
             }
             return lhs.name < rhs.name
         }
-        components.queryItems = filtered.isEmpty ? nil : filtered
 
-        return components.string
+        return render(
+            scheme: components.scheme ?? scheme,
+            host: host,
+            port: components.port,
+            pathBytes: encodePathBytes(fromDecodedPath: path, originalBytes: pathBytes),
+            queryItems: filtered
+        )
+    }
+
+    /// Re-encode a rewritten UTF-8 path, or the original decoded bytes when the
+    /// path was left unchanged and may contain invalid UTF-8.
+    private static func encodePathBytes(fromDecodedPath path: String?, originalBytes: [UInt8]) -> String {
+        var bytes = originalBytes
+        if let path {
+            bytes = Array(path.utf8)
+            if String(bytes: originalBytes, encoding: .utf8) == path {
+                bytes = originalBytes
+            }
+        }
+        if bytes.isEmpty {
+            bytes = [0x2F]
+        }
+        if bytes.count > 1, bytes.last == 0x2F {
+            bytes.removeLast()
+        }
+        return percentEncode(bytes, safe: isPathSafe)
+    }
+
+    private static func render(
+        scheme: String,
+        host: String,
+        port: Int?,
+        pathBytes: String,
+        queryItems: [URLQueryItem]
+    ) -> String {
+        var rendered = "\(scheme)://\(host)"
+        if let port {
+            rendered += ":\(port)"
+        }
+        rendered += pathBytes
+        if !queryItems.isEmpty {
+            let encoded = queryItems.map { item in
+                let name = percentEncode(queryBytes(item.name), safe: isQuerySafe)
+                if let value = item.value {
+                    return "\(name)=\(percentEncode(queryBytes(value), safe: isQuerySafe))"
+                }
+                return name
+            }
+            rendered += "?\(encoded.joined(separator: "&"))"
+        }
+        return rendered
+    }
+
+    private static func hasAsciiPercentEscape(_ raw: String) -> Bool {
+        let scalars = Array(raw.unicodeScalars)
+        var index = 0
+        while index < scalars.count {
+            if scalars[index] == "%",
+               index + 2 < scalars.count,
+               let hi = hexValue(scalars[index + 1]),
+               let lo = hexValue(scalars[index + 2]),
+               ((hi << 4) | lo) < 128 {
+                return true
+            }
+            index += 1
+        }
+        return false
+    }
+
+    private static func rawPath(from raw: String) -> String? {
+        let scalars = Array(raw.unicodeScalars)
+        guard let separator = schemeSeparatorIndex(scalars) else { return nil }
+        var index = separator
+        while index < scalars.count && scalars[index] != "/" && scalars[index] != "?" && scalars[index] != "#" {
+            index += 1
+        }
+        guard index < scalars.count, scalars[index] == "/" else { return "" }
+        var end = index
+        while end < scalars.count && scalars[end] != "?" && scalars[end] != "#" {
+            end += 1
+        }
+        var view = String.UnicodeScalarView()
+        for offset in index..<end {
+            view.append(scalars[offset])
+        }
+        return String(view)
+    }
+
+    private static func rawQuery(from raw: String) -> String? {
+        let withoutFragment: String
+        if let hash = raw.unicodeScalars.firstIndex(of: "#") {
+            withoutFragment = String(raw.unicodeScalars[..<hash])
+        } else {
+            withoutFragment = raw
+        }
+        guard let queryStart = withoutFragment.unicodeScalars.firstIndex(of: "?") else { return nil }
+        let after = withoutFragment.unicodeScalars[withoutFragment.unicodeScalars.index(after: queryStart)...]
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: after)
+        return String(view)
+    }
+
+    private static func percentDecodeBytes(_ raw: String) -> [UInt8]? {
+        let scalars = Array(raw.unicodeScalars)
+        var bytes: [UInt8] = []
+        var index = 0
+        while index < scalars.count {
+            if scalars[index] == "%" {
+                guard index + 2 < scalars.count,
+                      let hi = hexValue(scalars[index + 1]),
+                      let lo = hexValue(scalars[index + 2])
+                else {
+                    return nil
+                }
+                bytes.append((hi << 4) | lo)
+                index += 3
+                continue
+            }
+            bytes.append(contentsOf: String(scalars[index]).utf8)
+            index += 1
+        }
+        return bytes
+    }
+
+    private static func parseQueryBytes(_ raw: String) -> [URLQueryItem]? {
+        if raw.isEmpty { return [] }
+        var items: [URLQueryItem] = []
+        for part in raw.split(separator: "&", omittingEmptySubsequences: true) {
+            let piece = String(part)
+            let nameRaw: String
+            let valueRaw: String?
+            if let eq = piece.firstIndex(of: "=") {
+                nameRaw = String(piece[..<eq])
+                valueRaw = String(piece[piece.index(after: eq)...])
+            } else {
+                nameRaw = piece
+                valueRaw = nil
+            }
+            guard let nameBytes = percentDecodeBytes(nameRaw) else { return nil }
+            let name = String(bytes: nameBytes, encoding: .utf8) ?? latin1String(nameBytes)
+            if let valueRaw {
+                guard let valueBytes = percentDecodeBytes(valueRaw) else { return nil }
+                let value = String(bytes: valueBytes, encoding: .utf8) ?? latin1String(valueBytes)
+                items.append(URLQueryItem(name: name, value: value))
+            } else {
+                items.append(URLQueryItem(name: name, value: nil))
+            }
+        }
+        return items
+    }
+
+    private static func latin1String(_ bytes: [UInt8]) -> String {
+        var view = String.UnicodeScalarView()
+        for byte in bytes {
+            view.append(Unicode.Scalar(byte))
+        }
+        return String(view)
+    }
+
+    private static func queryBytes(_ value: String) -> [UInt8] {
+        Array(value.utf8)
+    }
+
+    private static func percentEncode(_ bytes: [UInt8], safe: (UInt8) -> Bool) -> String {
+        var encoded = ""
+        for byte in bytes {
+            if safe(byte) {
+                encoded.append(Character(Unicode.Scalar(byte)))
+            } else {
+                encoded += String(format: "%%%02X", byte)
+            }
+        }
+        return encoded
+    }
+
+    private static func isUnreserved(_ byte: UInt8) -> Bool {
+        (byte >= 65 && byte <= 90) ||
+            (byte >= 97 && byte <= 122) ||
+            (byte >= 48 && byte <= 57) ||
+            byte == 45 || byte == 46 || byte == 95 || byte == 126
+    }
+
+    private static func isPathSafe(_ byte: UInt8) -> Bool {
+        isUnreserved(byte) || byte == 47 || byte == 58 || byte == 64 ||
+            byte == 33 || byte == 36 || byte == 38 || byte == 39 ||
+            byte == 40 || byte == 41 || byte == 42 || byte == 43 ||
+            byte == 44 || byte == 59 || byte == 61
+    }
+
+    private static func isQuerySafe(_ byte: UInt8) -> Bool {
+        isUnreserved(byte) || byte == 47 || byte == 63 || byte == 58 || byte == 64 ||
+            byte == 33 || byte == 36 || byte == 39 ||
+            byte == 40 || byte == 41 || byte == 42 || byte == 43 ||
+            byte == 44 || byte == 59
+    }
+
+    private static func hexValue(_ scalar: Unicode.Scalar) -> UInt8? {
+        switch scalar.value {
+        case 48...57:
+            return UInt8(scalar.value - 48)
+        case 65...70:
+            return UInt8(scalar.value - 55)
+        case 97...102:
+            return UInt8(scalar.value - 87)
+        default:
+            return nil
+        }
+    }
+
+    /// Extract the host spelling from a raw URL so literal Unicode hosts are
+    /// preserved instead of Foundation's IDNA/UTS46 mapping.
+    private static func rawHost(from raw: String) -> String? {
+        let scalars = Array(raw.unicodeScalars)
+        guard let separator = schemeSeparatorIndex(scalars) else { return nil }
+        var index = separator
+        var authorityEnd = index
+        var atIndex: Int?
+        while authorityEnd < scalars.count {
+            let scalar = scalars[authorityEnd]
+            if scalar == "/" || scalar == "?" || scalar == "#" {
+                break
+            }
+            if scalar == "@" {
+                atIndex = authorityEnd
+            }
+            authorityEnd += 1
+        }
+        if let atIndex {
+            index = atIndex + 1
+        }
+        guard index < authorityEnd else { return nil }
+
+        var hostEnd = index
+        if scalars[index] == "[" {
+            hostEnd = index + 1
+            while hostEnd < authorityEnd && scalars[hostEnd] != "]" {
+                hostEnd += 1
+            }
+            if hostEnd < authorityEnd {
+                hostEnd += 1
+            }
+        } else {
+            while hostEnd < authorityEnd && scalars[hostEnd] != ":" {
+                hostEnd += 1
+            }
+        }
+        guard hostEnd > index else { return nil }
+        var view = String.UnicodeScalarView()
+        for offset in index..<hostEnd {
+            view.append(scalars[offset])
+        }
+        return String(view)
+    }
+
+    private static func schemeSeparatorIndex(_ scalars: [Unicode.Scalar]) -> Int? {
+        guard scalars.count >= 3 else { return nil }
+        for index in 0..<(scalars.count - 2) {
+            if scalars[index] == ":" && scalars[index + 1] == "/" && scalars[index + 2] == "/" {
+                return index + 3
+            }
+        }
+        return nil
     }
 
     static func richness(of candidate: CandidatePost) -> Int {
@@ -78,6 +352,25 @@ public enum CanonicalURL {
         if candidate.thumbnailURL != nil { score += 1 }
         if candidate.publishedAt != nil { score += 1 }
         return score
+    }
+
+    private static func foldPlatformHost(
+        host: String,
+        queryItems: [URLQueryItem]
+    ) -> (String, [URLQueryItem]) {
+        var items = queryItems
+        switch host {
+        case "x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "www.x.com", "mobile.x.com":
+            items.removeAll { item in
+                let name = item.name.lowercased()
+                return name == "s" || name == "t"
+            }
+            return ("x.com", items)
+        case "www.youtube.com", "m.youtube.com", "youtube.com":
+            return ("youtube.com", items)
+        default:
+            return (host, items)
+        }
     }
 
     private static func rewritePlatform(

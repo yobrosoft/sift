@@ -90,13 +90,10 @@ struct YouTubeEmbedView: UIViewRepresentable {
             guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
                 return false
             }
-            guard var host = url.host?.lowercased(), !host.isEmpty else {
+            guard let host = url.host.flatMap(WebURL.normalizedHost) else {
                 return false
             }
-            while host.hasSuffix(".") {
-                host.removeLast()
-            }
-            if host == MediaClassifier.youtubeEmbedBaseURL().host?.lowercased() {
+            if host == MediaClassifier.youtubeEmbedBaseURL().host.flatMap(WebURL.normalizedHost) {
                 return true
             }
             let allowedSuffixes = [

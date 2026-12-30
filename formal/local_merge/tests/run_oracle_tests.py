@@ -187,6 +187,12 @@ def check_shared_canonical_urls(oracle: Oracle) -> int:
     for case in cases:
         got = oracle.call({"op": "canonical_key", "url": case["input"]})
         expect(got.get("ok") is True, f"shared fixture op failed: {case['input']}: {got}")
+        if case["canonical"] is None:
+            expect(
+                got.get("canonicalized") is False,
+                f"shared fixture {case['name']}: {case['input']} should have been rejected: {got}",
+            )
+            continue
         expect(
             got.get("canonicalized") is True,
             f"shared fixture {case['name']}: {case['input']} was not canonicalized: {got}",
