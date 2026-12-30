@@ -167,6 +167,8 @@ extension AppModel {
 
     var expansionLeadsForTesting: [ExpansionLead] { leadLedger.leads }
 
+    var pageLeadCacheCountForTesting: Int { pageLeadFetchCoordinator.cacheCount }
+
     private func recordEngagement(_ post: Post, kind: EngagementKind) {
         guard isSignedIn, let userID = feedSourcesUserID else { return }
         let event = EngagementCapture.event(for: post, kind: kind)
@@ -232,14 +234,13 @@ extension AppModel {
         userID: String
     ) async {
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-        var html: String?
-        if shouldFetchPageHTML(for: post.url) {
-            html = try? await leadFetcher.fetchHTML(from: post.url)
-        }
+        let pageLeads = await loadPageLeads(for: post)
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
         if Task.isCancelled { return }
-        linkYouTubeAliases(fromHTML: html)
-        let extracted = LeadExtractor.leads(from: post, html: html, pageURL: post.url, weight: 0)
+        await linkYouTubeAliases(from: post, pageLeads: pageLeads)
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        if Task.isCancelled { return }
+        let extracted = extractedLeads(from: post, pageLeads: pageLeads, weight: 0)
         for lead in extracted {
             leadLedger.dismiss(id: lead.id, seed: lead)
         }
@@ -256,28 +257,23 @@ extension AppModel {
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
         guard !dismissedPostIDs.contains(post.id), !isPostDismissed(post) else { return }
 
-        var html: String?
-        if shouldFetchPageHTML(for: post.url) {
-            html = try? await leadFetcher.fetchHTML(from: post.url)
-        }
+        var pageLeads = await loadPageLeads(for: post)
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
         guard !dismissedPostIDs.contains(post.id), !isPostDismissed(post) else { return }
 
-        if html == nil, let videoID = MediaClassifier.youtubeVideoID(from: post),
+        if pageLeads == nil, let videoID = MediaClassifier.youtubeVideoID(from: post),
            let watchURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)") {
-            html = try? await leadFetcher.fetchHTML(from: watchURL)
+            pageLeads = await loadPageLeads(from: watchURL)
         }
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
         guard !dismissedPostIDs.contains(post.id), !isPostDismissed(post) else { return }
         if Task.isCancelled { return }
-        linkYouTubeAliases(fromHTML: html)
+        await linkYouTubeAliases(from: post, pageLeads: pageLeads)
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        guard !dismissedPostIDs.contains(post.id), !isPostDismissed(post) else { return }
+        if Task.isCancelled { return }
 
-        let extracted = LeadExtractor.leads(
-            from: post,
-            html: html,
-            pageURL: post.url,
-            weight: weight
-        )
+        let extracted = extractedLeads(from: post, pageLeads: pageLeads, weight: weight)
         var upserted: [ExpansionLead] = []
         for lead in extracted {
             // Automated rediscovery must never revive a hard-muted lead.
@@ -302,9 +298,46 @@ extension AppModel {
         )
     }
 
-    private func linkYouTubeAliases(fromHTML html: String?) {
-        guard let html else { return }
-        let identity = LeadExtractor.youtubeIdentity(fromHTML: html)
+    private func loadPageLeads(for post: Post) async -> CachedPageLeads? {
+        guard shouldFetchPageHTML(for: post.url) else { return nil }
+        return await loadPageLeads(from: post.url)
+    }
+
+    private func loadPageLeads(from url: URL) async -> CachedPageLeads? {
+        let fetcher = leadFetcher
+        return try? await pageLeadFetchCoordinator.pageLeads(for: url) { pageURL in
+            try await fetcher.fetchHTML(from: pageURL)
+        }
+    }
+
+    private func extractedLeads(
+        from post: Post,
+        pageLeads: CachedPageLeads?,
+        weight: Double
+    ) -> [ExpansionLead] {
+        guard let pageLeads else {
+            return LeadExtractor.leads(from: post, weight: weight)
+        }
+        return LeadExtractor.leads(
+            from: post,
+            discoveredFeedURL: pageLeads.discoveredFeedURL,
+            youtubeChannelFromPage: pageLeads.youtubeChannel,
+            weight: weight
+        )
+    }
+
+    private func linkYouTubeAliases(from post: Post, pageLeads: CachedPageLeads?) async {
+        if let pageLeads {
+            linkYouTubeAliases(pageLeads.youtubeIdentity)
+            return
+        }
+        guard LeadExtractor.youtubeChannel(from: post.url) != nil else { return }
+        if let identity = try? await leadFetcher.resolveYouTubeIdentity(for: post.url) {
+            linkYouTubeAliases(identity)
+        }
+    }
+
+    private func linkYouTubeAliases(_ identity: YouTubeChannelIdentity) {
         if let handle = identity.handle, let channelID = identity.channelID {
             leadLedger.linkYouTube(handle: handle, channelID: channelID)
         }
@@ -351,8 +384,13 @@ extension AppModel {
             if lead.kind == .youtubeChannel,
                let handle = LeadExtractor.normalizedYouTubeChannel(lead.value),
                handle.hasPrefix("@"),
-               let channelID = try? await leadFetcher.canonicalYouTubeChannelID(for: handle) {
-                leadLedger.linkYouTube(handle: handle, channelID: channelID)
+               let handleURL = URL(string: "https://www.youtube.com/\(handle)"),
+               let identity = try? await leadFetcher.resolveYouTubeIdentity(for: handleURL) {
+                guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+                if Task.isCancelled { return }
+                if let channelID = identity.channelID {
+                    leadLedger.linkYouTube(handle: identity.handle ?? handle, channelID: channelID)
+                }
             }
             let fetchedAt = Date()
             leadLedger.markFetched(id: lead.id, at: fetchedAt)

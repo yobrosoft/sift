@@ -46,6 +46,31 @@ public enum LeadExtractor: Sendable {
         return found
     }
 
+    /// Rebuilds expansion leads from a post plus page-derived feed and channel values.
+    public static func leads(
+        from post: Post,
+        discoveredFeedURL: URL?,
+        youtubeChannelFromPage: String?,
+        now: Date = Date(),
+        weight: Double = 0.70
+    ) -> [ExpansionLead] {
+        var found = leads(from: post, now: now, weight: weight)
+        var seen = Set(found.map(\.id))
+
+        func append(_ lead: ExpansionLead?) {
+            guard let lead, seen.insert(lead.id).inserted else { return }
+            found.append(lead)
+        }
+
+        if let discoveredFeedURL {
+            append(rssLead(feedURL: discoveredFeedURL, post: post, now: now, weight: weight))
+        }
+        if let youtubeChannelFromPage {
+            append(youtubeLead(channel: youtubeChannelFromPage, post: post, now: now, weight: weight))
+        }
+        return found
+    }
+
     public static func githubRepo(from url: URL) -> String? {
         guard let safe = WebURL.httpURL(from: url) else { return nil }
         guard var host = safe.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
