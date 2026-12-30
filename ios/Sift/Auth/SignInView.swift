@@ -4,6 +4,7 @@ import SiftCore
 
 struct SignInView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
     @State private var errorMessage: String?
 
     var body: some View {
@@ -28,7 +29,8 @@ struct SignInView: View {
                 } onCompletion: { result in
                     handleAppleResult(result)
                 }
-                .signInWithAppleButtonStyle(.black)
+                .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+                .id(colorScheme)
                 .frame(height: 50)
                 .disabled(model.isSigningIn)
 

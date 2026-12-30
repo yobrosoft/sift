@@ -6,6 +6,15 @@ struct FeedFilterBar: View {
     let selection: FeedFilter
     var onSelect: (FeedFilter) -> Void
 
+    @State private var contentWidth: CGFloat = 0
+    @State private var viewportWidth: CGFloat = 0
+
+    private let trailingFadeWidth: CGFloat = 24
+
+    private var showsTrailingFade: Bool {
+        viewportWidth > 0 && contentWidth > viewportWidth + 0.5
+    }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -34,7 +43,51 @@ struct FeedFilterBar: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .preference(key: FeedFilterBarContentWidthKey.self, value: proxy.size.width)
+                }
+            }
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .preference(key: FeedFilterBarViewportWidthKey.self, value: proxy.size.width)
+            }
+        }
+        .onPreferenceChange(FeedFilterBarContentWidthKey.self) { contentWidth = $0 }
+        .onPreferenceChange(FeedFilterBarViewportWidthKey.self) { viewportWidth = $0 }
+        .mask(alignment: .leading) {
+            HStack(spacing: 0) {
+                Rectangle()
+                    .fill(.black)
+                if showsTrailingFade {
+                    LinearGradient(
+                        colors: [.black, .black.opacity(0)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: trailingFadeWidth)
+                }
+            }
         }
         .background(.bar)
+    }
+}
+
+private struct FeedFilterBarContentWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct FeedFilterBarViewportWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
