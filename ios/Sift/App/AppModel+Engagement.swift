@@ -237,9 +237,7 @@ extension AppModel {
         let pageLeads = await loadPageLeads(for: post)
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
         if Task.isCancelled { return }
-        await linkYouTubeAliases(from: post, pageLeads: pageLeads)
-        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-        if Task.isCancelled { return }
+        linkYouTubeAliases(pageLeads)
         let extracted = extractedLeads(from: post, pageLeads: pageLeads, weight: 0)
         for lead in extracted {
             leadLedger.dismiss(id: lead.id, seed: lead)
@@ -268,10 +266,7 @@ extension AppModel {
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
         guard !dismissedPostIDs.contains(post.id), !isPostDismissed(post) else { return }
         if Task.isCancelled { return }
-        await linkYouTubeAliases(from: post, pageLeads: pageLeads)
-        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-        guard !dismissedPostIDs.contains(post.id), !isPostDismissed(post) else { return }
-        if Task.isCancelled { return }
+        linkYouTubeAliases(pageLeads)
 
         let extracted = extractedLeads(from: post, pageLeads: pageLeads, weight: weight)
         var upserted: [ExpansionLead] = []
@@ -299,8 +294,15 @@ extension AppModel {
     }
 
     private func loadPageLeads(for post: Post) async -> CachedPageLeads? {
-        guard shouldFetchPageHTML(for: post.url) else { return nil }
+        guard shouldFetchPageHTML(for: post.url) || shouldResolveYouTubeHandlePage(for: post.url) else {
+            return nil
+        }
         return await loadPageLeads(from: post.url)
+    }
+
+    private func shouldResolveYouTubeHandlePage(for url: URL) -> Bool {
+        guard let channel = LeadExtractor.youtubeChannel(from: url) else { return false }
+        return channel.hasPrefix("@")
     }
 
     private func loadPageLeads(from url: URL) async -> CachedPageLeads? {
@@ -326,15 +328,9 @@ extension AppModel {
         )
     }
 
-    private func linkYouTubeAliases(from post: Post, pageLeads: CachedPageLeads?) async {
-        if let pageLeads {
-            linkYouTubeAliases(pageLeads.youtubeIdentity)
-            return
-        }
-        guard LeadExtractor.youtubeChannel(from: post.url) != nil else { return }
-        if let identity = try? await leadFetcher.resolveYouTubeIdentity(for: post.url) {
-            linkYouTubeAliases(identity)
-        }
+    private func linkYouTubeAliases(_ pageLeads: CachedPageLeads?) {
+        guard let pageLeads else { return }
+        linkYouTubeAliases(pageLeads.youtubeIdentity)
     }
 
     private func linkYouTubeAliases(_ identity: YouTubeChannelIdentity) {
@@ -385,9 +381,10 @@ extension AppModel {
                let handle = LeadExtractor.normalizedYouTubeChannel(lead.value),
                handle.hasPrefix("@"),
                let handleURL = URL(string: "https://www.youtube.com/\(handle)"),
-               let identity = try? await leadFetcher.resolveYouTubeIdentity(for: handleURL) {
+               let pageLeads = await loadPageLeads(from: handleURL) {
                 guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
                 if Task.isCancelled { return }
+                let identity = pageLeads.youtubeIdentity
                 if let channelID = identity.channelID {
                     leadLedger.linkYouTube(handle: identity.handle ?? handle, channelID: channelID)
                 }

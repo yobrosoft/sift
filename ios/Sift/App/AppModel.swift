@@ -357,6 +357,8 @@ final class LeadWorkTaskBox: @unchecked Sendable {
     private var order: [UUID] = []
     /// IDs whose tasks finished before `add` stored the handle.
     private var finishedIDs: Set<UUID> = []
+    /// IDs rejected before storage so completion does not leak into `finishedIDs`.
+    private var rejectedIDs: Set<UUID> = []
 
     var pendingCount: Int {
         lock.lock()
@@ -385,6 +387,7 @@ final class LeadWorkTaskBox: @unchecked Sendable {
             }
         }
         if draining.count > Self.maxPending {
+            rejectedIDs.insert(id)
             lock.unlock()
             overflow?.cancel()
             task.cancel()
@@ -403,6 +406,7 @@ final class LeadWorkTaskBox: @unchecked Sendable {
         draining.removeAll()
         order.removeAll()
         finishedIDs.removeAll()
+        rejectedIDs.removeAll()
         lock.unlock()
         running.forEach { $0.cancel() }
     }
@@ -411,7 +415,9 @@ final class LeadWorkTaskBox: @unchecked Sendable {
         lock.lock()
         if tasks.removeValue(forKey: id) != nil {
             order.removeAll { $0 == id }
-        } else if draining.removeValue(forKey: id) == nil {
+        } else if draining.removeValue(forKey: id) != nil {
+            // Cancelled overflow finished draining.
+        } else if rejectedIDs.remove(id) == nil {
             finishedIDs.insert(id)
         }
         lock.unlock()

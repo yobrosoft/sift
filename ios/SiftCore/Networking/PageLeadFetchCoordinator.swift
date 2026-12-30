@@ -109,8 +109,12 @@ public final class PageLeadFetchCoordinator: @unchecked Sendable {
         if let cached = lookupCache(key) {
             return cached
         }
-        if let existing = inFlightTask(for: key) {
-            return try await existing.task.value
+        if let existing = joinInFlight(for: key) {
+            return try await awaitSharedFetch(
+                existing,
+                key: key,
+                generation: startedGeneration
+            )
         }
 
         try await acquireSlot()
@@ -127,10 +131,14 @@ public final class PageLeadFetchCoordinator: @unchecked Sendable {
         if let cached = lookupCache(key) {
             return cached
         }
-        if let existing = inFlightTask(for: key) {
+        if let existing = joinInFlight(for: key) {
             holdingSlot = false
             releaseSlot()
-            return try await existing.task.value
+            return try await awaitSharedFetch(
+                existing,
+                key: key,
+                generation: startedGeneration
+            )
         }
 
         let fetchID = UUID()
@@ -140,22 +148,13 @@ public final class PageLeadFetchCoordinator: @unchecked Sendable {
             try Task.checkCancellation()
             return CachedPageLeads.extract(fromHTML: html, pageURL: url)
         }
-        storeInFlight(InFlightPageLeadFetch(id: fetchID, task: task), for: key)
-
-        do {
-            let result = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-            try throwIfStale(startedGeneration)
-            storeCache(result, for: key, generation: startedGeneration)
-            clearInFlight(for: key, matching: fetchID)
-            return result
-        } catch {
-            clearInFlight(for: key, matching: fetchID)
-            throw error
-        }
+        let fetch = InFlightPageLeadFetch(id: fetchID, task: task, waiterCount: 1)
+        storeInFlight(fetch, for: key)
+        return try await awaitSharedFetch(
+            fetch,
+            key: key,
+            generation: startedGeneration
+        )
     }
 
     /// Cancels in-flight work, drains the wait queue, and drops cached page leads.
@@ -182,6 +181,35 @@ public final class PageLeadFetchCoordinator: @unchecked Sendable {
         cache.removeAll()
         lruOrder.removeAll()
         lock.unlock()
+    }
+
+    private func awaitSharedFetch(
+        _ fetch: InFlightPageLeadFetch,
+        key: String,
+        generation startedGeneration: Int
+    ) async throws -> CachedPageLeads {
+        let lease = WaiterLease()
+        do {
+            let result = try await withTaskCancellationHandler {
+                try await fetch.task.value
+            } onCancel: {
+                lease.releaseOnce {
+                    self.releaseWaiter(for: key, fetchID: fetch.id, cancelled: true)
+                }
+            }
+            try Task.checkCancellation()
+            try throwIfStale(startedGeneration)
+            storeCache(result, for: key, generation: startedGeneration)
+            lease.releaseOnce {
+                self.releaseWaiter(for: key, fetchID: fetch.id, cancelled: false)
+            }
+            return result
+        } catch {
+            lease.releaseOnce {
+                self.releaseWaiter(for: key, fetchID: fetch.id, cancelled: true)
+            }
+            throw error
+        }
     }
 
     private func currentGeneration() -> Int {
@@ -225,10 +253,13 @@ public final class PageLeadFetchCoordinator: @unchecked Sendable {
         }
     }
 
-    private func inFlightTask(for key: String) -> InFlightPageLeadFetch? {
+    private func joinInFlight(for key: String) -> InFlightPageLeadFetch? {
         lock.lock()
         defer { lock.unlock() }
-        return inFlight[key]
+        guard var fetch = inFlight[key] else { return nil }
+        fetch.waiterCount += 1
+        inFlight[key] = fetch
+        return fetch
     }
 
     private func storeInFlight(_ fetch: InFlightPageLeadFetch, for key: String) {
@@ -237,12 +268,24 @@ public final class PageLeadFetchCoordinator: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func clearInFlight(for key: String, matching fetchID: UUID) {
+    private func releaseWaiter(for key: String, fetchID: UUID, cancelled: Bool) {
         lock.lock()
-        if inFlight[key]?.id == fetchID {
-            inFlight.removeValue(forKey: key)
+        guard var fetch = inFlight[key], fetch.id == fetchID else {
+            lock.unlock()
+            return
         }
+        fetch.waiterCount = max(0, fetch.waiterCount - 1)
+        let shouldCancel = cancelled && fetch.waiterCount == 0
+        if fetch.waiterCount == 0 {
+            inFlight.removeValue(forKey: key)
+        } else {
+            inFlight[key] = fetch
+        }
+        let task = fetch.task
         lock.unlock()
+        if shouldCancel {
+            task.cancel()
+        }
     }
 
     private func acquireSlot() async throws {
@@ -251,6 +294,11 @@ public final class PageLeadFetchCoordinator: @unchecked Sendable {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 if activeFetches < PageLeadFetchLimits.maxConcurrentFetches, waiterOrder.isEmpty {
                     activeFetches += 1
                     lock.unlock()
@@ -305,4 +353,20 @@ public final class PageLeadFetchCoordinator: @unchecked Sendable {
 private struct InFlightPageLeadFetch {
     var id: UUID
     var task: Task<CachedPageLeads, Error>
+    var waiterCount: Int
+}
+
+private final class WaiterLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var released = false
+
+    func releaseOnce(_ body: () -> Void) {
+        lock.lock()
+        let shouldRelease = !released
+        released = true
+        lock.unlock()
+        if shouldRelease {
+            body()
+        }
+    }
 }
