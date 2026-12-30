@@ -57,6 +57,9 @@ struct PostRow: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 header
+                if let replyTo = post.replyTo {
+                    replyParentBlock(replyTo)
+                }
                 content
             }
             .contentShape(Rectangle())
@@ -140,6 +143,53 @@ struct PostRow: View {
             Spacer(minLength: 8)
             PlatformBadge(platform: post.platform)
         }
+    }
+
+    private func replyParentBlock(_ replyTo: ReplyContext) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(Color.secondary.opacity(0.55))
+                .frame(width: 3)
+                .frame(maxHeight: .infinity)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(replyTo.replyLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let name = replyTo.distinctAuthorName {
+                        Text(name)
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+                Text(replyTo.text)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(4)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(replyAccessibilityLabel(replyTo))
+    }
+
+    private func replyAccessibilityLabel(_ replyTo: ReplyContext) -> String {
+        var parts = [replyTo.replyLabel]
+        if let name = replyTo.distinctAuthorName {
+            parts.append(name)
+        }
+        parts.append(replyTo.text)
+        return parts.joined(separator: ". ")
     }
 
     @ViewBuilder

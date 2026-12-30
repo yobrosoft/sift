@@ -273,6 +273,13 @@ public actor XSourceFetcher: SourceFetching {
             tweetsByID[id] = tweet
         }
 
+        var includedTweetsByID: [String: XTweet] = [:]
+        for tweet in payload.includes?.tweets ?? [] {
+            let id = tweet.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isNumericID(id) else { continue }
+            includedTweetsByID[id] = tweet
+        }
+
         var posts: [Post] = []
         posts.reserveCapacity(min(payload.data?.count ?? 0, max(limit, 0)))
         for tweet in payload.data ?? [] {
@@ -282,6 +289,7 @@ public actor XSourceFetcher: SourceFetching {
                 usersByID: usersByID,
                 mediaByKey: mediaByKey,
                 tweetsByID: tweetsByID,
+                includedTweetsByID: includedTweetsByID,
                 curatedAt: curatedAt
             ) else {
                 continue
@@ -296,6 +304,7 @@ public actor XSourceFetcher: SourceFetching {
         usersByID: [String: XUser],
         mediaByKey: [String: XMedia] = [:],
         tweetsByID: [String: XTweet] = [:],
+        includedTweetsByID: [String: XTweet] = [:],
         curatedAt: Date
     ) -> Post? {
         let tweetID = tweet.id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -324,6 +333,11 @@ public actor XSourceFetcher: SourceFetching {
         let publishedAt = tweet.createdAt.flatMap(RFC3339.parse) ?? curatedAt
         let summary = HTMLText.plainExcerpt(from: text, limit: SourceFetchLimits.excerptLength) ?? text
         let resolved = resolvedMedia(for: tweet, mediaByKey: mediaByKey, tweetsByID: tweetsByID)
+        let replyTo = replyContext(
+            for: tweet,
+            usersByID: usersByID,
+            includedTweetsByID: includedTweetsByID
+        )
 
         return Post(
             id: tweetID,
@@ -337,7 +351,8 @@ public actor XSourceFetcher: SourceFetching {
             thumbnailURL: resolved.thumbnailURL,
             mediaURLs: resolved.urls,
             publishedAt: publishedAt,
-            curatedAt: curatedAt
+            curatedAt: curatedAt,
+            replyTo: replyTo
         )
     }
 
@@ -397,6 +412,64 @@ public actor XSourceFetcher: SourceFetching {
             return quoted
         }
         return nil
+    }
+
+    /// Parent context for a reply. Missing or empty `includes.tweets` entries yield `nil`.
+    static func replyContext(
+        for tweet: XTweet,
+        usersByID: [String: XUser],
+        includedTweetsByID: [String: XTweet]
+    ) -> ReplyContext? {
+        guard let parentID = repliedToID(for: tweet),
+              let parent = includedTweetsByID[parentID] else {
+            return nil
+        }
+        let text = boundedParentText(from: parent)
+        guard !text.isEmpty else { return nil }
+
+        let user = parent.authorID.flatMap { usersByID[$0] }
+        let username = user?.username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = user?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let handle = username.isEmpty ? "" : Post.formattedHandle(username)
+        let authorName: String
+        if !name.isEmpty {
+            authorName = name
+        } else if !username.isEmpty {
+            authorName = username
+        } else {
+            authorName = "X"
+        }
+
+        return ReplyContext(
+            authorName: authorName,
+            authorHandle: handle,
+            text: text,
+            url: canonicalStatusURL(tweetID: parentID)
+        )
+    }
+
+    static func repliedToID(for tweet: XTweet) -> String? {
+        for referenced in tweet.referencedTweets ?? [] {
+            let type = referenced.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            guard type == "replied_to" else { continue }
+            let id = referenced.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard isNumericID(id) else { continue }
+            return id
+        }
+        return nil
+    }
+
+    /// Prefers non-empty `note_tweet.text`, then clips to the candidate body limit.
+    static func boundedParentText(from tweet: XTweet) -> String {
+        let preferred = preferredText(from: tweet)
+        guard !preferred.isEmpty else { return "" }
+        return HTMLText.plainExcerpt(from: preferred, limit: DecisionEngineLimits.maxBodyLength) ?? preferred
+    }
+
+    static func canonicalStatusURL(tweetID: String) -> String? {
+        let trimmed = tweetID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isNumericID(trimmed) else { return nil }
+        return "https://x.com/i/status/\(trimmed)"
     }
 
     static func linkCardMedia(for tweet: XTweet) -> [XResolvedMedia] {
@@ -526,7 +599,8 @@ public actor XSourceFetcher: SourceFetching {
             thumbnailURL: candidateThumbnailURL(from: post),
             mediaURLs: post.mediaURLs.map(\.absoluteString),
             publishedAt: post.publishedAt,
-            sourceID: sourceID
+            sourceID: sourceID,
+            replyTo: post.replyTo
         )
     }
 

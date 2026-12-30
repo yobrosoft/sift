@@ -376,7 +376,8 @@ extension CandidatePost {
             publishedAt: publishedAt ?? curatedAt,
             curatedAt: curatedAt,
             leadID: leadID,
-            provenanceLabel: provenanceLabel
+            provenanceLabel: provenanceLabel,
+            replyTo: replyTo
         )
     }
 }

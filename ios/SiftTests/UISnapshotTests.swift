@@ -169,6 +169,27 @@ final class UISnapshotTests: XCTestCase {
             .environment(provenanceModel)
             .environment(\.feedSnapshotImages, images)
         )
+
+        let replyModel = makePreviewModel(posts: replyShowcasePosts())
+        try writeSnapshot(
+            named: "feed-reply.png",
+            directory: directory,
+            root: NavigationStack {
+                FeedView()
+            }
+            .environment(replyModel)
+            .environment(\.feedSnapshotImages, images)
+        )
+        try writeSnapshot(
+            named: "feed-reply-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            root: NavigationStack {
+                FeedView()
+            }
+            .environment(replyModel)
+            .environment(\.feedSnapshotImages, images)
+        )
     }
 
     private func makePreviewModel(posts: [Post]? = nil, secrets: InMemorySecretStore = InMemorySecretStore()) -> AppModel {
@@ -332,6 +353,42 @@ final class UISnapshotTests: XCTestCase {
                 curatedAt: now.addingTimeInterval(TimeInterval(index))
             )
         }
+    }
+
+    private func replyShowcasePosts() -> [Post] {
+        let now = Date()
+        return [
+            Post(
+                id: "x-reply-1",
+                platform: .x,
+                url: URL(string: "https://x.com/ada/status/42")!,
+                authorName: "Ada Lovelace",
+                authorHandle: "ada",
+                title: "The ranking notes match what we measured on device.",
+                summary: "The ranking notes match what we measured on device.",
+                body: "The ranking notes match what we measured on device.",
+                publishedAt: now.addingTimeInterval(-900),
+                curatedAt: now,
+                replyTo: ReplyContext(
+                    authorName: "Grace Hopper",
+                    authorHandle: "ghopper",
+                    text: "Keep ranking on device so the original claims stay intact and recycled commentary never becomes the source of truth.",
+                    url: "https://x.com/i/status/41"
+                )
+            ),
+            Post(
+                id: "x-plain-1",
+                platform: .x,
+                url: URL(string: "https://x.com/siftlab/status/50")!,
+                authorName: "Sift Lab",
+                authorHandle: "siftlab",
+                title: "A regular X post without a parent thread.",
+                summary: "A regular X post without a parent thread.",
+                body: "A regular X post without a parent thread.",
+                publishedAt: now.addingTimeInterval(-1_800),
+                curatedAt: now.addingTimeInterval(-60)
+            ),
+        ]
     }
 
     private func provenanceShowcasePosts() -> [Post] {

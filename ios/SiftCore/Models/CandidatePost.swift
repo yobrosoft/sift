@@ -11,6 +11,7 @@ public struct CandidatePost: Sendable, Equatable, Hashable {
     public var mediaURLs: [String] = []
     public var publishedAt: Date?
     public var sourceID: UUID?
+    public var replyTo: ReplyContext?
 
     public init(
         platform: Platform,
@@ -22,7 +23,8 @@ public struct CandidatePost: Sendable, Equatable, Hashable {
         thumbnailURL: URL? = nil,
         mediaURLs: [String] = [],
         publishedAt: Date? = nil,
-        sourceID: UUID? = nil
+        sourceID: UUID? = nil,
+        replyTo: ReplyContext? = nil
     ) {
         self.platform = platform
         self.title = title
@@ -34,5 +36,6 @@ public struct CandidatePost: Sendable, Equatable, Hashable {
         self.mediaURLs = mediaURLs
         self.publishedAt = publishedAt
         self.sourceID = sourceID
+        self.replyTo = replyTo
     }
 }
