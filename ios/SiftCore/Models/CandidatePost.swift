@@ -5,6 +5,7 @@ public struct CandidatePost: Sendable, Equatable, Hashable {
     public var title: String
     public var url: URL
     public var author: String?
+    public var authorHandle: String = ""
     public var body: String?
     public var thumbnailURL: URL?
     public var mediaURLs: [String] = []
@@ -16,6 +17,7 @@ public struct CandidatePost: Sendable, Equatable, Hashable {
         title: String,
         url: URL,
         author: String? = nil,
+        authorHandle: String = "",
         body: String? = nil,
         thumbnailURL: URL? = nil,
         mediaURLs: [String] = [],
@@ -26,6 +28,7 @@ public struct CandidatePost: Sendable, Equatable, Hashable {
         self.title = title
         self.url = url
         self.author = author
+        self.authorHandle = authorHandle
         self.body = body
         self.thumbnailURL = thumbnailURL
         self.mediaURLs = mediaURLs

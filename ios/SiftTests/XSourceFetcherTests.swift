@@ -42,6 +42,7 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertEqual(posts[0].platform, .x)
         XCTAssertEqual(posts[0].title, "Hello from OpenAI")
         XCTAssertEqual(posts[0].author, "OpenAI")
+        XCTAssertEqual(posts[0].authorHandle, "@OpenAI")
         XCTAssertEqual(posts[0].url.absoluteString, "https://x.com/OpenAI/status/200")
         XCTAssertEqual(posts[0].sourceID, sourceID)
         XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
@@ -258,7 +259,19 @@ final class XSourceFetcherTests: XCTestCase {
 
         let candidates = try await fetcher.fetchCandidates(for: source, limit: 10)
         XCTAssertEqual(candidates[0].author, "Ada Lovelace")
+        XCTAssertEqual(candidates[0].authorHandle, "@ada")
         XCTAssertNil(candidates[1].author)
+        XCTAssertEqual(candidates[1].authorHandle, "")
+
+        let curatedAt = Date(timeIntervalSince1970: 1_798_286_400)
+        let curated = candidates[0].curatedPost(summary: "Ada posted.", curatedAt: curatedAt)
+        XCTAssertEqual(curated.authorName, "Ada Lovelace")
+        XCTAssertEqual(curated.authorHandle, "@ada")
+        XCTAssertEqual(curated.formattedAuthorHandle, "@ada")
+
+        let missingAuthor = candidates[1].curatedPost(summary: "Unknown author.", curatedAt: curatedAt)
+        XCTAssertEqual(missingAuthor.authorHandle, "")
+        XCTAssertEqual(missingAuthor.formattedAuthorHandle, "")
     }
 
     func testFeedSourceFetcherDispatchesXOnlyWhenConfigured() async throws {
