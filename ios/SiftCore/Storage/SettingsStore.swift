@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct AppSettings: Equatable, Sendable {
@@ -266,20 +267,76 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
 
 public final class SettingsStore: @unchecked Sendable {
     public static let legacyAPIKeyAccount = "sift.apiKey"
+    public static let defaultSnapshotDebounceInterval: TimeInterval = 1.5
+
+    public static var defaultSnapshotStorageDirectory: URL {
+        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return root.appendingPathComponent("Sift", isDirectory: true)
+    }
 
     private let persistence: SettingsPersisting
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
-    private let postEncoder = JSONEncoder.sift
-    private let postDecoder = JSONDecoder.sift
+    private let snapshots: DebouncedSnapshotFileStore
 
-    public init(persistence: SettingsPersisting) {
+    public init(
+        persistence: SettingsPersisting,
+        storageDirectory: URL = SettingsStore.defaultSnapshotStorageDirectory,
+        debounceInterval: TimeInterval = SettingsStore.defaultSnapshotDebounceInterval
+    ) {
         self.persistence = persistence
+        self.snapshots = DebouncedSnapshotFileStore(
+            storageDirectory: storageDirectory,
+            debounceInterval: debounceInterval,
+            persistence: persistence
+        )
     }
 
-    public init(secrets: SecretStore, persistence: SettingsPersisting) {
+    public init(
+        secrets: SecretStore,
+        persistence: SettingsPersisting,
+        storageDirectory: URL = SettingsStore.defaultSnapshotStorageDirectory,
+        debounceInterval: TimeInterval = SettingsStore.defaultSnapshotDebounceInterval
+    ) {
         self.persistence = persistence
+        self.snapshots = DebouncedSnapshotFileStore(
+            storageDirectory: storageDirectory,
+            debounceInterval: debounceInterval,
+            persistence: persistence
+        )
         try? secrets.remove(account: Self.legacyAPIKeyAccount)
+    }
+
+    /// Writes any pending local-post and engagement snapshots immediately.
+    public func flushPendingWrites() {
+        snapshots.flushPendingWrites()
+    }
+
+    public func deleteLocalPosts(forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        snapshots.delete(.localPosts, userID: trimmed)
+    }
+
+    public func deleteEngagementSnapshot(forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        snapshots.delete(.engagement, userID: trimmed)
+    }
+
+    /// Deterministic on-disk filename for a user snapshot. The digest keeps
+    /// arbitrary user IDs from affecting the path.
+    public static func snapshotFileName(forUserID userID: String) -> String? {
+        DebouncedSnapshotFileStore.fileName(forUserID: userID)
+    }
+
+    public var snapshotDiskWriteCountForTesting: Int {
+        snapshots.diskWriteCountForTesting
+    }
+
+    public var engagementSnapshotSaveCountForTesting: Int {
+        snapshots.engagementSaveCountForTesting
     }
 
     public func load() throws -> AppSettings {
@@ -317,33 +374,28 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func localPosts(forUserID userID: String) -> [Post] {
-        guard let data = persistence.localPostsData(forUserID: userID), !data.isEmpty else {
-            return []
-        }
-        return decodeLocalPosts(from: data)
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        return snapshots.localPosts(forUserID: trimmed)
     }
 
     public func saveLocalPosts(_ posts: [Post], forUserID userID: String) throws {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let bounded = Array(posts.prefix(DecisionEngineLimits.maxLocalPosts))
-        persistence.setLocalPostsData(try postEncoder.encode(bounded), forUserID: trimmed)
+        snapshots.saveLocalPosts(bounded, forUserID: trimmed)
     }
 
     public func engagementSnapshot(forUserID userID: String) -> EngagementSnapshot {
-        guard let data = persistence.engagementData(forUserID: userID), !data.isEmpty else {
-            return .empty
-        }
-        guard let decoded = try? postDecoder.decode(EngagementSnapshot.self, from: data) else {
-            return .empty
-        }
-        return Self.bounded(decoded)
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .empty }
+        return snapshots.engagementSnapshot(forUserID: trimmed)
     }
 
     public func saveEngagementSnapshot(_ snapshot: EngagementSnapshot, forUserID userID: String) throws {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        persistence.setEngagementData(try postEncoder.encode(Self.bounded(snapshot)), forUserID: trimmed)
+        snapshots.saveEngagementSnapshot(Self.bounded(snapshot), forUserID: trimmed)
     }
 
     public func xRefreshCadence(forUserID userID: String) -> XRefreshCadence {
@@ -491,13 +543,6 @@ public final class SettingsStore: @unchecked Sendable {
         }
         return []
     }
-
-    private func decodeLocalPosts(from data: Data) -> [Post] {
-        if let decoded = try? postDecoder.decode([LossyPost].self, from: data) {
-            return Array(decoded.compactMap(\.value).prefix(DecisionEngineLimits.maxLocalPosts))
-        }
-        return []
-    }
 }
 
 private struct LossyFeedSource: Decodable {
@@ -513,5 +558,348 @@ private struct LossyPost: Decodable {
 
     init(from decoder: Decoder) throws {
         value = try? Post(from: decoder)
+    }
+}
+
+/// File-backed local-post and engagement snapshots with a read-through cache
+/// and coalesced, generation-checked disk writes.
+private final class DebouncedSnapshotFileStore: @unchecked Sendable {
+    enum Kind: String {
+        case localPosts
+        case engagement
+
+        var directoryName: String {
+            switch self {
+            case .localPosts: return "local-posts"
+            case .engagement: return "engagement"
+            }
+        }
+    }
+
+    private struct Key: Hashable {
+        var kind: Kind
+        var userID: String
+    }
+
+    private struct Slot {
+        var loaded = false
+        var localPosts: [Post] = []
+        var engagement: EngagementSnapshot = .empty
+        var pending: Pending?
+        var generation: UInt64 = 0
+        var dirty = false
+    }
+
+    private enum Pending {
+        case localPosts([Post])
+        case engagement(EngagementSnapshot)
+        case deleted
+    }
+
+    private let storageDirectory: URL
+    private let debounceInterval: TimeInterval
+    private let persistence: SettingsPersisting
+    private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "sift.settings.snapshots")
+    private var slots: [Key: Slot] = [:]
+    private var debounceTasks: [Key: Task<Void, Never>] = [:]
+    private var diskWriteCount = 0
+    private var engagementSaveCount = 0
+
+    var diskWriteCountForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return diskWriteCount
+    }
+
+    var engagementSaveCountForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return engagementSaveCount
+    }
+
+    init(storageDirectory: URL, debounceInterval: TimeInterval, persistence: SettingsPersisting) {
+        self.storageDirectory = storageDirectory
+        self.debounceInterval = debounceInterval
+        self.persistence = persistence
+    }
+
+    deinit {
+        flushPendingWrites()
+        lock.lock()
+        let tasks = Array(debounceTasks.values)
+        debounceTasks.removeAll()
+        lock.unlock()
+        for task in tasks {
+            task.cancel()
+        }
+    }
+
+    static func fileName(forUserID userID: String) -> String? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let digest = SHA256.hash(data: Data(trimmed.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined() + ".json"
+    }
+
+    func localPosts(forUserID userID: String) -> [Post] {
+        let key = Key(kind: .localPosts, userID: userID)
+        ensureLoaded(key)
+        lock.lock()
+        defer { lock.unlock() }
+        return slots[key]?.localPosts ?? []
+    }
+
+    func engagementSnapshot(forUserID userID: String) -> EngagementSnapshot {
+        let key = Key(kind: .engagement, userID: userID)
+        ensureLoaded(key)
+        lock.lock()
+        defer { lock.unlock() }
+        return slots[key]?.engagement ?? .empty
+    }
+
+    func saveLocalPosts(_ posts: [Post], forUserID userID: String) {
+        enqueue(key: Key(kind: .localPosts, userID: userID), pending: .localPosts(posts), countEngagementSave: false)
+    }
+
+    func saveEngagementSnapshot(_ snapshot: EngagementSnapshot, forUserID userID: String) {
+        enqueue(key: Key(kind: .engagement, userID: userID), pending: .engagement(snapshot), countEngagementSave: true)
+    }
+
+    func delete(_ kind: Kind, userID: String) {
+        let key = Key(kind: kind, userID: userID)
+        lock.lock()
+        debounceTasks[key]?.cancel()
+        debounceTasks[key] = nil
+        var slot = slots[key] ?? Slot()
+        slot.generation += 1
+        slot.loaded = true
+        slot.localPosts = []
+        slot.engagement = .empty
+        slot.pending = .deleted
+        slot.dirty = true
+        let generation = slot.generation
+        slots[key] = slot
+        lock.unlock()
+
+        ioQueue.sync {
+            self.writeIfCurrent(key: key, generation: generation)
+        }
+    }
+
+    func flushPendingWrites() {
+        lock.lock()
+        let tasks = Array(debounceTasks.values)
+        debounceTasks.removeAll()
+        let dirtyKeys = slots.compactMap { key, slot in slot.dirty ? key : nil }
+        lock.unlock()
+        for task in tasks {
+            task.cancel()
+        }
+        ioQueue.sync {
+            for key in dirtyKeys {
+                self.lock.lock()
+                let generation = self.slots[key]?.generation ?? 0
+                let dirty = self.slots[key]?.dirty ?? false
+                self.lock.unlock()
+                guard dirty else { continue }
+                self.writeIfCurrent(key: key, generation: generation)
+            }
+        }
+    }
+
+    private func enqueue(key: Key, pending: Pending, countEngagementSave: Bool) {
+        lock.lock()
+        debounceTasks[key]?.cancel()
+        debounceTasks[key] = nil
+        var slot = slots[key] ?? Slot()
+        slot.generation += 1
+        slot.loaded = true
+        slot.pending = pending
+        slot.dirty = true
+        switch pending {
+        case .localPosts(let posts):
+            slot.localPosts = posts
+        case .engagement(let snapshot):
+            slot.engagement = snapshot
+        case .deleted:
+            slot.localPosts = []
+            slot.engagement = .empty
+        }
+        if countEngagementSave {
+            engagementSaveCount += 1
+        }
+        let generation = slot.generation
+        slots[key] = slot
+        lock.unlock()
+
+        if debounceInterval <= 0 {
+            ioQueue.sync {
+                self.writeIfCurrent(key: key, generation: generation)
+            }
+            return
+        }
+
+        let interval = debounceInterval
+        let task = Task.detached { [weak self] in
+            let nanoseconds = UInt64(max(interval, 0) * 1_000_000_000)
+            do {
+                try await Task.sleep(nanoseconds: nanoseconds)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.ioQueue.async {
+                self?.writeIfCurrent(key: key, generation: generation)
+            }
+        }
+        lock.lock()
+        if slots[key]?.generation == generation {
+            debounceTasks[key] = task
+        } else {
+            task.cancel()
+        }
+        lock.unlock()
+    }
+
+    private func writeIfCurrent(key: Key, generation: UInt64) {
+        lock.lock()
+        guard let slot = slots[key], slot.generation == generation, slot.dirty else {
+            lock.unlock()
+            return
+        }
+        let pending = slot.pending
+        lock.unlock()
+
+        let url = fileURL(kind: key.kind, userID: key.userID)
+        do {
+            switch pending {
+            case .deleted:
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            case .localPosts(let posts):
+                try writeAtomically(try JSONEncoder.sift.encode(posts), to: url)
+            case .engagement(let snapshot):
+                try writeAtomically(try JSONEncoder.sift.encode(snapshot), to: url)
+            case .none:
+                return
+            }
+        } catch {
+            return
+        }
+
+        lock.lock()
+        if var current = slots[key], current.generation == generation {
+            current.dirty = false
+            current.pending = nil
+            slots[key] = current
+            debounceTasks[key] = nil
+            diskWriteCount += 1
+        }
+        lock.unlock()
+        clearLegacy(kind: key.kind, userID: key.userID)
+    }
+
+    private func ensureLoaded(_ key: Key) {
+        lock.lock()
+        if slots[key]?.loaded == true {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+
+        let loaded = loadFromDiskOrMigrate(key)
+
+        lock.lock()
+        if slots[key]?.loaded == true {
+            lock.unlock()
+            return
+        }
+        var slot = slots[key] ?? Slot()
+        slot.loaded = true
+        switch key.kind {
+        case .localPosts:
+            slot.localPosts = loaded.posts
+        case .engagement:
+            slot.engagement = loaded.engagement
+        }
+        slots[key] = slot
+        lock.unlock()
+    }
+
+    private func loadFromDiskOrMigrate(_ key: Key) -> (posts: [Post], engagement: EngagementSnapshot) {
+        let url = fileURL(kind: key.kind, userID: key.userID)
+        if FileManager.default.fileExists(atPath: url.path),
+           let data = try? Data(contentsOf: url),
+           !data.isEmpty {
+            clearLegacy(kind: key.kind, userID: key.userID)
+            return decode(kind: key.kind, data: data)
+        }
+
+        guard let legacy = legacyData(kind: key.kind, userID: key.userID), !legacy.isEmpty else {
+            return ([], .empty)
+        }
+        do {
+            try writeAtomically(legacy, to: url)
+            clearLegacy(kind: key.kind, userID: key.userID)
+        } catch {
+            // Keep serving the legacy payload; the UserDefaults key stays until a later write succeeds.
+        }
+        return decode(kind: key.kind, data: legacy)
+    }
+
+    private func decode(kind: Kind, data: Data) -> (posts: [Post], engagement: EngagementSnapshot) {
+        let decoder = JSONDecoder.sift
+        switch kind {
+        case .localPosts:
+            if let decoded = try? decoder.decode([LossyPost].self, from: data) {
+                let posts = Array(decoded.compactMap(\.value).prefix(DecisionEngineLimits.maxLocalPosts))
+                return (posts, .empty)
+            }
+            return ([], .empty)
+        case .engagement:
+            guard let decoded = try? decoder.decode(EngagementSnapshot.self, from: data) else {
+                return ([], .empty)
+            }
+            return ([], SettingsStore.bounded(decoded))
+        }
+    }
+
+    private func writeAtomically(_ data: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        var options: Data.WritingOptions = [.atomic]
+        #if os(iOS)
+        options.insert(.completeFileProtectionUntilFirstUserAuthentication)
+        #endif
+        try data.write(to: url, options: options)
+    }
+
+    private func fileURL(kind: Kind, userID: String) -> URL {
+        let name = Self.fileName(forUserID: userID) ?? "invalid.json"
+        return storageDirectory
+            .appendingPathComponent(kind.directoryName, isDirectory: true)
+            .appendingPathComponent(name, isDirectory: false)
+    }
+
+    private func legacyData(kind: Kind, userID: String) -> Data? {
+        switch kind {
+        case .localPosts:
+            return persistence.localPostsData(forUserID: userID)
+        case .engagement:
+            return persistence.engagementData(forUserID: userID)
+        }
+    }
+
+    private func clearLegacy(kind: Kind, userID: String) {
+        switch kind {
+        case .localPosts:
+            persistence.setLocalPostsData(nil, forUserID: userID)
+        case .engagement:
+            persistence.setEngagementData(nil, forUserID: userID)
+        }
     }
 }

@@ -195,7 +195,7 @@ final class EngagementTimelineTests: XCTestCase {
 
     func testEngagementPersistenceIsIsolatedPerUser() throws {
         let persistence = InMemorySettingsPersistence()
-        let store = SettingsStore(persistence: persistence)
+        let store = SettingsStore(persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let event = EngagementEvent(
             postID: "p1",
             canonicalURL: "https://example.com/p1",

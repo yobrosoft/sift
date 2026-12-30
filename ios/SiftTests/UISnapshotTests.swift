@@ -153,7 +153,7 @@ final class UISnapshotTests: XCTestCase {
     private func makePreviewModel(posts: [Post]? = nil, secrets: InMemorySecretStore = InMemorySecretStore()) -> AppModel {
         let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: persistence),
+            settingsStore: SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets
         )
         model.settings = AppSettings(baseURLString: "https://sift.test")

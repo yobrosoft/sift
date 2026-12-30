@@ -170,6 +170,7 @@ extension AppModel {
     func applySignedOutState(message: String?) {
         cacheUserIDForXCleanup()
         let signedOutUserID = resolvedUserIDForXCleanup()
+        flushPendingPersistence()
         authGeneration += 1
         feedGeneration += 1
         isSignedIn = false

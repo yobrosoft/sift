@@ -175,7 +175,6 @@ extension AppModel {
 
         if kind == .dismiss {
             muteLeads(from: post)
-            persistEngagement()
             let session = settingsGeneration
             let auth = authGeneration
             leadTaskBox.add { [weak self] in
@@ -416,6 +415,14 @@ extension AppModel {
         cardAppearElapsed = [:]
         videoPlayStartedElapsed = [:]
         dropDismissedLocalPostsIfNeeded()
+    }
+
+    func flushPendingPersistence() {
+        if feedSourcesUserID != nil {
+            persistEngagement()
+            persistLocalPosts()
+        }
+        settingsStore.flushPendingWrites()
     }
 
     private func persistEngagement() {

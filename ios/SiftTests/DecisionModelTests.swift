@@ -31,14 +31,14 @@ final class DecisionModelTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
+        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         XCTAssertEqual(store.loadDecisionModelMode(), .external)
 
         store.saveDecisionModelMode(.appleIntelligence)
         XCTAssertEqual(store.loadDecisionModelMode(), .appleIntelligence)
         XCTAssertEqual(defaults.string(forKey: UserDefaultsSettingsPersistence.decisionModelModeKey), "appleIntelligence")
 
-        let reloaded = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
+        let reloaded = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         XCTAssertEqual(reloaded.loadDecisionModelMode(), .appleIntelligence)
 
         store.saveDecisionModelMode(.external)
@@ -52,7 +52,7 @@ final class DecisionModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         defaults.set("legacy-cloud", forKey: UserDefaultsSettingsPersistence.decisionModelModeKey)
-        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
+        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         XCTAssertEqual(store.loadDecisionModelMode(), .external)
     }
 
@@ -72,7 +72,7 @@ final class DecisionModelTests: XCTestCase {
     func testAppModelPersistsDecisionModelModeThroughSettingsStore() {
         let persistence = InMemorySettingsPersistence()
         let secrets = InMemorySecretStore()
-        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let store = SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         let model = AppModel(settingsStore: store, secrets: secrets)
 
         XCTAssertEqual(model.decisionModelMode, .external)

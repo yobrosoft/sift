@@ -28,7 +28,7 @@ final class OnboardingTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults))
+        let store = SettingsStore(persistence: UserDefaultsSettingsPersistence(defaults: defaults), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         XCTAssertNil(defaults.string(forKey: UserDefaultsSettingsPersistence.baseURLKey))
         XCTAssertEqual(try store.load().baseURLString, "https://sift-api-151782966477.asia-southeast1.run.app")
 
@@ -36,7 +36,9 @@ final class OnboardingTests: XCTestCase {
         let model = AppModel(
             settingsStore: SettingsStore(
                 secrets: secrets,
-                persistence: UserDefaultsSettingsPersistence(defaults: defaults)
+                persistence: UserDefaultsSettingsPersistence(defaults: defaults),
+                storageDirectory: makeTestSnapshotDirectory(),
+                debounceInterval: 0
             ),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
@@ -60,7 +62,7 @@ final class OnboardingTests: XCTestCase {
 
         let secrets = InMemorySecretStore()
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
         )
@@ -94,7 +96,7 @@ final class OnboardingTests: XCTestCase {
 
         let secrets = InMemorySecretStore()
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence()),
+            settingsStore: SettingsStore(secrets: secrets, persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
         )
@@ -132,7 +134,9 @@ final class OnboardingTests: XCTestCase {
         let model = AppModel(
             settingsStore: SettingsStore(
                 secrets: secrets,
-                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test")
+                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test"),
+                storageDirectory: makeTestSnapshotDirectory(),
+                debounceInterval: 0
             ),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
@@ -153,7 +157,9 @@ final class OnboardingTests: XCTestCase {
         let model = AppModel(
             settingsStore: SettingsStore(
                 secrets: secrets,
-                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test")
+                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test"),
+                storageDirectory: makeTestSnapshotDirectory(),
+                debounceInterval: 0
             ),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
@@ -194,7 +200,9 @@ final class OnboardingTests: XCTestCase {
         let model = AppModel(
             settingsStore: SettingsStore(
                 secrets: secrets,
-                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test")
+                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test"),
+                storageDirectory: makeTestSnapshotDirectory(),
+                debounceInterval: 0
             ),
             secrets: secrets,
             session: MockURLProtocol.makeSession()
@@ -392,7 +400,9 @@ final class OnboardingTests: XCTestCase {
         let model = AppModel(
             settingsStore: SettingsStore(
                 secrets: secrets,
-                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test")
+                persistence: InMemorySettingsPersistence(baseURLString: "https://sift.test"),
+                storageDirectory: makeTestSnapshotDirectory(),
+                debounceInterval: 0
             ),
             secrets: secrets,
             session: MockURLProtocol.makeSession()

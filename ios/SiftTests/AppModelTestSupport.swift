@@ -10,6 +10,14 @@ import XCTest
 import FoundationNetworking
 #endif
 
+func makeTestSnapshotDirectory() -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("sift-snapshot-tests", isDirectory: true)
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
 @MainActor
 func makeModel(
     settingsStore: SettingsStore? = nil,
@@ -24,7 +32,9 @@ func makeModel(
     let secrets = secrets ?? InMemorySecretStore()
     let store = settingsStore ?? SettingsStore(
         secrets: secrets,
-        persistence: InMemorySettingsPersistence()
+        persistence: InMemorySettingsPersistence(),
+        storageDirectory: makeTestSnapshotDirectory(),
+        debounceInterval: 0
     )
     if let decisionEngine {
         return AppModel(

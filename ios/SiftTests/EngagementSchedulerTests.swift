@@ -306,7 +306,7 @@ final class EngagementSchedulerTests: XCTestCase {
 
     func testSchedulerPresetPersistsPerUser() throws {
         let persistence = InMemorySettingsPersistence()
-        let store = SettingsStore(persistence: persistence)
+        let store = SettingsStore(persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
         try store.saveEngagementSnapshot(
             EngagementSnapshot(schedulerPreset: .exploratory),
             forUserID: "joel"
@@ -371,7 +371,7 @@ final class EngagementSchedulerTests: XCTestCase {
         let secrets = InMemorySecretStore()
         let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: persistence),
+            settingsStore: SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets
         )
         model.isSignedIn = true
@@ -399,7 +399,7 @@ final class EngagementSchedulerTests: XCTestCase {
         let secrets = InMemorySecretStore()
         let persistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
         let model = AppModel(
-            settingsStore: SettingsStore(secrets: secrets, persistence: persistence),
+            settingsStore: SettingsStore(secrets: secrets, persistence: persistence, storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0),
             secrets: secrets
         )
         model.isSignedIn = true
