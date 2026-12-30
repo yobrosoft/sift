@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -152,7 +153,20 @@ func TestAppleVerifierRejectsInvalidTokens(t *testing.T) {
 	emptySub := validAppleClaims(now, "")
 
 	valid := signAppleToken(t, key, "kid-1", validAppleClaims(now, "001234.abcd"))
-	tampered := valid[:len(valid)-2] + "aa"
+	parts := strings.Split(valid, ".")
+	if len(parts) != 3 {
+		t.Fatalf("parts = %d, want 3", len(parts))
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sig) == 0 {
+		t.Fatal("empty signature")
+	}
+	sig[0] ^= 0x01
+	tamperedSig := base64.RawURLEncoding.EncodeToString(sig)
+	tampered := parts[0] + "." + parts[1] + "." + tamperedSig
 
 	cases := []string{
 		signAppleToken(t, key, "kid-1", wrongAud),
