@@ -521,6 +521,7 @@ public actor XSourceFetcher: SourceFetching {
             title: post.displayTitle,
             url: post.url,
             author: author,
+            authorHandle: post.authorHandle,
             body: post.body,
             thumbnailURL: candidateThumbnailURL(from: post),
             mediaURLs: post.mediaURLs.map(\.absoluteString),
