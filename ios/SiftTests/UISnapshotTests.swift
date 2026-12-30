@@ -24,6 +24,32 @@ final class UISnapshotTests: XCTestCase {
             .environment(model)
             .environment(\.feedSnapshotImages, images)
         )
+        try writeSnapshot(
+            named: "feed-all-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            root: NavigationStack {
+                FeedView()
+            }
+            .environment(model)
+            .environment(\.feedSnapshotImages, images)
+        )
+
+        let signInModel = makePreviewModel()
+        signInModel.isSignedIn = false
+        try writeSnapshot(
+            named: "sign-in-light.png",
+            directory: directory,
+            root: SignInView()
+                .environment(signInModel)
+        )
+        try writeSnapshot(
+            named: "sign-in-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            root: SignInView()
+                .environment(signInModel)
+        )
 
         model.setFeedFilter(.platform(.jack))
         try writeSnapshot(
@@ -371,10 +397,20 @@ final class UISnapshotTests: XCTestCase {
         return FileManager.default.temporaryDirectory.appendingPathComponent("sift-snapshots", isDirectory: true)
     }
 
-    private func writeSnapshot<V: View>(named name: String, directory: URL, root: V) throws {
+    private func writeSnapshot<V: View>(
+        named name: String,
+        directory: URL,
+        colorScheme: ColorScheme = .light,
+        root: V
+    ) throws {
         let size = CGSize(width: 393, height: 852)
         let window = UIWindow(frame: CGRect(origin: .zero, size: size))
-        let host = UIHostingController(rootView: root)
+        let interfaceStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        window.overrideUserInterfaceStyle = interfaceStyle
+        let host = UIHostingController(
+            rootView: root.environment(\.colorScheme, colorScheme)
+        )
+        host.overrideUserInterfaceStyle = interfaceStyle
         window.rootViewController = host
         window.makeKeyAndVisible()
         host.view.frame = window.bounds
