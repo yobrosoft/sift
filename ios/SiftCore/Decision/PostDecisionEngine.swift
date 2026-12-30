@@ -349,13 +349,14 @@ extension CandidatePost {
         provenanceLabel: String? = nil
     ) -> Post {
         let trimmedAuthor = author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedHandle = authorHandle.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallbackSummary = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return Post(
             id: LocalPostID.make(for: url),
             platform: platform,
             url: url,
             authorName: trimmedAuthor,
-            authorHandle: "",
+            authorHandle: trimmedHandle,
             title: title,
             summary: DecisionPromptBuilder.trimmedSummary(summary, fallback: fallbackSummary),
             body: body,

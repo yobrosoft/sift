@@ -427,10 +427,73 @@ final class DecisionEngineTests: XCTestCase {
         XCTAssertEqual(post.summary, "Useful Swift 6 notes.")
         XCTAssertEqual(post.body, "A short excerpt.")
         XCTAssertEqual(post.authorName, "ada")
+        XCTAssertEqual(post.authorHandle, "")
         XCTAssertEqual(post.thumbnailURL, candidate.thumbnailURL)
         XCTAssertEqual(post.mediaURLs, [])
         XCTAssertEqual(post.publishedAt, published)
         XCTAssertEqual(post.curatedAt, curated)
+    }
+
+    func testCuratedPostPreservesAuthorHandle() async throws {
+        let candidate = CandidatePost(
+            platform: .x,
+            title: "Hello from Ada",
+            url: URL(string: "https://x.com/ada/status/11")!,
+            author: "Ada Lovelace",
+            authorHandle: "@ada",
+            body: "A short excerpt."
+        )
+        let engine = AppleIntelligenceDecisionEngine(
+            availabilityProvider: { .available },
+            candidateEvaluator: { candidate, _ in
+                CandidateDecision(candidate: candidate, keep: true, summary: "Kept Ada's post.")
+            }
+        )
+
+        let decisions = try await engine.decide(candidates: [candidate], instructions: "Keep useful posts.")
+        XCTAssertEqual(decisions.count, 1)
+        XCTAssertEqual(decisions[0].candidate.authorHandle, "@ada")
+
+        let post = decisions[0].candidate.curatedPost(summary: decisions[0].summary)
+        XCTAssertEqual(post.authorName, "Ada Lovelace")
+        XCTAssertEqual(post.authorHandle, "@ada")
+        XCTAssertEqual(post.formattedAuthorHandle, "@ada")
+    }
+
+    func testCuratedPostTrimsAuthorHandleAndKeepsBareHandle() {
+        let trimmed = CandidatePost(
+            platform: .x,
+            title: "Trimmed handle",
+            url: URL(string: "https://x.com/ada/status/12")!,
+            author: "Ada Lovelace",
+            authorHandle: "  @ada  "
+        ).curatedPost(summary: "Trimmed.")
+        XCTAssertEqual(trimmed.authorHandle, "@ada")
+        XCTAssertEqual(trimmed.formattedAuthorHandle, "@ada")
+
+        let bare = CandidatePost(
+            platform: .x,
+            title: "Bare handle",
+            url: URL(string: "https://x.com/ada/status/13")!,
+            author: "Ada Lovelace",
+            authorHandle: "ada"
+        ).curatedPost(summary: "Bare.")
+        XCTAssertEqual(bare.authorHandle, "ada")
+        XCTAssertEqual(bare.formattedAuthorHandle, "@ada")
+    }
+
+    func testCuratedPostNormalizesBlankAuthorHandle() {
+        for handle in ["", "   ", "\n\t"] {
+            let post = CandidatePost(
+                platform: .x,
+                title: "Blank handle",
+                url: URL(string: "https://x.com/i/status/14")!,
+                author: "Ada Lovelace",
+                authorHandle: handle
+            ).curatedPost(summary: "Blank.")
+            XCTAssertEqual(post.authorHandle, "", "expected blank handle \(handle.debugDescription) to normalize to empty")
+            XCTAssertEqual(post.formattedAuthorHandle, "")
+        }
     }
 
     func testCuratedPostUsesCuratedAtWhenPublishedAtMissing() {
