@@ -7,18 +7,25 @@ import FoundationNetworking
 
 final class YouTubeSourceFetcherTests: XCTestCase {
     private var fetcher: YouTubeSourceFetcher!
+    private var handleStore: InMemoryYouTubeHandleChannelIDStore!
     private let sourceID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
     private let channelID = "UCBJycsmduvYEL83R_U4JriQ"
+    private let replacementChannelID = "UCaaaaaaaaaaaaaaaaaaaaaa"
 
     override func setUp() {
         super.setUp()
         MockURLProtocol.reset()
-        fetcher = YouTubeSourceFetcher(session: MockURLProtocol.makeSession())
+        handleStore = InMemoryYouTubeHandleChannelIDStore()
+        fetcher = YouTubeSourceFetcher(
+            session: MockURLProtocol.makeSession(),
+            handleChannelIDStore: handleStore
+        )
     }
 
     override func tearDown() {
         MockURLProtocol.reset()
         fetcher = nil
+        handleStore = nil
         super.tearDown()
     }
 
@@ -171,7 +178,7 @@ final class YouTubeSourceFetcherTests: XCTestCase {
         )
         XCTAssertGreaterThan(html.utf8.count, SourceFetchLimits.maxHTMLBytes)
         XCTAssertGreaterThan(html.utf8.count, 2_097_152)
-        XCTAssertLessThanOrEqual(html.utf8.count, YouTubeSourceFetcher.maxChannelHTMLBytes)
+        XCTAssertLessThanOrEqual(html.utf8.count, SourceFetchLimits.maxYouTubeHTMLBytes)
         XCTAssertTrue(html.contains("<head>"))
         XCTAssertTrue(html.contains(channelID))
 
@@ -211,7 +218,7 @@ final class YouTubeSourceFetcherTests: XCTestCase {
     func testHandleResolutionRejectsChannelHTMLAboveSafetyBound() async {
         MockURLProtocol.setHandler { request in
             XCTAssertEqual(request.url?.path, "/@huge")
-            let body = Data(repeating: 0x61, count: YouTubeSourceFetcher.maxChannelHTMLBytes + 8)
+            let body = Data(repeating: 0x61, count: SourceFetchLimits.maxYouTubeHTMLBytes + 8)
             return .init(
                 status: 200,
                 headers: [
@@ -329,6 +336,258 @@ final class YouTubeSourceFetcherTests: XCTestCase {
         let posts = try await fetcher.fetchCandidates(for: source, limit: 5)
         XCTAssertEqual(posts.count, 1)
         XCTAssertEqual(posts[0].body, "Use Vec<T> and keep literal &amp; intact.")
+    }
+
+    func testHandleCacheHitSkipsHTMLAndRequestsAtomFeedDirectly() async throws {
+        handleStore.store(channelID: channelID, forHandle: "@mkbhd")
+        MockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            XCTAssertEqual(path, "/feeds/videos.xml")
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(items.first(where: { $0.name == "channel_id" })?.value, self.channelID)
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/atom+xml"],
+                body: Data(Self.sampleFeed.utf8)
+            )
+        }
+
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: "@MKBHD")
+        let posts = try await fetcher.fetchCandidates(for: source, limit: 10)
+        XCTAssertEqual(posts.map(\.title), ["First video", "Second video"])
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
+        XCTAssertEqual(MockURLProtocol.recordedRequests[0].request.url?.path, "/feeds/videos.xml")
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/@mkbhd"), 0)
+    }
+
+    func testHandleCacheMissPopulatesAndPersistsAcrossStoreReinstantiation() async throws {
+        let suite = "sift.youtube.handle.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let standardDefaultsSnapshot = UserDefaults.standard.data(
+            forKey: UserDefaultsYouTubeHandleChannelIDStore.storageKey
+        )
+
+        MockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if path == "/@mkbhd" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "text/html"],
+                    body: Data(#"<link rel="canonical" href="https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ">"#.utf8)
+                )
+            }
+            if path == "/feeds/videos.xml" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/atom+xml"],
+                    body: Data(Self.sampleFeed.utf8)
+                )
+            }
+            XCTFail("unexpected path \(path)")
+            return .init(status: 404, headers: [:], body: Data())
+        }
+
+        let firstStore = UserDefaultsYouTubeHandleChannelIDStore(defaults: defaults)
+        let firstFetcher = YouTubeSourceFetcher(
+            session: MockURLProtocol.makeSession(),
+            handleChannelIDStore: firstStore
+        )
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: "@mkbhd")
+        let firstPosts = try await firstFetcher.fetchCandidates(for: source, limit: 1)
+        XCTAssertEqual(firstPosts.map(\.title), ["First video"])
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/@mkbhd"), 1)
+        XCTAssertEqual(firstStore.channelID(forHandle: "@mkbhd"), channelID)
+
+        MockURLProtocol.reset()
+        MockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.url?.path, "/feeds/videos.xml")
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(items.first(where: { $0.name == "channel_id" })?.value, self.channelID)
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/atom+xml"],
+                body: Data(Self.sampleFeed.utf8)
+            )
+        }
+
+        let reloadedStore = UserDefaultsYouTubeHandleChannelIDStore(defaults: defaults)
+        XCTAssertEqual(reloadedStore.channelID(forHandle: "@MKBHD"), channelID)
+        let reloadedFetcher = YouTubeSourceFetcher(
+            session: MockURLProtocol.makeSession(),
+            handleChannelIDStore: reloadedStore
+        )
+        let secondPosts = try await reloadedFetcher.fetchCandidates(for: source, limit: 1)
+        XCTAssertEqual(secondPosts.map(\.title), ["First video"])
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/@mkbhd"), 0)
+        XCTAssertEqual(
+            UserDefaults.standard.data(forKey: UserDefaultsYouTubeHandleChannelIDStore.storageKey),
+            standardDefaultsSnapshot
+        )
+    }
+
+    func testInvalidCachedChannelIDIsIgnoredAndReResolved() async throws {
+        let suite = "sift.youtube.invalid.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(
+            Data(#"{"entries":[{"handle":"@mkbhd","channelID":"not-a-channel"}]}"#.utf8),
+            forKey: UserDefaultsYouTubeHandleChannelIDStore.storageKey
+        )
+        let invalidStore = UserDefaultsYouTubeHandleChannelIDStore(defaults: defaults)
+        XCTAssertNil(invalidStore.channelID(forHandle: "@mkbhd"))
+
+        MockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if path == "/@mkbhd" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "text/html"],
+                    body: Data(#"<script>{"channelId":"UCBJycsmduvYEL83R_U4JriQ"}</script>"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/atom+xml"],
+                body: Data(Self.sampleFeed.utf8)
+            )
+        }
+
+        let isolatedFetcher = YouTubeSourceFetcher(
+            session: MockURLProtocol.makeSession(),
+            handleChannelIDStore: invalidStore
+        )
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: "@mkbhd")
+        _ = try await isolatedFetcher.fetchCandidates(for: source, limit: 1)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/@mkbhd"), 1)
+        XCTAssertEqual(invalidStore.channelID(forHandle: "@mkbhd"), channelID)
+    }
+
+    func testHandleCacheEvictsOldestEntriesWhenOverCap() {
+        for index in 0..<YouTubeHandleChannelIDLimits.maxEntries {
+            let suffix = String(format: "%022d", index)
+            handleStore.store(channelID: "UC\(suffix)", forHandle: "@channel\(index)")
+        }
+        XCTAssertEqual(handleStore.channelID(forHandle: "@channel0"), "UC\(String(format: "%022d", 0))")
+
+        handleStore.store(
+            channelID: "UC\(String(format: "%022d", YouTubeHandleChannelIDLimits.maxEntries))",
+            forHandle: "@overflow"
+        )
+        XCTAssertNil(handleStore.channelID(forHandle: "@channel1"))
+        XCTAssertEqual(
+            handleStore.channelID(forHandle: "@overflow"),
+            "UC\(String(format: "%022d", YouTubeHandleChannelIDLimits.maxEntries))"
+        )
+        XCTAssertEqual(
+            handleStore.channelID(forHandle: "@channel0"),
+            "UC\(String(format: "%022d", 0))"
+        )
+    }
+
+    func testCachedChannelIDHTTP404FallsBackOnceToHTMLAndUpdatesCache() async throws {
+        let staleID = channelID
+        let freshID = replacementChannelID
+        handleStore.store(channelID: staleID, forHandle: "@mkbhd")
+
+        MockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if path == "/feeds/videos.xml" {
+                let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let requestedID = items.first(where: { $0.name == "channel_id" })?.value
+                if requestedID == staleID {
+                    return .init(status: 404, headers: [:], body: Data())
+                }
+                XCTAssertEqual(requestedID, freshID)
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/atom+xml"],
+                    body: Data(Self.sampleFeed.utf8)
+                )
+            }
+            if path == "/@mkbhd" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "text/html"],
+                    body: Data("<link rel=\"canonical\" href=\"https://www.youtube.com/channel/\(freshID)\">".utf8)
+                )
+            }
+            XCTFail("unexpected path \(path)")
+            return .init(status: 500, headers: [:], body: Data())
+        }
+
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: "@mkbhd")
+        let posts = try await fetcher.fetchCandidates(for: source, limit: 1)
+        XCTAssertEqual(posts.map(\.title), ["First video"])
+        XCTAssertEqual(handleStore.channelID(forHandle: "@mkbhd"), freshID)
+        XCTAssertEqual(MockURLProtocol.recordedRequests.map { $0.request.url?.path }, [
+            "/feeds/videos.xml",
+            "/@mkbhd",
+            "/feeds/videos.xml",
+        ])
+    }
+
+    func testCachedChannelIDHTTP404DoesNotLoopWhenRetryAlso404s() async {
+        handleStore.store(channelID: channelID, forHandle: "@mkbhd")
+        MockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if path == "/@mkbhd" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "text/html"],
+                    body: Data(#"<link rel="canonical" href="https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ">"#.utf8)
+                )
+            }
+            return .init(status: 404, headers: [:], body: Data())
+        }
+
+        let source = FeedSource(kind: .youtube, identifier: "@mkbhd")
+        do {
+            _ = try await fetcher.fetchCandidates(for: source, limit: 1)
+            XCTFail("expected HTTP 404 after a single fallback")
+        } catch let error as SourceFetchError {
+            XCTAssertEqual(error, .httpStatus(404))
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+        XCTAssertEqual(MockURLProtocol.recordedRequests.map { $0.request.url?.path }, [
+            "/feeds/videos.xml",
+            "/@mkbhd",
+            "/feeds/videos.xml",
+        ])
+    }
+
+    func testHandleCacheInvalidationForcesHTMLResolutionAgain() async throws {
+        MockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            if path.hasPrefix("/@") {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "text/html"],
+                    body: Data(#"<link rel="canonical" href="https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ">"#.utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/atom+xml"],
+                body: Data(Self.sampleFeed.utf8)
+            )
+        }
+
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: "@mkbhd")
+        _ = try await fetcher.fetchCandidates(for: source, limit: 1)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/@mkbhd"), 1)
+        XCTAssertEqual(handleStore.channelID(forHandle: "@mkbhd"), channelID)
+
+        handleStore.invalidate(handle: "@mkbhd")
+        XCTAssertNil(handleStore.channelID(forHandle: "@mkbhd"))
+
+        _ = try await fetcher.fetchCandidates(for: source, limit: 1)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/@mkbhd"), 2)
+        XCTAssertEqual(handleStore.channelID(forHandle: "@mkbhd"), channelID)
     }
 
     func testNon2xxAndOversizedFeedFailCleanly() async {

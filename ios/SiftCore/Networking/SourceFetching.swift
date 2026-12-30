@@ -10,6 +10,8 @@ public enum SourceFetchLimits {
     public static let maxJSONBytes = 1_048_576
     public static let maxXMLBytes = 1_048_576
     public static let maxHTMLBytes = 2_097_152
+    /// Real YouTube `/@handle` pages are ~2.5–3.1 MB, above the shared 2 MB HTML cap.
+    public static let maxYouTubeHTMLBytes = 8 * 1024 * 1024
     public static let excerptLength = 280
 
     public static func clampedLimit(_ limit: Int) -> Int {

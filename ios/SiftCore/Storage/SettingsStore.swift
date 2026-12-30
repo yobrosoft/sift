@@ -451,6 +451,28 @@ public final class SettingsStore: @unchecked Sendable {
         try saveFeedSources(sources, forUserID: trimmedUserID)
     }
 
+    @discardableResult
+    public func updateSource(id: UUID, identifier: String, forUserID userID: String) throws -> FeedSource {
+        let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUserID.isEmpty else {
+            throw FeedSourceError.notSignedIn
+        }
+        let display = try FeedSource.validateIdentifier(identifier)
+        var sources = feedSources(forUserID: trimmedUserID)
+        guard let index = sources.firstIndex(where: { $0.id == id }) else {
+            throw FeedSourceError.notFound
+        }
+        let key = FeedSource.normalizedIdentifier(for: display)
+        if sources.contains(where: {
+            $0.id != id && $0.kind == sources[index].kind && FeedSource.normalizedIdentifier(for: $0.identifier) == key
+        }) {
+            throw FeedSourceError.duplicate
+        }
+        sources[index].identifier = display
+        try saveFeedSources(sources, forUserID: trimmedUserID)
+        return sources[index]
+    }
+
     private func decodeFeedSources(from data: Data) -> [FeedSource] {
         if let decoded = try? decoder.decode([LossyFeedSource].self, from: data) {
             return decoded.compactMap(\.value)

@@ -25,9 +25,15 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
         self.x = x
     }
 
-    public init(session: URLSession = SourceHTTPSession.make()) {
+    public init(
+        session: URLSession = SourceHTTPSession.make(),
+        youtubeHandleChannelIDStore: any YouTubeHandleChannelIDStoring = UserDefaultsYouTubeHandleChannelIDStore()
+    ) {
         self.hackerNews = HackerNewsSourceFetcher(session: session)
-        self.youtube = YouTubeSourceFetcher(session: session)
+        self.youtube = YouTubeSourceFetcher(
+            session: session,
+            handleChannelIDStore: youtubeHandleChannelIDStore
+        )
         self.x = nil
     }
 
@@ -38,11 +44,15 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
         xTokenProvider: any XBearerTokenProviding,
         xUserID: String,
         xStateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
+        youtubeHandleChannelIDStore: any YouTubeHandleChannelIDStoring = UserDefaultsYouTubeHandleChannelIDStore(),
         xMaxResults: Int = XFetchLimits.defaultMaxResults,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.hackerNews = HackerNewsSourceFetcher(session: session)
-        self.youtube = YouTubeSourceFetcher(session: session)
+        self.youtube = YouTubeSourceFetcher(
+            session: session,
+            handleChannelIDStore: youtubeHandleChannelIDStore
+        )
         self.x = XSourceFetcher(
             session: xSession ?? XHTTPSession.make(),
             tokenProvider: xTokenProvider,

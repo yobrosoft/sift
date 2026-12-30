@@ -183,7 +183,7 @@ extension AppModel {
             return injectedFeedSourceFetcher
         }
         guard let userID = feedSourcesUserID, !userID.isEmpty else {
-            return FeedSourceFetcher()
+            return FeedSourceFetcher(youtubeHandleChannelIDStore: youtubeHandleChannelIDStore)
         }
         if cachedOnDeviceFetcherUserID == userID, let cachedOnDeviceFetcher {
             return cachedOnDeviceFetcher
@@ -200,6 +200,7 @@ extension AppModel {
             xTokenProvider: SecretStoreXBearerTokenProvider(store: secrets, userID: userID),
             xUserID: userID,
             xStateStore: gatedStore,
+            youtubeHandleChannelIDStore: youtubeHandleChannelIDStore,
             now: wallClockNow
         )
         cachedOnDeviceFetcher = created

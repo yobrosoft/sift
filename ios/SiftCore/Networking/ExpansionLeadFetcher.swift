@@ -18,10 +18,15 @@ extension ExpansionLeadFetching {
 public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
     private let session: URLSession
     private let youtube: YouTubeSourceFetcher
+    private let handleChannelIDStore: any YouTubeHandleChannelIDStoring
 
-    public init(session: URLSession = SourceHTTPSession.make()) {
+    public init(
+        session: URLSession = SourceHTTPSession.make(),
+        handleChannelIDStore: any YouTubeHandleChannelIDStoring = UserDefaultsYouTubeHandleChannelIDStore()
+    ) {
         self.session = session
-        self.youtube = YouTubeSourceFetcher(session: session)
+        self.handleChannelIDStore = handleChannelIDStore
+        self.youtube = YouTubeSourceFetcher(session: session, handleChannelIDStore: handleChannelIDStore)
     }
 
     public func canonicalYouTubeChannelID(for identifier: String) async throws -> String? {
@@ -29,16 +34,70 @@ public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
     }
 
     public func fetchHTML(from url: URL) async throws -> String {
+        if let handle = Self.youtubeHandle(from: url),
+           let cached = handleChannelIDStore.channelID(forHandle: handle) {
+            return Self.cachedChannelHTML(handle: handle, channelID: cached)
+        }
+
         let data = try await SourceHTTPClient.get(
             session: session,
             url: url,
             accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
-            maxBytes: SourceFetchLimits.maxHTMLBytes
+            maxBytes: Self.htmlByteLimit(for: url)
         )
         guard let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
             throw SourceFetchError.decoding
         }
+        populateHandleCache(fromHTML: html, pageURL: url)
         return html
+    }
+
+    static func htmlByteLimit(for url: URL) -> Int {
+        isYouTubeHTMLURL(url) ? SourceFetchLimits.maxYouTubeHTMLBytes : SourceFetchLimits.maxHTMLBytes
+    }
+
+    static func isYouTubeHTMLURL(_ url: URL) -> Bool {
+        guard let safe = WebURL.httpURL(from: url),
+              var host = safe.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty
+        else {
+            return false
+        }
+        while host.hasSuffix(".") { host.removeLast() }
+        let youtubeHosts: Set<String> = [
+            "youtube.com", "www.youtube.com", "m.youtube.com",
+            "youtube-nocookie.com", "www.youtube-nocookie.com",
+        ]
+        return youtubeHosts.contains(host)
+    }
+
+    private static func youtubeHandle(from url: URL) -> String? {
+        guard let channel = LeadExtractor.youtubeChannel(from: url), channel.hasPrefix("@") else {
+            return nil
+        }
+        return channel
+    }
+
+    private static func cachedChannelHTML(handle: String, channelID: String) -> String {
+        let sanitized = handle.hasPrefix("@") ? String(handle.dropFirst()) : handle
+        return """
+        <html><head>
+        <link rel="canonical" href="https://www.youtube.com/channel/\(channelID)">
+        <link rel="canonical" href="https://www.youtube.com/@\(sanitized)">
+        </head></html>
+        """
+    }
+
+    private func populateHandleCache(fromHTML html: String, pageURL: URL) {
+        let identity = LeadExtractor.youtubeIdentity(fromHTML: html)
+        if let handle = identity.handle, let channelID = identity.channelID {
+            handleChannelIDStore.store(channelID: channelID, forHandle: handle)
+            return
+        }
+        if let handle = Self.youtubeHandle(from: pageURL),
+           let channelID = identity.channelID ?? YouTubeSourceFetcher.extractChannelID(from: html) {
+            handleChannelIDStore.store(channelID: channelID, forHandle: handle)
+        }
     }
 
     public func fetchCandidates(for lead: ExpansionLead, limit: Int) async throws -> [CandidatePost] {

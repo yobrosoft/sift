@@ -90,6 +90,7 @@ final class AppModel {
     let authSession: AuthSessionManager
     let injectedFeedSourceFetcher: (any FeedSourceFetching)?
     let xFetchStateStore: any XFetchStateStoring
+    let youtubeHandleChannelIDStore: any YouTubeHandleChannelIDStoring
     let xFetchPersistenceGate = XFetchPersistenceGate()
     let sourceSession: URLSession?
     let wallClockNow: @Sendable () -> Date
@@ -149,6 +150,7 @@ final class AppModel {
         backgroundRefreshInterval: TimeInterval = 420,
         feedSourceFetcher: (any FeedSourceFetching)? = nil,
         xFetchStateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
+        youtubeHandleChannelIDStore: any YouTubeHandleChannelIDStoring = UserDefaultsYouTubeHandleChannelIDStore(),
         sourceSession: URLSession? = nil,
         wallClockNow: @escaping @Sendable () -> Date = { Date() },
         decisionEngine: any PostDecisionEngine = AppleIntelligenceDecisionEngine(),
@@ -163,11 +165,15 @@ final class AppModel {
         self.session = session
         self.injectedFeedSourceFetcher = feedSourceFetcher
         self.xFetchStateStore = xFetchStateStore
+        self.youtubeHandleChannelIDStore = youtubeHandleChannelIDStore
         self.sourceSession = sourceSession
         self.wallClockNow = wallClockNow
         self.lastKnownUserID = try? secrets.string(for: AuthSessionManager.userIDAccount)
         self.decisionEngine = decisionEngine
-        self.leadFetcher = leadFetcher ?? ExpansionLeadFetcher(session: session)
+        self.leadFetcher = leadFetcher ?? ExpansionLeadFetcher(
+            session: session,
+            handleChannelIDStore: youtubeHandleChannelIDStore
+        )
         self.leadRelevanceFilter = leadRelevanceFilter ?? LeadRelevanceFilter(primary: decisionEngine)
         self.refreshPollInterval = refreshPollInterval
         self.refreshSafetyTimeout = refreshSafetyTimeout
