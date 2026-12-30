@@ -1252,6 +1252,321 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.posts.isEmpty)
     }
 
+    func testInFlightFeedLoadCannotRepopulateStateAfterSignOut() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let started = expectation(description: "feed request started")
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/feed" {
+                started.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            if request.url?.path == "/v1/feed" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(id: "stale", summary: "stale post", nextCursor: "page-2").utf8),
+                    hold: hold
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"instructions":"from server","updated_at":null,"last_refresh_requested_at":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model, baseURLString: "https://sift.test")
+        model.pendingPosts = [
+            Self.makePost(id: "pending", url: "https://example.com/pending")
+        ]
+
+        let load = Task { await model.loadFeed(reset: true) }
+        await fulfillment(of: [started], timeout: 2)
+
+        await model.signOut()
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertTrue(model.pendingPosts.isEmpty)
+        XCTAssertEqual(model.feedState, .idle)
+        XCTAssertNil(model.nextCursor)
+
+        hold.signal()
+        await load.value
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertTrue(model.pendingPosts.isEmpty)
+        XCTAssertNil(model.nextCursor)
+        XCTAssertEqual(model.feedState, .idle)
+        XCTAssertNotEqual(model.feedState, .loaded)
+    }
+
+    func testInFlightFeedErrorCannotSetFailedStateAfterSignOut() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let started = expectation(description: "feed request started")
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/feed" {
+                started.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            if request.url?.path == "/v1/feed" {
+                return .init(
+                    status: 500,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"error":"feed failed"}"#.utf8),
+                    hold: hold
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model, baseURLString: "https://sift.test")
+
+        let load = Task { await model.loadFeed(reset: true) }
+        await fulfillment(of: [started], timeout: 2)
+
+        await model.signOut()
+        hold.signal()
+        await load.value
+
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertEqual(model.feedState, .idle)
+        if case .failed = model.feedState {
+            XCTFail("signed-out feed load must not set feedState to failed")
+        }
+        XCTAssertNil(model.bannerError)
+    }
+
+    func testAuthGenerationBumpInvalidatesInFlightLoadFeed() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let started = expectation(description: "feed request started")
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/feed" {
+                started.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/feed" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(id: "previous-user", summary: "stale post").utf8),
+                    hold: hold
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model, baseURLString: "https://sift.test")
+
+        let load = Task { await model.loadFeed(reset: true) }
+        await fulfillment(of: [started], timeout: 2)
+
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "switched-access-token",
+            refreshToken: "switched-refresh-token",
+            userID: "other-user"
+        )
+        XCTAssertTrue(model.isSignedIn)
+
+        hold.signal()
+        await load.value
+
+        XCTAssertTrue(model.isSignedIn)
+        XCTAssertFalse(model.posts.contains(where: { $0.id == "previous-user" }))
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertNotEqual(model.feedState, .loaded)
+    }
+
+    func testAuthGenerationBumpInvalidatesInFlightLoadAuthenticatedContent() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let started = expectation(description: "instructions request started")
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/instructions" {
+                started.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/instructions" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"instructions":"previous user instructions","updated_at":null,"last_refresh_requested_at":null}"#.utf8),
+                    hold: hold
+                )
+            }
+            if request.url?.path == "/v1/feed" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(id: "previous-user", summary: "stale post").utf8)
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model, baseURLString: "https://sift.test")
+
+        let load = Task { await model.loadAuthenticatedContent() }
+        await fulfillment(of: [started], timeout: 2)
+
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "switched-access-token",
+            refreshToken: "switched-refresh-token",
+            userID: "other-user"
+        )
+
+        hold.signal()
+        await load.value
+
+        XCTAssertTrue(model.isSignedIn)
+        XCTAssertNil(model.instructions)
+        XCTAssertEqual(model.instructionsDraft, "")
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertNotEqual(model.feedState, .loaded)
+        XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/feed"), 0)
+    }
+
+    func testCancelledFeedLoadRestoresStateWhenStillSignedIn() async throws {
+        let hold = DispatchSemaphore(value: 0)
+        let started = expectation(description: "feed request started")
+        MockURLProtocol.onRequestStarted = { request in
+            if request.url?.path == "/v1/feed" {
+                started.fulfill()
+            }
+        }
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/feed" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(id: "fresh", summary: "fresh post").utf8),
+                    hold: hold
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model, baseURLString: "https://sift.test")
+
+        let load = Task { await model.loadFeed(reset: true) }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertEqual(model.feedState, .loading)
+
+        load.cancel()
+        hold.signal()
+        await load.value
+
+        XCTAssertTrue(model.isSignedIn)
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertEqual(model.feedState, .idle)
+        XCTAssertFalse(model.isLoadingMore)
+    }
+
+    func testViewReloadTaskIsCancelledByResetLoadedContentAndSignOut() async throws {
+        let holdReset = DispatchSemaphore(value: 0)
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            if request.url?.path == "/v1/feed" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(id: "stale-reload", summary: "stale post").utf8),
+                    hold: holdReset
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        let model = makeModel()
+        try await signIn(model, baseURLString: "https://sift.test")
+
+        model.reloadFeedFromView()
+        await waitUntil { MockURLProtocol.requestCount(path: "/v1/feed") == 1 }
+        XCTAssertTrue(model.hasActiveFeedReloadTask)
+        XCTAssertEqual(model.feedState, .loading)
+
+        model.resetLoadedContent()
+        XCTAssertFalse(model.hasActiveFeedReloadTask)
+        XCTAssertTrue(model.isSignedIn)
+        XCTAssertTrue(model.posts.isEmpty)
+        XCTAssertEqual(model.feedState, .idle)
+
+        holdReset.signal()
+        await waitUntil { model.posts.isEmpty && model.feedState == .idle }
+        XCTAssertFalse(model.posts.contains(where: { $0.id == "stale-reload" }))
+
+        let holdSignOut = DispatchSemaphore(value: 0)
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return .init(status: 204, headers: [:], body: Data())
+            }
+            if request.url?.path == "/v1/feed" {
+                return .init(
+                    status: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(feedJSON(id: "stale-reload", summary: "stale post").utf8),
+                    hold: holdSignOut
+                )
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"posts":[],"next_cursor":null}"#.utf8)
+            )
+        }
+
+        model.reloadFeedFromView()
+        await waitUntil { MockURLProtocol.requestCount(path: "/v1/feed") == 2 }
+        XCTAssertTrue(model.hasActiveFeedReloadTask)
+
+        await model.signOut()
+        XCTAssertFalse(model.hasActiveFeedReloadTask)
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertEqual(model.feedState, .idle)
+
+        holdSignOut.signal()
+        await waitUntil { !model.isSignedIn && model.posts.isEmpty && model.feedState == .idle }
+        XCTAssertTrue(model.pendingPosts.isEmpty)
+        XCTAssertFalse(model.posts.contains(where: { $0.id == "stale-reload" }))
+    }
+
     private static func makePost(id: String, url: String) -> Post {
         Post(
             id: id,

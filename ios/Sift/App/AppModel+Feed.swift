@@ -48,6 +48,8 @@ extension AppModel {
         }
 
         let session = settingsGeneration
+        let auth = authGeneration
+        let signedIn = isSignedIn
         let feedToken: Int
         let preservedBannerError = preserveBannerError ? bannerError : nil
         if reset {
@@ -74,8 +76,20 @@ extension AppModel {
                 client: client,
                 cursor: reset ? nil : nextCursor,
                 session: session,
+                auth: auth,
+                signedIn: signedIn,
                 feedToken: feedToken
             ) else { return }
+            guard isCurrentFeedLoad(
+                settings: session,
+                auth: auth,
+                signedIn: signedIn,
+                feedToken: feedToken
+            ) else { return }
+            if Task.isCancelled {
+                if reset { feedState = posts.isEmpty ? .idle : .loaded }
+                return
+            }
             let unfilteredCount: Int
             if reset {
                 let merged = LocalPostMerge.merge(backend: page.posts, local: localPosts)
@@ -117,12 +131,17 @@ extension AppModel {
                 isLoadingMore = false
                 await advanceEmptyFeedUntilPostsAppear(
                     session: session,
-                    auth: authGeneration,
+                    auth: auth,
                     feedToken: feedToken
                 )
             }
         } catch {
-            guard session == settingsGeneration, feedToken == feedGeneration else { return }
+            guard isCurrentFeedLoad(
+                settings: session,
+                auth: auth,
+                signedIn: signedIn,
+                feedToken: feedToken
+            ) else { return }
             if isCancellation(error) || Task.isCancelled {
                 if reset { feedState = posts.isEmpty ? .idle : .loaded }
                 return
@@ -140,6 +159,16 @@ extension AppModel {
                 }
             }
         }
+    }
+
+    /// Starts a cancellable feed reload owned by Retry/Reload buttons in `FeedView`.
+    func reloadFeedFromView() {
+        let generation = feedReloadTaskBox.begin()
+        let task = Task { [weak self] in
+            await self?.loadFeed(reset: true)
+            self?.feedReloadTaskBox.clearIfCurrent(generation)
+        }
+        feedReloadTaskBox.store(task, generation: generation)
     }
 
     /// Merges `pendingPosts` into the visible feed, preserving on-device posts
@@ -185,11 +214,12 @@ extension AppModel {
               !feedPagingPaused,
               advances < FeedPagination.maxEmptyPageAdvances {
             if Task.isCancelled { return }
-            guard session == settingsGeneration,
-                  auth == authGeneration,
-                  feedToken == feedGeneration,
-                  isSignedIn
-            else { return }
+            guard isCurrentFeedLoad(
+                settings: session,
+                auth: auth,
+                signedIn: true,
+                feedToken: feedToken
+            ) else { return }
             let cursorBefore = nextCursor
             let countBefore = posts.count
             await loadFeed(reset: false, advanceEmptyFeed: false)
@@ -203,7 +233,12 @@ extension AppModel {
             }
         }
         if Task.isCancelled { return }
-        guard session == settingsGeneration, feedToken == feedGeneration else { return }
+        guard isCurrentFeedLoad(
+            settings: session,
+            auth: auth,
+            signedIn: true,
+            feedToken: feedToken
+        ) else { return }
         if posts.isEmpty, hasMorePages {
             feedPagingPaused = true
         }
@@ -275,6 +310,8 @@ extension AppModel {
         client: SiftAPIClient,
         cursor: String?,
         session: Int,
+        auth: Int,
+        signedIn: Bool,
         feedToken: Int
     ) async throws -> FeedPage? {
         var currentCursor = FeedPagination.normalizedCursor(cursor)
@@ -284,7 +321,12 @@ extension AppModel {
                 limit: SiftAPIClient.defaultFeedLimit,
                 cursor: currentCursor
             )
-            guard session == settingsGeneration, feedToken == feedGeneration else { return nil }
+            guard isCurrentFeedLoad(
+                settings: session,
+                auth: auth,
+                signedIn: signedIn,
+                feedToken: feedToken
+            ) else { return nil }
             let next = FeedPagination.normalizedCursor(page.nextCursor)
             if !page.posts.isEmpty || next == nil || advances >= FeedPagination.maxEmptyPageAdvances {
                 return FeedPage(posts: page.posts, nextCursor: next)
