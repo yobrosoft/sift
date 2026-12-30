@@ -137,7 +137,12 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var headlineText: String? {
         guard let title else { return nil }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        guard !trimmed.isEmpty else { return nil }
+        let displayed = primaryBodyText
+        if !displayed.isEmpty, Self.titleDuplicatesDisplayedText(trimmed, displayed: displayed) {
+            return nil
+        }
+        return trimmed
     }
 
     public var primaryBodyText: String {
@@ -147,11 +152,19 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         return summary.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Body copy rendered under the optional headline on `PostRow` and `JackNewsCard`.
+    public var displayedCardBodyText: String {
+        primaryBodyText
+    }
+
     public var distinctSummaryCaption: String? {
         guard let body, !body.isEmpty else { return nil }
         let caption = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !caption.isEmpty else { return nil }
         if Self.displayTextsMatch(caption, body) {
+            return nil
+        }
+        if Self.titleDuplicatesDisplayedText(caption, displayed: body) {
             return nil
         }
         return caption
@@ -202,6 +215,47 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         return zip(left, right).allSatisfy { leftToken, rightToken in
             leftToken.caseInsensitiveCompare(rightToken) == .orderedSame
         }
+    }
+
+    /// True when `title` repeats the displayed body/summary after whitespace
+    /// normalization. Exact matches always count. Prefix matches count only for
+    /// truncated titles (`…` / `...`) or `XSourceFetcher`'s 280-character excerpt,
+    /// so a short distinct headline such as "Swift" stays visible.
+    public static func titleDuplicatesDisplayedText(_ title: String, displayed: String) -> Bool {
+        let normalizedTitle = normalizedDisplayText(title)
+        let normalizedDisplayed = normalizedDisplayText(displayed)
+        guard !normalizedTitle.isEmpty, !normalizedDisplayed.isEmpty else { return false }
+        if normalizedTitle == normalizedDisplayed {
+            return true
+        }
+
+        let strippedTitle = strippingTrailingEllipsis(normalizedTitle)
+        guard !strippedTitle.isEmpty else { return false }
+        if strippedTitle == normalizedDisplayed {
+            return true
+        }
+        guard normalizedDisplayed.hasPrefix(strippedTitle) else { return false }
+
+        let wasTruncated = strippedTitle != normalizedTitle
+        if wasTruncated {
+            return true
+        }
+        // `HTMLText.plainExcerpt` clips at 280 characters and may trim a trailing space.
+        return strippedTitle.count >= SourceFetchLimits.excerptLength - 1
+    }
+
+    static func normalizedDisplayText(_ raw: String) -> String {
+        raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    static func strippingTrailingEllipsis(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasSuffix("…") {
+            value = String(value.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if value.hasSuffix("...") {
+            value = String(value.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return value
     }
 
     private static func normalizedBody(_ raw: String?) -> String? {

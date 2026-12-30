@@ -73,6 +73,27 @@ final class UISnapshotTests: XCTestCase {
             .environment(\.feedSnapshotImages, images)
         )
 
+        let dedupModel = makePreviewModel(posts: dedupShowcasePosts())
+        try writeSnapshot(
+            named: "feed-dedup.png",
+            directory: directory,
+            root: NavigationStack {
+                FeedView()
+            }
+            .environment(dedupModel)
+            .environment(\.feedSnapshotImages, images)
+        )
+        try writeSnapshot(
+            named: "feed-dedup-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            root: NavigationStack {
+                FeedView()
+            }
+            .environment(dedupModel)
+            .environment(\.feedSnapshotImages, images)
+        )
+
         model.setFeedFilter(.all)
         try writeSnapshot(
             named: "settings.png",
@@ -208,6 +229,89 @@ final class UISnapshotTests: XCTestCase {
                 summary: "A short demo of All versus Jack versus source filters.",
                 thumbnailURL: URL(string: "https://sift.test/media/youtube.jpg")!,
                 publishedAt: now.addingTimeInterval(-7_200),
+                curatedAt: now
+            ),
+            Post(
+                id: "x-dup-1",
+                platform: .x,
+                url: URL(string: "https://x.com/ada/status/1")!,
+                authorName: "Ada Lovelace",
+                authorHandle: "ada",
+                title: "On-device ranking keeps the feed local.",
+                summary: "On-device ranking keeps the feed local.",
+                body: "On-device ranking keeps the feed local.",
+                publishedAt: now.addingTimeInterval(-8_400),
+                curatedAt: now
+            ),
+        ]
+    }
+
+    private func dedupShowcasePosts() -> [Post] {
+        let now = Date()
+        let tweet = "On-device ranking keeps the feed local and skips recycled commentary."
+        let longBody = String(
+            repeating: "Long-form note tweets keep going past the classic preview so the card can show the rest of the post. ",
+            count: 5
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let longTitle = String(longBody.prefix(280))
+        return [
+            Post(
+                id: "x-dup",
+                platform: .x,
+                url: URL(string: "https://x.com/ada/status/10")!,
+                authorName: "Ada Lovelace",
+                authorHandle: "ada",
+                title: tweet,
+                summary: tweet,
+                body: tweet,
+                publishedAt: now.addingTimeInterval(-600),
+                curatedAt: now
+            ),
+            Post(
+                id: "web-article",
+                platform: .web,
+                url: URL(string: "https://example.com/p/ranking")!,
+                authorName: "Sift Lab",
+                authorHandle: "siftlab",
+                title: "Sift keeps ranking on device",
+                summary: "A walkthrough of keeping ranking local.",
+                body: "The prototype scores candidate posts on device and only uploads the keep decisions.",
+                publishedAt: now.addingTimeInterval(-1_200),
+                curatedAt: now
+            ),
+            Post(
+                id: "hn-link",
+                platform: .hackernews,
+                url: URL(string: "https://news.ycombinator.com/item?id=10")!,
+                authorName: "Ada Lovelace",
+                authorHandle: "ada",
+                title: "Show HN: A tiny on-device curator",
+                summary: "Show HN: A tiny on-device curator",
+                publishedAt: now.addingTimeInterval(-1_800),
+                curatedAt: now
+            ),
+            Post(
+                id: "jack-dup",
+                platform: .jack,
+                url: URL(string: "https://example.com/jack/dedup")!,
+                authorName: "Jack",
+                authorHandle: "jack",
+                title: "Jack picked three overnight stories worth reading this morning.",
+                summary: "Jack picked three overnight stories worth reading this morning.",
+                body: "Jack picked three overnight stories worth reading this morning.",
+                publishedAt: now.addingTimeInterval(-2_400),
+                curatedAt: now
+            ),
+            Post(
+                id: "x-long",
+                platform: .x,
+                url: URL(string: "https://x.com/ada/status/11")!,
+                authorName: "Ada Lovelace",
+                authorHandle: "ada",
+                title: longTitle,
+                summary: longTitle,
+                body: longBody,
+                publishedAt: now.addingTimeInterval(-3_000),
                 curatedAt: now
             ),
         ]

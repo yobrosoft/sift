@@ -118,11 +118,7 @@ struct JackNewsCard: View {
     }
 
     private var previewText: String {
-        let body = post.primaryBodyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !body.isEmpty {
-            return body
-        }
-        return post.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        post.displayedCardBodyText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var jackAccent: Color {

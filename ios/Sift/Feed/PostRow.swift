@@ -151,8 +151,8 @@ struct PostRow: View {
                 .multilineTextAlignment(.leading)
         }
 
-        if !post.primaryBodyText.isEmpty {
-            Text(post.primaryBodyText)
+        if !post.displayedCardBodyText.isEmpty {
+            Text(post.displayedCardBodyText)
                 .font(.body)
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)
