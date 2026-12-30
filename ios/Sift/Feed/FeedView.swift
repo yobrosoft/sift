@@ -67,7 +67,7 @@ struct FeedView: View {
                     Text(message)
                 } actions: {
                     Button("Try Again") {
-                        Task { await model.loadFeed(reset: true) }
+                        model.reloadFeedFromView()
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -87,7 +87,7 @@ struct FeedView: View {
                         Text("Sift is curating your feed. Pull to refresh in a moment.")
                     } actions: {
                         Button("Reload feed") {
-                            Task { await model.loadFeed(reset: true) }
+                            model.reloadFeedFromView()
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -98,7 +98,7 @@ struct FeedView: View {
                         Text("Pull to refresh after the curator approves new posts.")
                     } actions: {
                         Button("Reload feed") {
-                            Task { await model.loadFeed(reset: true) }
+                            model.reloadFeedFromView()
                         }
                         .buttonStyle(.borderedProminent)
                     }

@@ -114,12 +114,18 @@ extension AppModel {
 
     func loadAuthenticatedContent() async {
         isCheckingOnboarding = true
-        defer { isCheckingOnboarding = false }
-
         let session = settingsGeneration
+        let auth = authGeneration
+        let signedIn = isSignedIn
+        defer {
+            if isCurrentAuthenticatedLoad(settings: session, auth: auth, signedIn: signedIn) {
+                isCheckingOnboarding = false
+            }
+        }
+
         do {
             let document = try await makeClient().getInstructions()
-            guard session == settingsGeneration else { return }
+            guard isCurrentAuthenticatedLoad(settings: session, auth: auth, signedIn: signedIn) else { return }
             instructions = document
             instructionsDraft = document.instructions
             instructionsState = .loaded
@@ -131,7 +137,10 @@ extension AppModel {
             }
             needsOnboarding = false
         } catch {
-            guard session == settingsGeneration else { return }
+            guard isCurrentAuthenticatedLoad(settings: session, auth: auth, signedIn: signedIn) else { return }
+            if isCancellation(error) || Task.isCancelled {
+                return
+            }
             if isSessionExpired(error) {
                 applySignedOutState(message: SiftAPIError.sessionExpired.localizedDescription)
                 return
@@ -143,7 +152,9 @@ extension AppModel {
             bannerError = error.localizedDescription
         }
 
+        guard isCurrentAuthenticatedLoad(settings: session, auth: auth, signedIn: signedIn) else { return }
         await loadFeed(reset: true, preserveBannerError: true)
+        guard isCurrentAuthenticatedLoad(settings: session, auth: auth, signedIn: signedIn) else { return }
         startBackgroundRefreshLoopIfNeeded()
     }
 
@@ -160,6 +171,7 @@ extension AppModel {
         cacheUserIDForXCleanup()
         let signedOutUserID = resolvedUserIDForXCleanup()
         authGeneration += 1
+        feedGeneration += 1
         isSignedIn = false
         sessionMessage = message
         signInError = nil

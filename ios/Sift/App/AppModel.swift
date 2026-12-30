@@ -124,6 +124,7 @@ final class AppModel {
     nonisolated let onDeviceRefreshTaskBox = RefreshPollTaskBox()
     nonisolated let pullRefreshTaskBox = RefreshPollTaskBox()
     nonisolated let backgroundRefreshTaskBox = RefreshPollTaskBox()
+    nonisolated let feedReloadTaskBox = FeedReloadTaskBox()
     nonisolated let leadTaskBox = LeadWorkTaskBox()
     var refreshSnapshot: RefreshFeedSnapshot?
     var localPosts: [Post] = []
@@ -191,6 +192,7 @@ final class AppModel {
         onDeviceRefreshTaskBox.cancel()
         pullRefreshTaskBox.cancel()
         backgroundRefreshTaskBox.cancel()
+        feedReloadTaskBox.cancel()
         leadTaskBox.cancel()
     }
 
@@ -232,16 +234,34 @@ final class AppModel {
             && isSignedIn
     }
 
+    func isCurrentAuthenticatedLoad(settings: Int, auth: Int, signedIn: Bool) -> Bool {
+        settings == settingsGeneration
+            && auth == authGeneration
+            && signedIn == isSignedIn
+            && isSignedIn
+    }
+
+    func isCurrentFeedLoad(settings: Int, auth: Int, signedIn: Bool, feedToken: Int) -> Bool {
+        isCurrentAuthenticatedLoad(settings: settings, auth: auth, signedIn: signedIn)
+            && feedToken == feedGeneration
+    }
+
+    var hasActiveFeedReloadTask: Bool { feedReloadTaskBox.isActive }
+
     static func instructionsAreEmpty(_ instructions: String) -> Bool {
         instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func resetLoadedContent() {
         pullRefreshTaskBox.cancel()
+        feedReloadTaskBox.cancel()
         leadTaskBox.cancel()
         cancelOnDeviceRefresh(clearStatus: true)
         cancelRefreshPollingAndClearLock()
         stopBackgroundRefreshLoop()
+        // Wiping loaded feed state must drop any in-flight page write. Callers
+        // that immediately reload capture the bumped token in `loadFeed(reset:)`.
+        feedGeneration += 1
         backgroundCheckInFlight = false
         lastBackgroundCheckElapsed = nil
         clearFeedSources()
@@ -364,6 +384,58 @@ final class RefreshPollTaskBox: @unchecked Sendable {
         task?.cancel()
         task = nil
         lock.unlock()
+    }
+}
+
+/// Stores the latest view-triggered feed reload so sign-out can cancel it.
+final class FeedReloadTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+    private var generation = 0
+
+    var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return task != nil
+    }
+
+    func begin() -> Int {
+        lock.lock()
+        generation += 1
+        let current = generation
+        let previous = task
+        task = nil
+        lock.unlock()
+        previous?.cancel()
+        return current
+    }
+
+    func store(_ task: Task<Void, Never>, generation: Int) {
+        lock.lock()
+        guard self.generation == generation else {
+            lock.unlock()
+            task.cancel()
+            return
+        }
+        self.task = task
+        lock.unlock()
+    }
+
+    func clearIfCurrent(_ generation: Int) {
+        lock.lock()
+        if self.generation == generation {
+            task = nil
+        }
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        generation += 1
+        let running = task
+        task = nil
+        lock.unlock()
+        running?.cancel()
     }
 }
 
