@@ -52,6 +52,7 @@
 		D0A1B2C3D4E5F60718293A01 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		D0A1B2C3D4E5F60718293A03 /* OnboardingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingTests.swift; sourceTree = "<group>"; };
 		E1A2B3C4D5E60718293A4B70 /* RichPostTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichPostTests.swift; sourceTree = "<group>"; };
+		A10200000000000000000001 /* PostHeadlineDedupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostHeadlineDedupTests.swift; sourceTree = "<group>"; };
 		A11CE0000000000000000001 /* DecisionModelMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionModelMode.swift; sourceTree = "<group>"; };
 		A11CE0000000000000000002 /* FeedSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedSource.swift; sourceTree = "<group>"; };
 		A56E00000000000000000001 /* XRefreshCadence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XRefreshCadence.swift; sourceTree = "<group>"; };
@@ -129,6 +130,7 @@
 		D0A1B2C3D4E5F60718293A02 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A1B2C3D4E5F60718293A01 /* OnboardingView.swift */; };
 		D0A1B2C3D4E5F60718293A04 /* OnboardingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0A1B2C3D4E5F60718293A03 /* OnboardingTests.swift */; };
 		E1A2B3C4D5E60718293A4B71 /* RichPostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A2B3C4D5E60718293A4B70 /* RichPostTests.swift */; };
+		A10200000000000000000002 /* PostHeadlineDedupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10200000000000000000001 /* PostHeadlineDedupTests.swift */; };
 		A11CE0000000000000000011 /* DecisionModelMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11CE0000000000000000001 /* DecisionModelMode.swift */; };
 		A11CE0000000000000000012 /* FeedSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11CE0000000000000000002 /* FeedSource.swift */; };
 		A56E00000000000000000011 /* XRefreshCadence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A56E00000000000000000001 /* XRefreshCadence.swift */; };
@@ -420,6 +422,7 @@
 				C0FFEE000000000000000005 /* AuthSessionTests.swift */,
 				D0A1B2C3D4E5F60718293A03 /* OnboardingTests.swift */,
 				E1A2B3C4D5E60718293A4B70 /* RichPostTests.swift */,
+				A10200000000000000000001 /* PostHeadlineDedupTests.swift */,
 				A11CE0000000000000000005 /* DecisionModelTests.swift */,
 				A11CE0000000000000000006 /* FeedSourceTests.swift */,
 				F1E7C4000000000000000009 /* HackerNewsSourceFetcherTests.swift */,
@@ -566,6 +569,7 @@
 				C0FFEE000000000000000015 /* AuthSessionTests.swift in Sources */,
 				D0A1B2C3D4E5F60718293A04 /* OnboardingTests.swift in Sources */,
 				E1A2B3C4D5E60718293A4B71 /* RichPostTests.swift in Sources */,
+				A10200000000000000000002 /* PostHeadlineDedupTests.swift in Sources */,
 				A11CE0000000000000000015 /* DecisionModelTests.swift in Sources */,
 				A11CE0000000000000000016 /* FeedSourceTests.swift in Sources */,
 				F1E7C4000000000000000019 /* HackerNewsSourceFetcherTests.swift in Sources */,
