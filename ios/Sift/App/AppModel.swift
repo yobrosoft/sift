@@ -43,9 +43,13 @@ final class AppModel {
     var settings: AppSettings
     var decisionModelMode: DecisionModelMode
     var feedSources: [FeedSource]
-    var posts: [Post] = []
+    var posts: [Post] = [] {
+        didSet { recomputeVisiblePosts() }
+    }
     /// Newly arrived posts held off the visible timeline until the user taps the pill.
-    var pendingPosts: [Post] = []
+    var pendingPosts: [Post] = [] {
+        didSet { refreshDismissalCanonicalKeyCache() }
+    }
     var nextCursor: String?
     /// True after `loadFeed(reset: false)` has appended at least one later page.
     var hasLoadedAdditionalFeedPages = false
@@ -53,7 +57,12 @@ final class AppModel {
     var loadedBackendPostIDs: Set<String> = []
     /// Canonical URLs for backend posts loaded during the current pagination session.
     var loadedBackendCanonicalKeys: Set<String> = []
-    var feedFilter: FeedFilter = .all
+    var feedFilter: FeedFilter = .all {
+        didSet { recomputeVisiblePosts() }
+    }
+    /// Cached feed rows for the active source filter, excluding dismissed posts.
+    /// Recomputed only when `posts`, `feedFilter`, or dismissal state changes.
+    var visiblePosts: [Post] = []
     var feedState: LoadState = .idle
     var isLoadingMore = false
     /// Set when a scan-cap page returns no new posts but still has a cursor, so the UI does not spin forever.
@@ -127,12 +136,22 @@ final class AppModel {
     nonisolated let feedReloadTaskBox = FeedReloadTaskBox()
     nonisolated let leadTaskBox = LeadWorkTaskBox()
     var refreshSnapshot: RefreshFeedSnapshot?
-    var localPosts: [Post] = []
+    var localPosts: [Post] = [] {
+        didSet { refreshDismissalCanonicalKeyCache() }
+    }
     var engagementSnapshot = EngagementSnapshot.empty
     var leadLedger = LeadLedger()
-    var dismissedPostIDs: Set<String> = []
+    var dismissedPostIDs: Set<String> = [] {
+        didSet { recomputeVisiblePosts() }
+    }
     /// Canonical URL keys for dismissed posts, kept in insertion order for FIFO eviction.
-    var dismissedCanonicalURLs: Set<String> = []
+    var dismissedCanonicalURLs: Set<String> = [] {
+        didSet { recomputeVisiblePosts() }
+    }
+    /// Canonical dismissal keys for currently loaded posts, keyed by `post.id`.
+    /// Entries store `post.url` so a reused ID with a new URL cannot return a stale key.
+    @ObservationIgnored
+    var dismissalCanonicalKeyCache: [String: CachedDismissalCanonicalKey] = [:]
     var dismissedCanonicalURLOrder: [String] = []
     var schedulerPreset: SchedulerPreset = .default
     var cardAppearElapsed: [String: TimeInterval] = [:]
@@ -291,6 +310,8 @@ final class AppModel {
         isSavingOnboarding = false
         awaitingFirstCuration = false
         clearEngagement()
+        dismissalCanonicalKeyCache = [:]
+        visiblePosts = []
     }
 
     func isCancellation(_ error: Error) -> Bool {
@@ -437,6 +458,11 @@ final class FeedReloadTaskBox: @unchecked Sendable {
         lock.unlock()
         running?.cancel()
     }
+}
+
+struct CachedDismissalCanonicalKey: Equatable {
+    var url: URL
+    var key: String?
 }
 
 struct RefreshFeedSnapshot: Equatable {

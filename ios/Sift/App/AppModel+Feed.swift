@@ -6,8 +6,10 @@ import FoundationNetworking
 
 @MainActor
 extension AppModel {
-    var visiblePosts: [Post] {
-        FeedFiltering.posts(posts, matching: feedFilter).filter { !isPostDismissed($0) }
+    /// Rebuilds `visiblePosts` from the current posts, source filter, and dismissals.
+    func recomputeVisiblePosts() {
+        refreshDismissalCanonicalKeyCache()
+        visiblePosts = FeedFiltering.posts(posts, matching: feedFilter).filter { !isPostDismissed($0) }
     }
 
     /// Pending posts that would appear under the active source filter.

@@ -91,6 +91,7 @@
 		A40FEED00000000000000003 /* BackgroundAppRefresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundAppRefresh.swift; sourceTree = "<group>"; };
 		A40FEED00000000000000005 /* PendingFeedQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingFeedQueueTests.swift; sourceTree = "<group>"; };
 		A40FEED00000000000000007 /* PendingPostsAppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingPostsAppModelTests.swift; sourceTree = "<group>"; };
+		A40FEED00000000000000009 /* VisiblePostsCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisiblePostsCacheTests.swift; sourceTree = "<group>"; };
 		E41B00000000000000000001 /* EngagementModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngagementModels.swift; sourceTree = "<group>"; };
 		E41B00000000000000000002 /* LeadExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadExtractor.swift; sourceTree = "<group>"; };
 		E41B00000000000000000003 /* LeadFilterGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadFilterGate.swift; sourceTree = "<group>"; };
@@ -164,6 +165,7 @@
 		A40FEED00000000000000004 /* BackgroundAppRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40FEED00000000000000003 /* BackgroundAppRefresh.swift */; };
 		A40FEED00000000000000006 /* PendingFeedQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40FEED00000000000000005 /* PendingFeedQueueTests.swift */; };
 		A40FEED00000000000000008 /* PendingPostsAppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40FEED00000000000000007 /* PendingPostsAppModelTests.swift */; };
+		A40FEED0000000000000000A /* VisiblePostsCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40FEED00000000000000009 /* VisiblePostsCacheTests.swift */; };
 		E41B00000000000000000011 /* EngagementModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000001 /* EngagementModels.swift */; };
 		E41B00000000000000000012 /* LeadExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000002 /* LeadExtractor.swift */; };
 		E41B00000000000000000013 /* LeadFilterGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000003 /* LeadFilterGate.swift */; };
@@ -425,6 +427,7 @@
 				5A11CE000000000000000006 /* UISnapshotTests.swift */,
 				A40FEED00000000000000005 /* PendingFeedQueueTests.swift */,
 				A40FEED00000000000000007 /* PendingPostsAppModelTests.swift */,
+				A40FEED00000000000000009 /* VisiblePostsCacheTests.swift */,
 				BEEF00000000000000000002 /* MediaClassifierTests.swift */,
 				E41B00000000000000000007 /* EngagementTimelineTests.swift */,
 				A55E00000000000000000004 /* XSourceFetcherTests.swift */,
@@ -567,6 +570,7 @@
 				5A11CE000000000000000016 /* UISnapshotTests.swift in Sources */,
 				A40FEED00000000000000006 /* PendingFeedQueueTests.swift in Sources */,
 				A40FEED00000000000000008 /* PendingPostsAppModelTests.swift in Sources */,
+				A40FEED0000000000000000A /* VisiblePostsCacheTests.swift in Sources */,
 				BEEF00000000000000000012 /* MediaClassifierTests.swift in Sources */,
 				E41B00000000000000000017 /* EngagementTimelineTests.swift in Sources */,
 				A55E00000000000000000014 /* XSourceFetcherTests.swift in Sources */,
