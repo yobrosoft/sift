@@ -18,6 +18,7 @@ func makeModel(
     refreshSafetyTimeout: TimeInterval = 90,
     refreshClock: any RefreshClock = ControllableRefreshClock(),
     feedSourceFetcher: (any FeedSourceFetching)? = nil,
+    youtubeHandleChannelIDStore: any YouTubeHandleChannelIDStoring = InMemoryYouTubeHandleChannelIDStore(),
     decisionEngine: (any PostDecisionEngine)? = nil
 ) -> AppModel {
     let secrets = secrets ?? InMemorySecretStore()
@@ -34,6 +35,7 @@ func makeModel(
             refreshSafetyTimeout: refreshSafetyTimeout,
             refreshClock: refreshClock,
             feedSourceFetcher: feedSourceFetcher,
+            youtubeHandleChannelIDStore: youtubeHandleChannelIDStore,
             decisionEngine: decisionEngine
         )
     }
@@ -44,7 +46,8 @@ func makeModel(
         refreshPollInterval: refreshPollInterval,
         refreshSafetyTimeout: refreshSafetyTimeout,
         refreshClock: refreshClock,
-        feedSourceFetcher: feedSourceFetcher
+        feedSourceFetcher: feedSourceFetcher,
+        youtubeHandleChannelIDStore: youtubeHandleChannelIDStore
     )
 }
 

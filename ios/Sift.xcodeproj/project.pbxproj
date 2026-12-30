@@ -103,6 +103,8 @@
 		A55E00000000000000000003 /* XSourceFetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XSourceFetcher.swift; sourceTree = "<group>"; };
 		A55E00000000000000000004 /* XSourceFetcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XSourceFetcherTests.swift; sourceTree = "<group>"; };
 		A55E00000000000000000005 /* XFetchStateStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XFetchStateStore.swift; sourceTree = "<group>"; };
+		A55E00000000000000000006 /* YouTubeHandleChannelIDStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeHandleChannelIDStore.swift; sourceTree = "<group>"; };
+		A55E00000000000000000007 /* ExpansionLeadFetcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpansionLeadFetcherTests.swift; sourceTree = "<group>"; };
 		E41B00000000000000000008 /* EngagementScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngagementScheduler.swift; sourceTree = "<group>"; };
 		E41B00000000000000000009 /* EngagementSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngagementSchedulerTests.swift; sourceTree = "<group>"; };
 		C0FFEE000000000000000004 /* Sift.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Sift.entitlements; sourceTree = "<group>"; };
@@ -174,6 +176,8 @@
 		A55E00000000000000000013 /* XSourceFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A55E00000000000000000003 /* XSourceFetcher.swift */; };
 		A55E00000000000000000014 /* XSourceFetcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A55E00000000000000000004 /* XSourceFetcherTests.swift */; };
 		A55E00000000000000000015 /* XFetchStateStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A55E00000000000000000005 /* XFetchStateStore.swift */; };
+		A55E00000000000000000016 /* YouTubeHandleChannelIDStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A55E00000000000000000006 /* YouTubeHandleChannelIDStore.swift */; };
+		A55E00000000000000000017 /* ExpansionLeadFetcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A55E00000000000000000007 /* ExpansionLeadFetcherTests.swift */; };
 		E41B00000000000000000018 /* EngagementScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000008 /* EngagementScheduler.swift */; };
 		E41B00000000000000000019 /* EngagementSchedulerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000009 /* EngagementSchedulerTests.swift */; };
 		C0FFEE000000000000000015 /* AuthSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE000000000000000005 /* AuthSessionTests.swift */; };
@@ -274,6 +278,7 @@
 				04B87A967DCAB0E891624C1E /* SettingsStore.swift */,
 				A55E00000000000000000001 /* XBearerTokenStore.swift */,
 				A55E00000000000000000005 /* XFetchStateStore.swift */,
+				A55E00000000000000000006 /* YouTubeHandleChannelIDStore.swift */,
 			);
 			path = Storage;
 			sourceTree = "<group>";
@@ -425,6 +430,7 @@
 				A55E00000000000000000004 /* XSourceFetcherTests.swift */,
 				A56E00000000000000000003 /* XSourceWiringTests.swift */,
 				E41B00000000000000000009 /* EngagementSchedulerTests.swift */,
+				A55E00000000000000000007 /* ExpansionLeadFetcherTests.swift */,
 			);
 			path = SiftTests;
 			sourceTree = "<group>";
@@ -495,6 +501,7 @@
 				E41B00000000000000000016 /* DeterministicDecisionEngine.swift in Sources */,
 				A55E00000000000000000011 /* XBearerTokenStore.swift in Sources */,
 				A55E00000000000000000015 /* XFetchStateStore.swift in Sources */,
+				A55E00000000000000000016 /* YouTubeHandleChannelIDStore.swift in Sources */,
 				A55E00000000000000000012 /* XQueryBuilder.swift in Sources */,
 				A55E00000000000000000013 /* XSourceFetcher.swift in Sources */,
 			);
@@ -565,6 +572,7 @@
 				A55E00000000000000000014 /* XSourceFetcherTests.swift in Sources */,
 				A56E00000000000000000013 /* XSourceWiringTests.swift in Sources */,
 				E41B00000000000000000019 /* EngagementSchedulerTests.swift in Sources */,
+				A55E00000000000000000017 /* ExpansionLeadFetcherTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

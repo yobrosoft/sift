@@ -52,13 +52,43 @@ extension AppModel {
             bannerError = FeedSourceError.notSignedIn.localizedDescription
             return
         }
+        let removed = feedSources.first(where: { $0.id == id })
         do {
             try settingsStore.deleteSource(id: id, forUserID: userID)
             feedSources = settingsStore.feedSources(forUserID: userID)
+            if let removed {
+                invalidateYouTubeHandleCache(for: removed)
+            }
             refreshXSourceNoticeForCurrentConfiguration()
         } catch {
             bannerError = error.localizedDescription
         }
+    }
+
+    /// Drops a cached `@handle -> UC…` mapping after a YouTube source is edited or removed.
+    func invalidateYouTubeHandleCache(for source: FeedSource) {
+        guard source.kind == .youtube else { return }
+        youtubeHandleChannelIDStore.invalidate(handle: source.identifier)
+    }
+
+    /// Replaces a saved source identifier and invalidates any stale YouTube handle cache entry.
+    @discardableResult
+    func updateSource(id: UUID, identifier: String) throws -> FeedSource {
+        guard let userID = feedSourcesUserID else {
+            throw FeedSourceError.notSignedIn
+        }
+        guard let existing = feedSources.first(where: { $0.id == id }) else {
+            throw FeedSourceError.notFound
+        }
+        let updated = try settingsStore.updateSource(id: id, identifier: identifier, forUserID: userID)
+        feedSources = settingsStore.feedSources(forUserID: userID)
+        if existing.kind == .youtube,
+           FeedSource.normalizedIdentifier(for: existing.identifier)
+            != FeedSource.normalizedIdentifier(for: updated.identifier) {
+            invalidateYouTubeHandleCache(for: existing)
+        }
+        refreshXSourceNoticeForCurrentConfiguration()
+        return updated
     }
 
     var isUsingCustomServerURL: Bool {

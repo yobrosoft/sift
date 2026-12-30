@@ -281,6 +281,55 @@ final class FeedSourceTests: XCTestCase {
         XCTAssertEqual(store.feedSources(forUserID: userA).map(\.identifier), ["@channel"])
     }
 
+    func testUpdateSourceReplacesIdentifierAndRejectsDuplicates() throws {
+        let persistence = InMemorySettingsPersistence()
+        let store = SettingsStore(persistence: persistence)
+        let youtube = try store.addSource(kind: .youtube, identifier: "@mkbhd", forUserID: userA)
+        _ = try store.addSource(kind: .youtube, identifier: "@veritasium", forUserID: userA)
+
+        let updated = try store.updateSource(id: youtube.id, identifier: "  @MKBHD  ", forUserID: userA)
+        XCTAssertEqual(updated.identifier, "@MKBHD")
+        XCTAssertEqual(store.feedSources(forUserID: userA).map(\.identifier), ["@MKBHD", "@veritasium"])
+
+        XCTAssertThrowsError(try store.updateSource(id: youtube.id, identifier: "@veritasium", forUserID: userA)) { error in
+            XCTAssertEqual(error as? FeedSourceError, .duplicate)
+        }
+    }
+
+    @MainActor
+    func testDeletingOrEditingYouTubeSourceInvalidatesHandleCache() async throws {
+        let persistence = InMemorySettingsPersistence()
+        let secrets = InMemorySecretStore()
+        let store = SettingsStore(secrets: secrets, persistence: persistence)
+        let handleStore = InMemoryYouTubeHandleChannelIDStore()
+        handleStore.store(channelID: "UCBJycsmduvYEL83R_U4JriQ", forHandle: "@mkbhd")
+        handleStore.store(channelID: "UCXuqSBlHAE6Xw-yeJA0Tunw", forHandle: "@veritasium")
+
+        let model = AppModel(
+            settingsStore: store,
+            secrets: secrets,
+            session: MockURLProtocol.makeSession(),
+            youtubeHandleChannelIDStore: handleStore
+        )
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "token-a",
+            refreshToken: "refresh-a",
+            userID: userA
+        )
+
+        let mkbhd = try model.addSource(kind: .youtube, identifier: "@mkbhd")
+        let veritasium = try model.addSource(kind: .youtube, identifier: "@veritasium")
+        XCTAssertEqual(handleStore.channelID(forHandle: "@mkbhd"), "UCBJycsmduvYEL83R_U4JriQ")
+
+        _ = try model.updateSource(id: mkbhd.id, identifier: "@mkbhd2")
+        XCTAssertNil(handleStore.channelID(forHandle: "@mkbhd"))
+        XCTAssertEqual(handleStore.channelID(forHandle: "@veritasium"), "UCXuqSBlHAE6Xw-yeJA0Tunw")
+
+        model.deleteSource(id: veritasium.id)
+        XCTAssertNil(handleStore.channelID(forHandle: "@veritasium"))
+        XCTAssertEqual(model.feedSources.map(\.identifier), ["@mkbhd2"])
+    }
+
     @MainActor
     func testSignOutClearsInMemorySourcesAndSwitchingUsersIsolatesStorage() async throws {
         MockURLProtocol.setHandler { request in

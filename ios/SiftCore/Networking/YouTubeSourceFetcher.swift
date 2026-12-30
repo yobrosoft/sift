@@ -7,15 +7,15 @@ import FoundationXML
 #endif
 
 public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
-    /// Real `/@handle` pages are ~2.5 MB+, above the shared 2 MB HTML cap.
-    /// Keep a dedicated bounded cap so channel ID extraction can finish on Linux
-    /// (`URLSession.data`) and Apple (`URLSession.bytes`) without accepting unbounded HTML.
-    static let maxChannelHTMLBytes = 8_388_608
-
     private let session: URLSession
+    private let handleChannelIDStore: any YouTubeHandleChannelIDStoring
 
-    public init(session: URLSession = SourceHTTPSession.make()) {
+    public init(
+        session: URLSession = SourceHTTPSession.make(),
+        handleChannelIDStore: any YouTubeHandleChannelIDStoring = UserDefaultsYouTubeHandleChannelIDStore()
+    ) {
         self.session = session
+        self.handleChannelIDStore = handleChannelIDStore
     }
 
     public func fetchCandidates(for source: FeedSource, limit: Int) async throws -> [CandidatePost] {
@@ -24,21 +24,34 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
         }
 
         let clamped = SourceFetchLimits.clampedLimit(limit)
-        let channelID = try await resolveChannelID(from: source.identifier)
-        let feedURL = try Self.feedURL(channelID: channelID)
-        let data = try await SourceHTTPClient.get(
-            session: session,
-            url: feedURL,
-            accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-            maxBytes: SourceFetchLimits.maxXMLBytes
-        )
-        return try Self.parseFeed(data, sourceID: source.id, limit: clamped)
+        let resolved = try await resolveChannelIDTrackingCache(from: source.identifier)
+        do {
+            return try await fetchFeed(channelID: resolved.channelID, sourceID: source.id, limit: clamped)
+        } catch let error as SourceFetchError {
+            guard resolved.usedCache, case .httpStatus(404) = error else {
+                throw error
+            }
+            handleChannelIDStore.invalidate(handle: source.identifier)
+            let refreshed = try await resolveChannelID(from: source.identifier, bypassCache: true)
+            return try await fetchFeed(channelID: refreshed, sourceID: source.id, limit: clamped)
+        }
     }
 
     func resolveChannelID(from identifier: String) async throws -> String {
+        try await resolveChannelID(from: identifier, bypassCache: false)
+    }
+
+    func resolveChannelID(from identifier: String, bypassCache: Bool) async throws -> String {
+        try await resolveChannelIDTrackingCache(from: identifier, bypassCache: bypassCache).channelID
+    }
+
+    private func resolveChannelIDTrackingCache(
+        from identifier: String,
+        bypassCache: Bool = false
+    ) async throws -> (channelID: String, usedCache: Bool) {
         let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         if let channelID = Self.validatedChannelID(trimmed) {
-            return channelID
+            return (channelID, false)
         }
         guard trimmed.hasPrefix("@") else {
             throw SourceFetchError.unsupportedIdentifier
@@ -46,12 +59,15 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
         guard let handle = Self.sanitizedHandle(trimmed) else {
             throw SourceFetchError.invalidIdentifier
         }
+        if !bypassCache, let cached = handleChannelIDStore.channelID(forHandle: trimmed) {
+            return (cached, true)
+        }
         let pageURL = try Self.handlePageURL(handle: handle)
         let data = try await SourceHTTPClient.get(
             session: session,
             url: pageURL,
             accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
-            maxBytes: Self.maxChannelHTMLBytes
+            maxBytes: SourceFetchLimits.maxYouTubeHTMLBytes
         )
         guard let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
             throw SourceFetchError.decoding
@@ -59,7 +75,19 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
         guard let channelID = Self.extractChannelID(from: html) else {
             throw SourceFetchError.channelIDNotFound
         }
-        return channelID
+        handleChannelIDStore.store(channelID: channelID, forHandle: trimmed)
+        return (channelID, false)
+    }
+
+    private func fetchFeed(channelID: String, sourceID: UUID, limit: Int) async throws -> [CandidatePost] {
+        let feedURL = try Self.feedURL(channelID: channelID)
+        let data = try await SourceHTTPClient.get(
+            session: session,
+            url: feedURL,
+            accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+            maxBytes: SourceFetchLimits.maxXMLBytes
+        )
+        return try Self.parseFeed(data, sourceID: sourceID, limit: limit)
     }
 
     static func validatedChannelID(_ raw: String) -> String? {
