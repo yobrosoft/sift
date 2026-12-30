@@ -105,17 +105,78 @@ final class ExpansionLeadFetcherTests: XCTestCase {
     func testHandleCacheHitSkipsYouTubeHTMLDownload() async throws {
         handleStore.store(channelID: channelID, forHandle: "@mkbhd")
         MockURLProtocol.setHandler { _ in
-            XCTFail("cached YouTube handle pages must not download HTML")
+            XCTFail("cached YouTube identity resolution must not download HTML")
             return .init(status: 500, headers: [:], body: Data())
         }
 
-        let html = try await fetcher.fetchHTML(from: URL(string: "https://www.youtube.com/@mkbhd")!)
-        XCTAssertTrue(html.contains(channelID))
+        let identity = try await fetcher.resolveYouTubeIdentity(
+            for: URL(string: "https://www.youtube.com/@mkbhd")!
+        )
+        XCTAssertEqual(identity.handle, "@mkbhd")
+        XCTAssertEqual(identity.channelID, channelID)
         XCTAssertTrue(MockURLProtocol.recordedRequests.isEmpty)
 
         let resolved = try await fetcher.canonicalYouTubeChannelID(for: "@mkbhd")
         XCTAssertEqual(resolved, channelID)
         XCTAssertTrue(MockURLProtocol.recordedRequests.isEmpty)
+    }
+
+    func testFetchHTMLReturnsRealHTMLEvenWhenHandleIsCached() async throws {
+        handleStore.store(channelID: channelID, forHandle: "@mkbhd")
+        let realHTML = """
+        <html><head><title>MKBHD</title>
+        <link rel="canonical" href="https://www.youtube.com/@mkbhd">
+        </head><body>real channel page</body></html>
+        """
+        MockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.url?.path, "/@mkbhd")
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "text/html"],
+                body: Data(realHTML.utf8)
+            )
+        }
+
+        let html = try await fetcher.fetchHTML(from: URL(string: "https://www.youtube.com/@mkbhd")!)
+        XCTAssertEqual(html, realHTML)
+        XCTAssertTrue(html.contains("real channel page"))
+        XCTAssertFalse(html.contains("youtube.com/channel/\(channelID)"))
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
+    }
+
+    func testResolveYouTubeIdentityCacheMissFetchesHTMLAndPopulatesCache() async throws {
+        let realHTML = """
+        <html><head>
+        <link rel="canonical" href="https://www.youtube.com/channel/\(channelID)">
+        <link rel="canonical" href="https://www.youtube.com/@mkbhd">
+        </head></html>
+        """
+        MockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.url?.path, "/@mkbhd")
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "text/html"],
+                body: Data(realHTML.utf8)
+            )
+        }
+
+        let identity = try await fetcher.resolveYouTubeIdentity(
+            for: URL(string: "https://www.youtube.com/@mkbhd")!
+        )
+        XCTAssertEqual(identity.handle, "@mkbhd")
+        XCTAssertEqual(identity.channelID, channelID)
+        XCTAssertEqual(handleStore.channelID(forHandle: "@mkbhd"), channelID)
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
+
+        MockURLProtocol.setHandler { _ in
+            XCTFail("repeat identity resolution must use the handle cache")
+            return .init(status: 500, headers: [:], body: Data())
+        }
+        let cached = try await fetcher.resolveYouTubeIdentity(
+            for: URL(string: "https://www.youtube.com/@MKBHD")!
+        )
+        XCTAssertEqual(cached.channelID, channelID)
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
     }
 
     func testCanonicalHandleResolutionPopulatesCacheAndSkipsRepeatHTML() async throws {

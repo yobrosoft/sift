@@ -3,15 +3,53 @@ import Foundation
 import FoundationNetworking
 #endif
 
+/// Resolved YouTube channel identity from cache or a real HTML fetch.
+public struct YouTubeChannelIdentity: Equatable, Sendable {
+    public var handle: String?
+    public var channelID: String?
+
+    public init(handle: String? = nil, channelID: String? = nil) {
+        self.handle = handle
+        self.channelID = channelID
+    }
+
+    public var isEmpty: Bool {
+        handle == nil && channelID == nil
+    }
+}
+
 public protocol ExpansionLeadFetching: Sendable {
     func fetchCandidates(for lead: ExpansionLead, limit: Int) async throws -> [CandidatePost]
     func fetchHTML(from url: URL) async throws -> String
     func canonicalYouTubeChannelID(for identifier: String) async throws -> String?
+    func cachedYouTubeIdentity(for url: URL) -> YouTubeChannelIdentity?
+    func resolveYouTubeIdentity(for url: URL) async throws -> YouTubeChannelIdentity
 }
 
 extension ExpansionLeadFetching {
     public func canonicalYouTubeChannelID(for identifier: String) async throws -> String? {
         YouTubeSourceFetcher.validatedChannelID(identifier)
+    }
+
+    public func cachedYouTubeIdentity(for url: URL) -> YouTubeChannelIdentity? {
+        guard let channel = LeadExtractor.youtubeChannel(from: url),
+              let channelID = YouTubeSourceFetcher.validatedChannelID(channel)
+        else {
+            return nil
+        }
+        return YouTubeChannelIdentity(handle: nil, channelID: channelID)
+    }
+
+    public func resolveYouTubeIdentity(for url: URL) async throws -> YouTubeChannelIdentity {
+        if let cached = cachedYouTubeIdentity(for: url) {
+            return cached
+        }
+        let html = try await fetchHTML(from: url)
+        let parsed = LeadExtractor.youtubeIdentity(fromHTML: html)
+        let handle = parsed.handle ?? LeadExtractor.youtubeChannel(from: url).flatMap { value in
+            value.hasPrefix("@") ? value : nil
+        }
+        return YouTubeChannelIdentity(handle: handle, channelID: parsed.channelID)
     }
 }
 
@@ -33,12 +71,34 @@ public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
         try await youtube.resolveChannelID(from: identifier)
     }
 
-    public func fetchHTML(from url: URL) async throws -> String {
-        if let handle = Self.youtubeHandle(from: url),
-           let cached = handleChannelIDStore.channelID(forHandle: handle) {
-            return Self.cachedChannelHTML(handle: handle, channelID: cached)
+    public func cachedYouTubeIdentity(for url: URL) -> YouTubeChannelIdentity? {
+        guard let channel = LeadExtractor.youtubeChannel(from: url) else { return nil }
+        if let channelID = YouTubeSourceFetcher.validatedChannelID(channel) {
+            return YouTubeChannelIdentity(handle: nil, channelID: channelID)
+        }
+        if channel.hasPrefix("@"),
+           let cached = handleChannelIDStore.channelID(forHandle: channel) {
+            return YouTubeChannelIdentity(handle: channel, channelID: cached)
+        }
+        return nil
+    }
+
+    public func resolveYouTubeIdentity(for url: URL) async throws -> YouTubeChannelIdentity {
+        if let cached = cachedYouTubeIdentity(for: url) {
+            return cached
         }
 
+        let html = try await fetchHTML(from: url)
+        let parsed = LeadExtractor.youtubeIdentity(fromHTML: html)
+        let handle = parsed.handle ?? Self.youtubeHandle(from: url)
+        let channelID = parsed.channelID ?? YouTubeSourceFetcher.extractChannelID(from: html)
+        if let handle, let channelID {
+            handleChannelIDStore.store(channelID: channelID, forHandle: handle)
+        }
+        return YouTubeChannelIdentity(handle: handle, channelID: channelID)
+    }
+
+    public func fetchHTML(from url: URL) async throws -> String {
         let data = try await SourceHTTPClient.get(
             session: session,
             url: url,
@@ -74,16 +134,6 @@ public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
             return nil
         }
         return channel
-    }
-
-    private static func cachedChannelHTML(handle: String, channelID: String) -> String {
-        let sanitized = handle.hasPrefix("@") ? String(handle.dropFirst()) : handle
-        return """
-        <html><head>
-        <link rel="canonical" href="https://www.youtube.com/channel/\(channelID)">
-        <link rel="canonical" href="https://www.youtube.com/@\(sanitized)">
-        </head></html>
-        """
     }
 
     private func populateHandleCache(fromHTML html: String, pageURL: URL) {

@@ -35,7 +35,9 @@ public enum LeadExtractor: Sendable {
 
         if let html {
             let base = pageURL ?? post.url
-            if let feed = discoverFeedURL(in: html, pageURL: base) {
+            if LeadExtractor.youtubeChannel(from: base) == nil,
+               let feed = discoverFeedURL(in: html, pageURL: base),
+               !isYouTubeChannelFeed(feed) {
                 append(rssLead(feedURL: feed, post: post, now: now, weight: weight))
             }
             if let channel = youtubeChannel(fromHTML: html) {
@@ -43,6 +45,31 @@ public enum LeadExtractor: Sendable {
             }
         }
 
+        return found
+    }
+
+    /// Rebuilds expansion leads from a post plus page-derived feed and channel values.
+    public static func leads(
+        from post: Post,
+        discoveredFeedURL: URL?,
+        youtubeChannelFromPage: String?,
+        now: Date = Date(),
+        weight: Double = 0.70
+    ) -> [ExpansionLead] {
+        var found = leads(from: post, now: now, weight: weight)
+        var seen = Set(found.map(\.id))
+
+        func append(_ lead: ExpansionLead?) {
+            guard let lead, seen.insert(lead.id).inserted else { return }
+            found.append(lead)
+        }
+
+        if let discoveredFeedURL, !isYouTubeChannelFeed(discoveredFeedURL) {
+            append(rssLead(feedURL: discoveredFeedURL, post: post, now: now, weight: weight))
+        }
+        if let youtubeChannelFromPage {
+            append(youtubeLead(channel: youtubeChannelFromPage, post: post, now: now, weight: weight))
+        }
         return found
     }
 
@@ -69,6 +96,21 @@ public enum LeadExtractor: Sendable {
 
     public static func githubLeadID(ownerRepo: String) -> String {
         "github:\(ownerRepo.lowercased())"
+    }
+
+    static func isYouTubeChannelFeed(_ url: URL) -> Bool {
+        guard let safe = WebURL.httpURL(from: url),
+              let host = safe.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        else {
+            return false
+        }
+        var normalized = host
+        while normalized.hasSuffix(".") { normalized.removeLast() }
+        let youtubeHosts: Set<String> = [
+            "youtube.com", "www.youtube.com", "m.youtube.com",
+            "youtube-nocookie.com", "www.youtube-nocookie.com",
+        ]
+        return youtubeHosts.contains(normalized) && safe.path.lowercased().contains("/feeds/videos.xml")
     }
 
     public static func rssLeadID(feedURL: URL) -> String? {

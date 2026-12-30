@@ -135,6 +135,7 @@ final class AppModel {
     nonisolated let backgroundRefreshTaskBox = RefreshPollTaskBox()
     nonisolated let feedReloadTaskBox = FeedReloadTaskBox()
     nonisolated let leadTaskBox = LeadWorkTaskBox()
+    nonisolated let pageLeadFetchCoordinator = PageLeadFetchCoordinator()
     var refreshSnapshot: RefreshFeedSnapshot?
     var localPosts: [Post] = [] {
         didSet { refreshDismissalCanonicalKeyCache() }
@@ -213,6 +214,7 @@ final class AppModel {
         backgroundRefreshTaskBox.cancel()
         feedReloadTaskBox.cancel()
         leadTaskBox.cancel()
+        pageLeadFetchCoordinator.cancelAll()
     }
 
     var hasBackendURL: Bool { settings.isConfigured }
@@ -275,6 +277,7 @@ final class AppModel {
         pullRefreshTaskBox.cancel()
         feedReloadTaskBox.cancel()
         leadTaskBox.cancel()
+        pageLeadFetchCoordinator.cancelAll()
         cancelOnDeviceRefresh(clearStatus: true)
         cancelRefreshPollingAndClearLock()
         stopBackgroundRefreshLoop()
@@ -345,15 +348,22 @@ final class AppModel {
 }
 
 final class LeadWorkTaskBox: @unchecked Sendable {
+    /// Bound so rapid engagement cannot pile up unbounded unstructured tasks.
+    static let maxPending = 16
+
     private let lock = NSLock()
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var draining: [UUID: Task<Void, Never>] = [:]
+    private var order: [UUID] = []
     /// IDs whose tasks finished before `add` stored the handle.
     private var finishedIDs: Set<UUID> = []
+    /// IDs rejected before storage so completion does not leak into `finishedIDs`.
+    private var rejectedIDs: Set<UUID> = []
 
     var pendingCount: Int {
         lock.lock()
         defer { lock.unlock() }
-        return tasks.count
+        return tasks.count + draining.count
     }
 
     func add(_ operation: @escaping @Sendable () async -> Void) {
@@ -365,24 +375,49 @@ final class LeadWorkTaskBox: @unchecked Sendable {
         lock.lock()
         if finishedIDs.remove(id) != nil {
             lock.unlock()
+            task.cancel()
+            return
+        }
+        var overflow: Task<Void, Never>?
+        if tasks.count >= Self.maxPending, let oldest = order.first {
+            order.removeFirst()
+            if let evicted = tasks.removeValue(forKey: oldest) {
+                draining[oldest] = evicted
+                overflow = evicted
+            }
+        }
+        if draining.count > Self.maxPending {
+            rejectedIDs.insert(id)
+            lock.unlock()
+            overflow?.cancel()
+            task.cancel()
             return
         }
         tasks[id] = task
+        order.append(id)
         lock.unlock()
+        overflow?.cancel()
     }
 
     func cancel() {
         lock.lock()
-        let running = Array(tasks.values)
+        let running = Array(tasks.values) + Array(draining.values)
         tasks.removeAll()
+        draining.removeAll()
+        order.removeAll()
         finishedIDs.removeAll()
+        rejectedIDs.removeAll()
         lock.unlock()
         running.forEach { $0.cancel() }
     }
 
     private func remove(_ id: UUID) {
         lock.lock()
-        if tasks.removeValue(forKey: id) == nil {
+        if tasks.removeValue(forKey: id) != nil {
+            order.removeAll { $0 == id }
+        } else if draining.removeValue(forKey: id) != nil {
+            // Cancelled overflow finished draining.
+        } else if rejectedIDs.remove(id) == nil {
             finishedIDs.insert(id)
         }
         lock.unlock()
