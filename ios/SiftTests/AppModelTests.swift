@@ -801,7 +801,7 @@ final class AppModelTests: XCTestCase {
         await waitUntil { !model.isRefreshLocked }
 
         XCTAssertFalse(model.isRefreshLocked)
-        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertEqual(model.posts.map(\.id), ["existing", "fresh"])
         XCTAssertNil(model.refreshStatus)
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
     }
@@ -842,7 +842,7 @@ final class AppModelTests: XCTestCase {
         await model.refreshFeedFromPull()
 
         XCTAssertFalse(model.isRefreshLocked)
-        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertEqual(model.posts.map(\.id), ["existing", "fresh"])
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
     }
 
@@ -1079,7 +1079,7 @@ final class AppModelTests: XCTestCase {
         await model.requestRefresh()
 
         XCTAssertFalse(model.isRefreshLocked)
-        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertEqual(model.posts.map(\.id), ["existing", "fresh"])
         XCTAssertNil(model.refreshStatus)
     }
 
@@ -1146,7 +1146,7 @@ final class AppModelTests: XCTestCase {
         await loadMore.value
 
         XCTAssertFalse(model.isRefreshLocked)
-        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertEqual(model.posts.map(\.id), ["existing", "fresh"])
         XCTAssertFalse(model.posts.contains(where: { $0.id == "stale-more" }))
         XCTAssertNil(model.nextCursor)
         XCTAssertFalse(model.isLoadingMore)
@@ -1189,7 +1189,7 @@ final class AppModelTests: XCTestCase {
 
         feedIDs = ["fresh", "existing"]
         await model.loadFeed(reset: true)
-        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertEqual(model.posts.map(\.id), ["existing", "fresh"])
         XCTAssertTrue(model.isRefreshLocked)
 
         await model.requestRefresh()
@@ -1200,7 +1200,7 @@ final class AppModelTests: XCTestCase {
 
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
         XCTAssertFalse(model.isRefreshLocked)
-        XCTAssertEqual(model.posts.map(\.id), ["fresh", "existing"])
+        XCTAssertEqual(model.posts.map(\.id), ["existing", "fresh"])
     }
 
     func testSignOutDuringInFlightRefreshDoesNotRestoreRefreshingStatus() async throws {

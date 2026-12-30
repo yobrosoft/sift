@@ -543,12 +543,12 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         await model.requestRefresh()
 
         let localID = LocalPostID.make(for: candidate.url)
-        XCTAssertEqual(model.posts.map(\.id), ["kept", localID])
+        XCTAssertEqual(model.posts.map(\.id), [localID, "kept"])
 
         await model.loadFeed(reset: false)
-        XCTAssertEqual(model.posts.map(\.id), ["kept", "backend-local", "page-2-newer"])
+        XCTAssertEqual(model.posts.map(\.id), ["backend-local", "kept", "page-2-newer"])
         XCTAssertEqual(
-            LocalPostID.canonicalKey(for: model.posts[1].url),
+            LocalPostID.canonicalKey(for: model.posts[0].url),
             LocalPostID.canonicalKey(for: candidate.url)
         )
         XCTAssertFalse(model.posts.contains(where: { $0.id == localID }))
@@ -825,6 +825,161 @@ final class AppleIntelligenceRefreshTests: XCTestCase {
         let expected = LocalPostMerge.merge(backend: polledPage.posts, local: localPosts)
         XCTAssertEqual(model.posts.map(\.id), expected.map(\.id))
         XCTAssertEqual(MockURLProtocol.requestCount(path: "/v1/refresh"), 1)
+    }
+
+    func testOnDeviceRefreshPlacesNewlyCuratedOlderPublishedPostAtTop() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(
+                    feedJSON(
+                        posts: [
+                            (
+                                id: "existing",
+                                url: "https://example.com/existing",
+                                publishedAt: "2026-12-28T12:00:00Z"
+                            )
+                        ]
+                    ).utf8
+                )
+            )
+        }
+
+        let candidate = Self.candidate(
+            title: "Older HN story",
+            url: "https://example.com/older-hn",
+            publishedAt: Date(timeIntervalSince1970: 1_798_100_000)
+        )
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [candidate], errors: [])
+        )
+        let engine = MockDecisionEngine(
+            decisions: [CandidateDecision(candidate: candidate, keep: true, summary: "Older but newly curated.")]
+        )
+        let model = makeModel(fetcher: fetcher, engine: engine)
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        model.setDecisionModelMode(.appleIntelligence)
+        await model.loadFeed(reset: true)
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+        XCTAssertGreaterThan(model.posts[0].publishedAt, candidate.publishedAt!)
+
+        await model.requestRefresh()
+
+        let localID = LocalPostID.make(for: candidate.url)
+        XCTAssertEqual(model.posts.map(\.id), [localID, "existing"])
+        XCTAssertEqual(model.posts.first?.id, localID)
+        XCTAssertLessThan(model.posts[0].publishedAt, model.posts[1].publishedAt)
+        XCTAssertGreaterThan(model.posts[0].curatedAt, model.posts[1].curatedAt)
+        XCTAssertEqual(model.refreshStatus, "Updated with 1 new post via Apple Intelligence")
+    }
+
+    func testOnDeviceRefreshStatusCountsOnlyPostsVisibleForActiveFeedFilter() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(feedJSON(id: "existing", url: "https://example.com/existing").utf8)
+            )
+        }
+
+        let hnCandidate = CandidatePost(
+            platform: .hackernews,
+            title: "HN story",
+            url: URL(string: "https://example.com/hn-new")!,
+            author: "ada",
+            publishedAt: Date(timeIntervalSince1970: 1_798_100_000)
+        )
+        let ytCandidate = CandidatePost(
+            platform: .youtube,
+            title: "YouTube story",
+            url: URL(string: "https://example.com/yt-new")!,
+            author: "ada",
+            publishedAt: Date(timeIntervalSince1970: 1_798_100_100)
+        )
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [hnCandidate, ytCandidate], errors: [])
+        )
+        let engine = MockDecisionEngine(
+            decisions: [
+                CandidateDecision(candidate: hnCandidate, keep: true, summary: "HN summary."),
+                CandidateDecision(candidate: ytCandidate, keep: true, summary: "YouTube summary."),
+            ]
+        )
+        let model = makeModel(fetcher: fetcher, engine: engine)
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        try model.addSource(kind: .youtube, identifier: "@ada")
+        model.setDecisionModelMode(.appleIntelligence)
+        await model.loadFeed(reset: true)
+        model.setFeedFilter(.platform(.youtube))
+
+        await model.requestRefresh()
+
+        let hnID = LocalPostID.make(for: hnCandidate.url)
+        let ytID = LocalPostID.make(for: ytCandidate.url)
+        XCTAssertTrue(model.posts.contains(where: { $0.id == hnID }))
+        XCTAssertTrue(model.posts.contains(where: { $0.id == ytID }))
+        XCTAssertEqual(model.visiblePosts.map(\.id), [ytID])
+        XCTAssertEqual(model.refreshStatus, "Updated with 1 new post via Apple Intelligence")
+        XCTAssertFalse(model.visiblePosts.contains(where: { $0.id == hnID }))
+    }
+
+    func testOnDeviceRefreshSkipsPendingCandidatesAndReconcilesPendingAgainstPosts() async throws {
+        MockURLProtocol.setHandler { request in
+            if request.url?.path == "/v1/refresh" {
+                XCTFail("Apple Intelligence refresh must not call POST /v1/refresh")
+            }
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(feedJSON(id: "existing", url: "https://example.com/existing").utf8)
+            )
+        }
+
+        let pendingCandidate = Self.candidate(
+            title: "Already pending",
+            url: "https://example.com/already-pending"
+        )
+        let pendingPost = pendingCandidate.curatedPost(
+            summary: "Buffered earlier.",
+            curatedAt: Date(timeIntervalSince1970: 1_798_300_000)
+        )
+        let fetcher = MockFeedSourceFetcher(
+            result: FeedSourceFetchResult(candidates: [pendingCandidate], errors: [])
+        )
+        let engine = MockDecisionEngine(
+            decisions: [CandidateDecision(candidate: pendingCandidate, keep: true, summary: "Should not recurate.")]
+        )
+        let model = makeModel(fetcher: fetcher, engine: engine)
+        try await signIn(model)
+        try model.addSource(kind: .hackernews, identifier: "Top")
+        model.setDecisionModelMode(.appleIntelligence)
+        await model.loadFeed(reset: true)
+        model.pendingPosts = [pendingPost]
+
+        await model.requestRefresh()
+
+        let decideCount = await engine.decideCount
+        XCTAssertEqual(decideCount, 0)
+        XCTAssertEqual(model.posts.map(\.id), ["existing"])
+        XCTAssertEqual(model.pendingPosts.map(\.id), [pendingPost.id])
+        XCTAssertEqual(model.refreshStatus, "No new matching posts found.")
+
+        model.posts = [pendingPost] + model.posts
+        model.pendingPosts = [pendingPost]
+        await model.requestRefresh()
+
+        XCTAssertEqual(model.pendingPosts.map(\.id), [])
+        XCTAssertTrue(model.posts.contains(where: { $0.id == pendingPost.id }))
+        XCTAssertEqual(model.refreshStatus, "No new matching posts found.")
     }
 
     func testExternalModeStillPostsBackendRefresh() async throws {

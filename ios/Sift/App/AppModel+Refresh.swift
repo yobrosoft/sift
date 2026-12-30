@@ -131,6 +131,7 @@ extension AppModel {
         }
         let refreshAlreadyLocked = isRefreshLocked
         await loadFeed(reset: true)
+        applyPendingPosts()
         await loadInstructions()
         // Finish the pull gesture after the cached feed reload; curate in the background.
         if !refreshAlreadyLocked, !isRefreshLocked {
@@ -263,7 +264,7 @@ extension AppModel {
         )
 
         var existingKeys = Set(
-            (posts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
+            (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
         )
         existingKeys.formUnion(dismissedCanonicalURLs)
         let unseenCandidates = DecisionPromptBuilder.boundedCandidates(
@@ -272,6 +273,9 @@ extension AppModel {
         )
 
         if unseenCandidates.isEmpty {
+            pendingPosts = excludingDismissedPosts(
+                PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+            )
             if fetchResult.candidates.isEmpty, !fetchResult.errors.isEmpty {
                 bannerError = Self.onDeviceFetchFailureMessage(fetchResult.errors)
                 refreshStatus = xSourceNotice
@@ -326,12 +330,7 @@ extension AppModel {
             }
             newPosts.append(post)
         }
-        newPosts.sort { lhs, rhs in
-            if lhs.publishedAt != rhs.publishedAt {
-                return lhs.publishedAt > rhs.publishedAt
-            }
-            return lhs.id < rhs.id
-        }
+        newPosts = LocalPostMerge.sortedForFeed(newPosts)
 
         if !newPosts.isEmpty {
             localPosts = Array((newPosts + localPosts).prefix(DecisionEngineLimits.maxLocalPosts))
@@ -340,16 +339,22 @@ extension AppModel {
             feedState = .loaded
             awaitingFirstCuration = false
         }
+        pendingPosts = excludingDismissedPosts(
+            PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+        )
         feedGeneration += 1
         isLoadingMore = false
 
+        let visibleNewCount = newPosts.filter { post in
+            visiblePosts.contains(where: { $0.id == post.id })
+        }.count
         let baseStatus: String
-        if newPosts.isEmpty {
+        if visibleNewCount == 0 {
             baseStatus = "No new matching posts found."
-        } else if newPosts.count == 1 {
+        } else if visibleNewCount == 1 {
             baseStatus = "Updated with 1 new post via Apple Intelligence"
         } else {
-            baseStatus = "Updated with \(newPosts.count) new posts via Apple Intelligence"
+            baseStatus = "Updated with \(visibleNewCount) new posts via Apple Intelligence"
         }
         refreshStatus = Self.statusWithPartialFetchNote(
             baseStatus,

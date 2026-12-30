@@ -74,11 +74,15 @@ def keys_of(posts: list[dict]) -> list[str]:
 
 def chrono_sorted(posts: list[dict]) -> bool:
     for left, right in zip(posts, posts[1:]):
+        if left["curated_at_ns"] < right["curated_at_ns"]:
+            return False
+        if left["curated_at_ns"] != right["curated_at_ns"]:
+            continue
         if left["published_at_ns"] < right["published_at_ns"]:
             return False
         if (
             left["published_at_ns"] == right["published_at_ns"]
-            and left["curated_at_ns"] < right["curated_at_ns"]
+            and left["id"] > right["id"]
         ):
             return False
     return True
@@ -109,7 +113,7 @@ def check_swift_merge_cases(oracle: Oracle) -> None:
         ],
         "local": [post("local-old", "https://example.com/local-old", 100, 400)],
     })
-    expect(ids_of(merged["posts"]) == ["backend-new", "local-old", "backend-old"], f"newer backend order: {merged}")
+    expect(ids_of(merged["posts"]) == ["local-old", "backend-new", "backend-old"], f"newer curated local order: {merged}")
 
     merged = oracle.call({
         "op": "merge",
@@ -120,6 +124,16 @@ def check_swift_merge_cases(oracle: Oracle) -> None:
         "local": [post("local-new", "https://example.com/local-new", 300, 400)],
     })
     expect(ids_of(merged["posts"]) == ["local-new", "backend-new", "backend-old"], f"newer local order: {merged}")
+
+    merged = oracle.call({
+        "op": "merge",
+        "backend": [post("backend-newer-published", "https://example.com/backend-newer-published", 800, 200)],
+        "local": [post("local-newly-curated", "https://example.com/local-newly-curated", 50, 900)],
+    })
+    expect(
+        ids_of(merged["posts"]) == ["local-newly-curated", "backend-newer-published"],
+        f"newly curated older publishedAt lands first: {merged}",
+    )
 
     merged = oracle.call({
         "op": "merge",
@@ -139,7 +153,7 @@ def check_swift_merge_cases(oracle: Oracle) -> None:
             "local-same-curated",
             "backend-older-curated",
         ],
-        f"curated/original-order tie break: {merged}",
+        f"curated/id tie break: {merged}",
     )
 
     merged = oracle.call({
@@ -314,6 +328,18 @@ def check_dedup_sort_properties(oracle: Oracle) -> None:
     sorted_posts = oracle.call({"op": "sort", "posts": posts})
     expect(chrono_sorted(sorted_posts["posts"]), f"sort chrono: {sorted_posts}")
     expect(sorted_posts["posts"][0]["id"] == "a" and sorted_posts["posts"][1]["id"] == "b", f"sort newest: {sorted_posts}")
+
+    older_published_newer_curated = oracle.call({
+        "op": "sort",
+        "posts": [
+            post("newer-published", "https://example.com/newer-published", 90, 10),
+            post("newly-curated", "https://example.com/newly-curated", 10, 90),
+        ],
+    })
+    expect(
+        ids_of(older_published_newer_curated["posts"]) == ["newly-curated", "newer-published"],
+        f"newly curated older publishedAt sorts first: {older_published_newer_curated}",
+    )
     again = oracle.call({"op": "sort", "posts": posts})
     expect(ids_of(again["posts"]) == ids_of(sorted_posts["posts"]), "sort must be deterministic")
 

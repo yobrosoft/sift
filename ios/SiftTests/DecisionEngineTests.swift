@@ -571,7 +571,7 @@ final class LocalPostMergeTests: XCTestCase {
             backend: [newerBackend, olderBackend],
             local: [olderLocal]
         )
-        XCTAssertEqual(merged.map(\.id), ["backend-new", "local-old", "backend-old"])
+        XCTAssertEqual(merged.map(\.id), ["local-old", "backend-new", "backend-old"])
     }
 
     func testMergeInterleavesNewerLocalAheadOfOlderBackend() {
@@ -634,6 +634,31 @@ final class LocalPostMergeTests: XCTestCase {
         )
     }
 
+    func testMergePlacesNewlyCuratedOlderPublishedAtPostAtTop() {
+        let newlyCurated = Self.post(
+            id: "local-newly-curated",
+            url: "https://example.com/local-newly-curated",
+            publishedAt: Self.t(50),
+            curatedAt: Self.t(900)
+        )
+        let newerPublishedBackend = Self.post(
+            id: "backend-newer-published",
+            url: "https://example.com/backend-newer-published",
+            publishedAt: Self.t(800),
+            curatedAt: Self.t(200)
+        )
+
+        let merged = LocalPostMerge.merge(
+            backend: [newerPublishedBackend],
+            local: [newlyCurated]
+        )
+        XCTAssertEqual(merged.map(\.id), ["local-newly-curated", "backend-newer-published"])
+        XCTAssertEqual(
+            LocalPostMerge.sortedForFeed([newerPublishedBackend, newlyCurated]).map(\.id),
+            ["local-newly-curated", "backend-newer-published"]
+        )
+    }
+
     func testMergeOrdersTwoFilledMissingPublishedAtPostsDeterministically() {
         let earlier = CandidatePost(
             platform: .hackernews,
@@ -664,13 +689,14 @@ final class LocalPostMergeTests: XCTestCase {
         XCTAssertEqual(later.publishedAt, later.curatedAt)
         XCTAssertEqual(sameTimeA.publishedAt, sameTimeB.publishedAt)
 
+        let sameTimeIDs = [sameTimeA.id, sameTimeB.id].sorted()
         let merged = LocalPostMerge.merge(
             backend: [earlier, sameTimeA],
             local: [later, sameTimeB]
         )
         XCTAssertEqual(
             merged.map(\.id),
-            [later.id, sameTimeA.id, sameTimeB.id, earlier.id]
+            [later.id] + sameTimeIDs + [earlier.id]
         )
 
         let reversed = LocalPostMerge.merge(
@@ -679,11 +705,11 @@ final class LocalPostMergeTests: XCTestCase {
         )
         XCTAssertEqual(
             reversed.map(\.id),
-            [later.id, sameTimeA.id, sameTimeB.id, earlier.id]
+            [later.id] + sameTimeIDs + [earlier.id]
         )
     }
 
-    func testMergeBreaksEqualPublishedAtByCuratedAtThenOriginalOrder() {
+    func testMergeBreaksEqualCuratedAtByPublishedAtThenID() {
         let published = Self.t(300)
         let olderCuratedBackend = Self.post(
             id: "backend-older-curated",

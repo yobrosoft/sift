@@ -147,6 +147,16 @@ final class MockURLProtocol: URLProtocol {
             return
         }
 
+        #if canImport(FoundationNetworking)
+        // Linux FoundationNetworking `session.data(for:)` keeps only the first
+        // URLProtocol chunk, so deliver the full body in one callback.
+        if !isStopped {
+            client?.urlProtocol(self, didLoad: body)
+            Self.recordDeliveredBytes(body.count)
+        }
+        return
+        #endif
+
         var offset = 0
         while offset < body.count {
             if isStopped { return }

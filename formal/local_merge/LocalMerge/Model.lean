@@ -1,6 +1,6 @@
 /-
-iOS `LocalPostMerge` model: backend+local merge, URL/ID dedup, chronological
-sort, platform filtering, offset pagination, and the 200-post local cap.
+iOS `LocalPostMerge` model: backend+local merge, URL/ID dedup, curated-at
+feed sort, platform filtering, offset pagination, and the 200-post local cap.
 
 Semantics match `ios/SiftCore/Decision/PostDecisionEngine.swift`,
 `FeedFilter.swift`, `FeedPagination.swift`, and the `maxLocalPosts` prefix
@@ -10,8 +10,8 @@ used by `AppModel` / `SettingsStore`.
   canonical URL are unseen. Locals that collide with a backend id or key,
   or with an earlier kept local, are dropped. Backend is not internally
   deduplicated.
-- Sort is newest first by `publishedAt`, then `curatedAt`, then original
-  relative order in the unsorted merged list.
+- Sort is newest first by `curatedAt`, then `publishedAt`, then `id`
+  ascending, then original relative order in the unsorted merged list.
 - `appending` preserves existing order; a backend post replaces a matching
   `local-` post in place. Lookup is `indexByID[id] ?? indexByKey[key]`,
   and dictionaries keep the last index when duplicates exist.
@@ -132,13 +132,16 @@ structure Ranked where
 def rankedPosts (posts : List Post) : List Ranked :=
   posts.zipIdx.map fun pair => { post := pair.1, offset := pair.2 }
 
-/-- Newest first by `publishedAt`, then `curatedAt`, then original offset. -/
+/-- Newest first by `curatedAt`, then `publishedAt`, then `id` ascending, then original offset. -/
 def mergeBefore (a b : Ranked) : Bool :=
   decide (
-    a.post.publishedAt > b.post.publishedAt ∨
-    (a.post.publishedAt = b.post.publishedAt ∧ a.post.curatedAt > b.post.curatedAt) ∨
-    (a.post.publishedAt = b.post.publishedAt ∧
-      a.post.curatedAt = b.post.curatedAt ∧ a.offset < b.offset))
+    a.post.curatedAt > b.post.curatedAt ∨
+    (a.post.curatedAt = b.post.curatedAt ∧ a.post.publishedAt > b.post.publishedAt) ∨
+    (a.post.curatedAt = b.post.curatedAt ∧
+      a.post.publishedAt = b.post.publishedAt ∧ a.post.id < b.post.id) ∨
+    (a.post.curatedAt = b.post.curatedAt ∧
+      a.post.publishedAt = b.post.publishedAt ∧
+      a.post.id = b.post.id ∧ a.offset < b.offset))
 
 /-- Total `≤` used by `mergeSort`: `a` is not strictly after `b`. -/
 def mergeLe (a b : Ranked) : Bool :=
@@ -150,16 +153,18 @@ def sortRanked (posts : List Post) : List Ranked :=
 def sortPosts (posts : List Post) : List Post :=
   (sortRanked posts).map (·.post)
 
-/-- Chronological order on posts, ignoring the original-offset tie-breaker. -/
+/-- Feed order on posts, ignoring the original-offset tie-breaker. -/
 def chronoBefore (a b : Post) : Bool :=
   decide (
-    a.publishedAt > b.publishedAt ∨
-    (a.publishedAt = b.publishedAt ∧ a.curatedAt > b.curatedAt))
+    a.curatedAt > b.curatedAt ∨
+    (a.curatedAt = b.curatedAt ∧ a.publishedAt > b.publishedAt) ∨
+    (a.curatedAt = b.curatedAt ∧ a.publishedAt = b.publishedAt ∧ a.id < b.id))
 
 def chronoLe (a b : Post) : Bool :=
   decide (
-    a.publishedAt > b.publishedAt ∨
-    (a.publishedAt = b.publishedAt ∧ a.curatedAt ≥ b.curatedAt))
+    a.curatedAt > b.curatedAt ∨
+    (a.curatedAt = b.curatedAt ∧ a.publishedAt > b.publishedAt) ∨
+    (a.curatedAt = b.curatedAt ∧ a.publishedAt = b.publishedAt ∧ a.id ≤ b.id))
 
 def merge (backend locals : List Post) : List Post :=
   sortPosts (mergeUnsorted backend locals)
