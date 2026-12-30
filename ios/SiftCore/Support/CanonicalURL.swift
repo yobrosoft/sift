@@ -39,6 +39,12 @@ public enum CanonicalURL {
         var path = components.path
         var items = components.queryItems ?? []
         (host, path, items) = rewritePlatform(host: host, path: path, queryItems: items)
+        (components.scheme, path) = rewriteXStatus(
+            scheme: scheme,
+            host: host,
+            port: components.port,
+            path: path
+        )
         components.host = host
 
         if path.count > 1, path.hasSuffix("/") {
@@ -114,5 +120,53 @@ public enum CanonicalURL {
         }
 
         return (host, path, items)
+    }
+
+    /// Collapse X/Twitter status URLs onto `https://x.com/i/status/<id>` so
+    /// `/<handle>/status/<id>`, `/i/status/<id>`, and `/i/web/status/<id>` share a key.
+    /// A remaining non-default port leaves the URL unchanged.
+    private static func rewriteXStatus(
+        scheme: String,
+        host: String,
+        port: Int?,
+        path: String
+    ) -> (String, String) {
+        guard host == "x.com", port == nil, let id = xStatusID(path) else {
+            return (scheme, path)
+        }
+        return ("https", "/i/status/\(id)")
+    }
+
+    private static func xStatusID(_ path: String) -> String? {
+        var normalized = path.isEmpty ? "/" : path
+        while normalized.count > 1, normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        guard normalized.hasPrefix("/") else { return nil }
+        let parts = normalized.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        switch parts.count {
+        case 3:
+            if !parts[0].isEmpty, parts[1].lowercased() == "status", isTweetID(parts[2]) {
+                return parts[2]
+            }
+        case 4:
+            if parts[0].lowercased() == "i",
+               parts[1].lowercased() == "web",
+               parts[2].lowercased() == "status",
+               isTweetID(parts[3]) {
+                return parts[3]
+            }
+        default:
+            break
+        }
+        return nil
+    }
+
+    /// Non-empty ASCII digit string whose length fits a uint64 snowflake id.
+    private static func isTweetID(_ id: String) -> Bool {
+        guard !id.isEmpty, id.count <= 20 else { return false }
+        return id.unicodeScalars.allSatisfy { scalar in
+            scalar.value >= 48 && scalar.value <= 57
+        }
     }
 }

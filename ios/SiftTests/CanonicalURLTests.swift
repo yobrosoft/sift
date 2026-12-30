@@ -15,7 +15,18 @@ final class CanonicalURLTests: XCTestCase {
         let canonical = CanonicalURL.key(for: URL(string: "https://x.com/joel/status/99")!)
         XCTAssertEqual(canonical, CanonicalURL.key(for: URL(string: "https://twitter.com/joel/status/99/")!))
         XCTAssertEqual(canonical, CanonicalURL.key(for: URL(string: "https://www.twitter.com/joel/status/99?s=20&t=sharetoken")!))
-        XCTAssertEqual(canonical, "https://x.com/joel/status/99")
+        XCTAssertEqual(canonical, CanonicalURL.key(for: URL(string: "https://x.com/i/status/99")!))
+        XCTAssertEqual(canonical, CanonicalURL.key(for: URL(string: "https://mobile.x.com/i/web/status/99")!))
+        XCTAssertEqual(canonical, "https://x.com/i/status/99")
+    }
+
+    func testXStatusCanonicalizationLeavesNonMatchingURLsUntouched() {
+        XCTAssertEqual(CanonicalURL.key(for: URL(string: "https://x.com/jack")!), "https://x.com/jack")
+        XCTAssertEqual(CanonicalURL.key(for: URL(string: "https://x.com/i/status/abc")!), "https://x.com/i/status/abc")
+        XCTAssertEqual(CanonicalURL.key(for: URL(string: "https://x.com/jack/status/20/photo/1")!), "https://x.com/jack/status/20/photo/1")
+        XCTAssertEqual(CanonicalURL.key(for: URL(string: "https://api.x.com/2/status/20")!), "https://api.x.com/2/status/20")
+        XCTAssertEqual(CanonicalURL.key(for: URL(string: "https://notx.com/jack/status/20")!), "https://notx.com/jack/status/20")
+        XCTAssertEqual(CanonicalURL.key(for: URL(string: "https://x.com:8080/jack/status/20")!), "https://x.com:8080/jack/status/20")
     }
 
     func testTrailingDotHostAndTrackingParamsAreNormalized() {
@@ -34,6 +45,12 @@ final class CanonicalURLTests: XCTestCase {
                 CanonicalURL.key(for: url),
                 testCase.canonical,
                 "\(testCase.category): \(testCase.name)"
+            )
+            let canonicalURL = try XCTUnwrap(URL(string: testCase.canonical), testCase.name)
+            XCTAssertEqual(
+                CanonicalURL.key(for: canonicalURL),
+                testCase.canonical,
+                "idempotence \(testCase.category): \(testCase.name)"
             )
         }
     }

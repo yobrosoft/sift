@@ -27,14 +27,49 @@ func TestCanonicalize(t *testing.T) {
 			want: "https://example.com/a?a=1&b=2",
 		},
 		{
-			name: "rewrites twitter hosts to x.com",
+			name: "rewrites twitter hosts to x.com status id",
 			in:   "https://twitter.com/joel/status/1/",
-			want: "https://x.com/joel/status/1",
+			want: "https://x.com/i/status/1",
 		},
 		{
-			name: "strips x.com share params",
+			name: "strips x.com share params and canonicalizes status id",
 			in:   "https://x.com/joel/status/99?s=20&t=sharetoken",
-			want: "https://x.com/joel/status/99",
+			want: "https://x.com/i/status/99",
+		},
+		{
+			name: "rewrites i/status fallback to the same status key",
+			in:   "https://x.com/i/status/99",
+			want: "https://x.com/i/status/99",
+		},
+		{
+			name: "rewrites i/web/status links",
+			in:   "https://mobile.twitter.com/i/web/status/99/",
+			want: "https://x.com/i/status/99",
+		},
+		{
+			name: "rewrites http x status urls to https",
+			in:   "http://www.x.com/joel/status/99",
+			want: "https://x.com/i/status/99",
+		},
+		{
+			name: "leaves x profile urls unchanged",
+			in:   "https://x.com/jack",
+			want: "https://x.com/jack",
+		},
+		{
+			name: "leaves non-numeric status ids unchanged",
+			in:   "https://x.com/i/status/abc",
+			want: "https://x.com/i/status/abc",
+		},
+		{
+			name: "leaves status subpaths unchanged",
+			in:   "https://x.com/jack/status/20/photo/1",
+			want: "https://x.com/jack/status/20/photo/1",
+		},
+		{
+			name: "leaves custom x.com ports unchanged",
+			in:   "https://x.com:8080/jack/status/20",
+			want: "https://x.com:8080/jack/status/20",
 		},
 		{
 			name: "percent-decodes slash in path",
@@ -124,8 +159,15 @@ func TestIDStableForEquivalentURLs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a != b {
-		t.Fatalf("canonical urls differ: %q vs %q", a, b)
+	c, err := Canonicalize("https://x.com/i/status/99")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a != b || a != c {
+		t.Fatalf("canonical urls differ: %q vs %q vs %q", a, b, c)
+	}
+	if a != "https://x.com/i/status/99" {
+		t.Fatalf("canonical url = %q, want https://x.com/i/status/99", a)
 	}
 	if ID(a) != ID(b) {
 		t.Fatal("equivalent urls produced different ids")
@@ -191,6 +233,13 @@ func TestCanonicalizeSharedFixture(t *testing.T) {
 			}
 			if got != tc.Canonical {
 				t.Fatalf("Canonicalize(%q) = %q, want %q", tc.Input, got, tc.Canonical)
+			}
+			again, err := Canonicalize(got)
+			if err != nil {
+				t.Fatalf("Canonicalize(%q) idempotence error: %v", got, err)
+			}
+			if again != got {
+				t.Fatalf("Canonicalize not idempotent for %q: %q then %q", tc.Input, got, again)
 			}
 		})
 	}
