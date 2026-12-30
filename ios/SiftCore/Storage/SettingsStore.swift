@@ -388,8 +388,10 @@ public final class SettingsStore: @unchecked Sendable {
         var dismissedCanonicalURLs: [String] = []
         for raw in snapshot.dismissedCanonicalURLs {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seenCanonicalURLs.insert(trimmed).inserted else { continue }
-            dismissedCanonicalURLs.append(trimmed)
+            guard !trimmed.isEmpty else { continue }
+            let key = recanonicalizedDismissedURL(trimmed)
+            guard seenCanonicalURLs.insert(key).inserted else { continue }
+            dismissedCanonicalURLs.append(key)
         }
         dismissedCanonicalURLs = Array(dismissedCanonicalURLs.suffix(EngagementLimits.maxDismissedCanonicalURLs))
         let dismissedLeadIDs = Array(ledger.dismissedIDs).sorted()
@@ -402,6 +404,16 @@ public final class SettingsStore: @unchecked Sendable {
             youtubeChannelAliases: ledger.youtubeChannelAliases,
             schedulerPreset: snapshot.schedulerPreset
         )
+    }
+
+    /// Re-run URL canonicalization on persisted dismissal keys so upgrades pick
+    /// up new rules such as X status URLs collapsing onto `/i/status/<id>`.
+    /// Non-canonicalizable values are kept as stored.
+    private static func recanonicalizedDismissedURL(_ raw: String) -> String {
+        guard let url = URL(string: raw), let canonical = CanonicalURL.key(for: url) else {
+            return raw
+        }
+        return canonical
     }
 
     @discardableResult

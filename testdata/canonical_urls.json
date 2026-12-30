@@ -281,19 +281,241 @@
       "name": "folds twitter host and trailing slash",
       "category": "platform",
       "input": "https://twitter.com/joel/status/1/",
-      "canonical": "https://x.com/joel/status/1"
+      "canonical": "https://x.com/i/status/1"
     },
     {
       "name": "drops x.com share params",
       "category": "platform",
       "input": "https://x.com/joel/status/99?s=20&t=sharetoken",
-      "canonical": "https://x.com/joel/status/99"
+      "canonical": "https://x.com/i/status/99"
     },
     {
       "name": "folds mobile twitter host",
       "category": "platform",
       "input": "https://mobile.twitter.com/joel/status/99/",
-      "canonical": "https://x.com/joel/status/99"
+      "canonical": "https://x.com/i/status/99"
+    },
+    {
+      "name": "canonicalizes x.com handle status urls by tweet id",
+      "category": "x-status",
+      "input": "https://x.com/jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "canonicalizes www.x.com handle status urls",
+      "category": "x-status",
+      "input": "https://www.x.com/jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "canonicalizes mobile.x.com handle status urls",
+      "category": "x-status",
+      "input": "https://mobile.x.com/jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "canonicalizes twitter.com handle status urls",
+      "category": "x-status",
+      "input": "https://twitter.com/jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "canonicalizes www.twitter.com handle status urls",
+      "category": "x-status",
+      "input": "https://www.twitter.com/jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "canonicalizes mobile.twitter.com handle status urls",
+      "category": "x-status",
+      "input": "https://mobile.twitter.com/jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "keeps i/status urls on the tweet-id key",
+      "category": "x-status",
+      "input": "https://x.com/i/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "canonicalizes i/web/status urls by tweet id",
+      "category": "x-status",
+      "input": "https://x.com/i/web/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "rewrites http x status urls to https",
+      "category": "x-status",
+      "input": "http://x.com/jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "rewrites http twitter i/status urls to https",
+      "category": "x-status",
+      "input": "http://twitter.com/i/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "matches mixed-case x host and status segment",
+      "category": "x-status",
+      "input": "HTTPS://X.COM/Jack/STATUS/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "matches mixed-case i/web/status segments",
+      "category": "x-status",
+      "input": "https://Twitter.COM/I/Web/Status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "strips trailing slash on x status urls",
+      "category": "x-status",
+      "input": "https://x.com/jack/status/20/",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "drops tracking and share params on x status urls",
+      "category": "x-status",
+      "input": "https://x.com/jack/status/20/?utm_source=share&s=20&t=sharetoken",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "keeps non-tracking query params on x status urls",
+      "category": "x-status",
+      "input": "https://x.com/jack/status/20?foo=1&s=20",
+      "canonical": "https://x.com/i/status/20?foo=1"
+    },
+    {
+      "name": "strips fragments on x status urls",
+      "category": "x-status",
+      "input": "https://x.com/jack/status/20#frag",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "rewrites default https port on x status urls",
+      "category": "x-status",
+      "input": "https://x.com:443/jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "rewrites default http port on x status urls",
+      "category": "x-status",
+      "input": "http://x.com:80/jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "treats empty port as absent on x status urls",
+      "category": "x-status",
+      "input": "https://x.com:/jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "strips trailing host dot on x status urls",
+      "category": "x-status",
+      "input": "https://x.com./jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "is idempotent for canonical x status urls",
+      "category": "x-status",
+      "input": "https://x.com/i/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "leaves x profile urls untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/jack",
+      "canonical": "https://x.com/jack"
+    },
+    {
+      "name": "leaves non-numeric status ids untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/i/status/abc",
+      "canonical": "https://x.com/i/status/abc"
+    },
+    {
+      "name": "leaves empty status ids untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/i/status/",
+      "canonical": "https://x.com/i/status"
+    },
+    {
+      "name": "leaves status subpaths untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/jack/status/20/photo/1",
+      "canonical": "https://x.com/jack/status/20/photo/1"
+    },
+    {
+      "name": "leaves api.x.com status-like paths untouched",
+      "category": "x-status-edge",
+      "input": "https://api.x.com/2/status/20",
+      "canonical": "https://api.x.com/2/status/20"
+    },
+    {
+      "name": "leaves suffix-trap hosts untouched",
+      "category": "x-status-edge",
+      "input": "https://notx.com/jack/status/20",
+      "canonical": "https://notx.com/jack/status/20"
+    },
+    {
+      "name": "leaves custom x.com ports untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com:8080/jack/status/20",
+      "canonical": "https://x.com:8080/jack/status/20"
+    },
+    {
+      "name": "leaves overlong status ids untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/jack/status/123456789012345678901",
+      "canonical": "https://x.com/jack/status/123456789012345678901"
+    },
+    {
+      "name": "does not treat unicode long s as status",
+      "category": "x-status-edge",
+      "input": "https://x.com/jack/%C5%BFtatus/20",
+      "canonical": "https://x.com/jack/%C5%BFtatus/20"
+    },
+    {
+      "name": "rewrites combining-mark handle status urls by tweet id",
+      "category": "x-status-edge",
+      "input": "https://x.com/%CC%81jack/status/20",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "leaves unicode digit status ids untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/jack/status/%D9%A1%D9%A2",
+      "canonical": "https://x.com/jack/status/%D9%A1%D9%A2"
+    },
+    {
+      "name": "leaves double leading slash status paths untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com//jack/status/20",
+      "canonical": "https://x.com//jack/status/20"
+    },
+    {
+      "name": "strips trailing slash on i/web/status urls",
+      "category": "x-status-edge",
+      "input": "https://x.com/i/web/status/20/",
+      "canonical": "https://x.com/i/status/20"
+    },
+    {
+      "name": "leaves http urls with https default port untouched",
+      "category": "x-status-edge",
+      "input": "http://x.com:443/jack/status/20",
+      "canonical": "http://x.com:443/jack/status/20"
+    },
+    {
+      "name": "leaves status urls missing a handle untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/status/20",
+      "canonical": "https://x.com/status/20"
+    },
+    {
+      "name": "leaves extra status path segments untouched",
+      "category": "x-status-edge",
+      "input": "https://x.com/a/b/status/20",
+      "canonical": "https://x.com/a/b/status/20"
     }
   ]
 }

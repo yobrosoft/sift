@@ -213,7 +213,7 @@ func (p *probeClient) expectUnauthorized(name, endpoint string, res httpResult, 
 
 func (p *probeClient) checkCanonicalDedupe() checkResult {
 	statusID := p.runID
-	canonical := "https://x.com/siftprobe/status/" + statusID
+	canonical := "https://x.com/i/status/" + statusID
 	variants := []string{
 		"https://twitter.com/siftprobe/status/" + statusID + "?s=20",
 		"https://x.com/siftprobe/status/" + statusID + "?s=20&t=sharetoken",

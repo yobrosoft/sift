@@ -3,7 +3,7 @@
 {"request":{"op":"canonical_key","url":"https://www.youtube.com/watch?v=abc123"},"expect":{"ok":true,"canonical_key":"https://youtube.com/watch?v=abc123"}}
 {"request":{"op":"canonical_key","url":"https://youtu.be/abc123?si=sharetoken"},"expect":{"ok":true,"canonical_key":"https://youtube.com/watch?v=abc123"}}
 {"request":{"op":"canonical_key","url":"https://m.youtube.com/shorts/abc123?feature=share"},"expect":{"ok":true,"canonical_key":"https://youtube.com/watch?v=abc123"}}
-{"request":{"op":"canonical_key","url":"https://www.twitter.com/joel/status/99?s=20&t=sharetoken"},"expect":{"ok":true,"canonical_key":"https://x.com/joel/status/99"}}
+{"request":{"op":"canonical_key","url":"https://www.twitter.com/joel/status/99?s=20&t=sharetoken"},"expect":{"ok":true,"canonical_key":"https://x.com/i/status/99"}}
 {"request":{"op":"canonical_key","url":"HTTPS://Example.COM./Path/?utm_source=hn&b=2&a=1#frag"},"expect":{"ok":true,"canonical_key":"https://example.com/Path?a=1&b=2"}}
 {"request":{"op":"canonical_key","url":"https://example.com/a%2Fb"},"expect":{"ok":true,"canonical_key":"https://example.com/a/b"}}
 {"request":{"op":"canonical_key","url":"https://example.com/?q=%41"},"expect":{"ok":true,"canonical_key":"https://example.com/?q=A"}}

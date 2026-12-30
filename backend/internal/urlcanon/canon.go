@@ -83,6 +83,7 @@ func Canonicalize(raw string) (string, error) {
 	}
 
 	host, path, query := rewritePlatform(host, u.Path, query)
+	scheme, path = rewriteXStatus(scheme, host, port, path)
 	path = encodePath(cleanPath(path))
 	encodedQuery := encodeQuery(stripTracking(query))
 
@@ -128,6 +129,84 @@ func rewritePlatform(host, path string, query []queryItem) (string, string, []qu
 		}
 	}
 	return host, path, query
+}
+
+// rewriteXStatus collapses X/Twitter status URLs onto https://x.com/i/status/<id>
+// so /<handle>/status/<id>, /i/status/<id>, and /i/web/status/<id> share a key.
+// Matching is limited to http(s) URLs whose default ports have already been
+// stripped; a remaining port means the URL is left unchanged.
+func rewriteXStatus(scheme, host, port, path string) (string, string) {
+	if host != "x.com" || port != "" {
+		return scheme, path
+	}
+	id, ok := xStatusID(path)
+	if !ok {
+		return scheme, path
+	}
+	return "https", "/i/status/" + id
+}
+
+func xStatusID(path string) (string, bool) {
+	p := path
+	if p == "" {
+		p = "/"
+	}
+	for len(p) > 1 && strings.HasSuffix(p, "/") {
+		p = p[:len(p)-1]
+	}
+	if !strings.HasPrefix(p, "/") {
+		return "", false
+	}
+	parts := strings.Split(p[1:], "/")
+	switch len(parts) {
+	case 3:
+		if parts[0] != "" && asciiEqualFold(parts[1], "status") && isTweetID(parts[2]) {
+			return parts[2], true
+		}
+	case 4:
+		if asciiEqualFold(parts[0], "i") && asciiEqualFold(parts[1], "web") &&
+			asciiEqualFold(parts[2], "status") && isTweetID(parts[3]) {
+			return parts[3], true
+		}
+	}
+	return "", false
+}
+
+// asciiEqualFold reports whether s and t are equal under ASCII-only case
+// folding. Unicode folds such as U+017F LATIN SMALL LETTER LONG S are rejected
+// so Go, Swift, and Lean agree on X status path matching.
+func asciiEqualFold(s, t string) bool {
+	if len(s) != len(t) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		a, b := s[i], t[i]
+		if a >= 'A' && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
+}
+
+// isTweetID accepts a non-empty ASCII digit string whose length fits a uint64
+// snowflake id (at most 20 digits).
+func isTweetID(id string) bool {
+	if id == "" || len(id) > 20 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func dropShareParams(query []queryItem) []queryItem {

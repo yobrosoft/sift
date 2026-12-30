@@ -707,6 +707,31 @@ final class DismissalCanonicalURLTests: XCTestCase {
         XCTAssertEqual(store.engagementSnapshot(forUserID: "joel").dismissedCanonicalURLs.count, EngagementLimits.maxDismissedCanonicalURLs)
     }
 
+    func testLegacyHandleStatusDismissalsRecanonicalizeOnLoad() async throws {
+        let persistence = InMemorySettingsPersistence()
+        let store = SettingsStore(persistence: persistence)
+        let legacy = Data(#"{"events":[],"leads":[],"dismissedPostIDs":[],"dismissedCanonicalURLs":["https://x.com/jack/status/20","https://twitter.com/jack/status/20/","not-a-url"]}"#.utf8)
+        persistence.setEngagementData(legacy, forUserID: "joel")
+
+        XCTAssertEqual(
+            store.engagementSnapshot(forUserID: "joel").dismissedCanonicalURLs,
+            ["https://x.com/i/status/20", "not-a-url"]
+        )
+
+        let secrets = InMemorySecretStore()
+        let model = makeModel(settingsStore: store, secrets: secrets)
+        try await signIn(model, userID: "joel")
+        XCTAssertTrue(model.dismissedCanonicalURLs.contains("https://x.com/i/status/20"))
+        XCTAssertTrue(model.isPostDismissed(Self.makePost(
+            id: "upgraded-handle",
+            url: "https://x.com/jack/status/20"
+        )))
+        XCTAssertTrue(model.isPostDismissed(Self.makePost(
+            id: "upgraded-fallback",
+            url: "https://x.com/i/status/20"
+        )))
+    }
+
     private func makeModel(
         settingsStore: SettingsStore? = nil,
         secrets: InMemorySecretStore? = nil,

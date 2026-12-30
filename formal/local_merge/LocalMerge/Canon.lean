@@ -11,6 +11,9 @@ Rules mirrored from `ios/SiftCore/Support/CanonicalURL.swift`, including
 - path and query items are percent-decoded, then re-encoded on output
 - valueless query items (`?flag`) stay distinct from empty values (`?flag=`)
 - X/Twitter hosts fold to `x.com` and drop `s`/`t` query params
+- X/Twitter status paths `/<handle>/status/<id>`, `/i/status/<id>`, and
+  `/i/web/status/<id>` rewrite to `https://x.com/i/status/<id>` when the
+  URL has no non-default port; `<id>` is 1–20 ASCII digits
 - `youtu.be/<id>` and `/shorts/<id>` rewrite to `youtube.com/watch?v=<id>`
 - trailing slash is removed when path length > 1; empty path becomes `/`
 - `utm_*` and known tracking params are dropped after decoding names
@@ -214,6 +217,54 @@ def trimSlashes (s : String) : String :=
 def containsSlash (s : String) : Bool :=
   s.contains '/'
 
+def isAsciiDigitChar (c : Char) : Bool :=
+  '0' ≤ c && c ≤ '9'
+
+/-- ASCII-only lowercase so Unicode letters such as U+017F never match `status`. -/
+def asciiLowerChar (c : Char) : Char :=
+  if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+
+def asciiLower (s : String) : String :=
+  String.ofList (s.toList.map asciiLowerChar)
+
+def asciiEqualFold (s t : String) : Bool :=
+  asciiLower s == asciiLower t
+
+/-- Non-empty ASCII digit string whose length fits a uint64 snowflake id. -/
+def isTweetID (id : String) : Bool :=
+  let n := id.length
+  n ≥ 1 && n ≤ 20 && id.toList.all isAsciiDigitChar
+
+def stripAllTrailingSlashesFuel : Nat → String → String
+  | 0, s => s
+  | n + 1, s =>
+    if s.length > 1 && s.endsWith "/" then
+      stripAllTrailingSlashesFuel n (s.dropEnd 1).toString
+    else
+      s
+
+def stripAllTrailingSlashes (path : String) : String :=
+  stripAllTrailingSlashesFuel path.length path
+
+/-- Extract a tweet id from `/<handle>/status/<id>` or `/i/web/status/<id>`. -/
+def xStatusID (path : String) : Option String :=
+  let normalized := stripAllTrailingSlashes (if path.isEmpty then "/" else path)
+  if !normalized.startsWith "/" then
+    none
+  else
+    match ((normalized.drop 1).toString.splitOn "/") with
+    | [handle, status, id] =>
+      if !handle.isEmpty && asciiEqualFold status "status" && isTweetID id then
+        some id
+      else
+        none
+    | [i, web, status, id] =>
+      if asciiEqualFold i "i" && asciiEqualFold web "web" && asciiEqualFold status "status" && isTweetID id then
+        some id
+      else
+        none
+    | _ => none
+
 def rewritePlatform (host path : String) (items : List QueryItem) :
     String × String × List QueryItem :=
   match host with
@@ -251,6 +302,21 @@ def defaultPort (scheme : String) : Option Nat :=
   else if scheme == "https" then some 443
   else none
 
+def portIsDefaultOrAbsent (scheme : String) (port : Option Nat) : Bool :=
+  match port with
+  | none => true
+  | some n => defaultPort scheme == some n
+
+/-- Collapse matching X status URLs onto `https://x.com/i/status/<id>`. -/
+def rewriteXStatus (scheme host : String) (port : Option Nat) (path : String) :
+    String × Option Nat × String :=
+  if host == "x.com" && portIsDefaultOrAbsent scheme port then
+    match xStatusID path with
+    | some id => ("https", none, "/i/status/" ++ id)
+    | none => (scheme, port, path)
+  else
+    (scheme, port, path)
+
 def renderPort (scheme : String) (port : Option Nat) : String :=
   match port with
   | none => ""
@@ -287,7 +353,10 @@ def canonicalize (raw : String) : Option String :=
           let items0 := parseQuery queryRaw
           let rewritten := rewritePlatform host1 (percentDecode path0) items0
           let host := rewritten.1
-          let path := encodePath (normalizePath rewritten.2.1)
+          let statusRewrite := rewriteXStatus scheme host port rewritten.2.1
+          let scheme := statusRewrite.1
+          let port := statusRewrite.2.1
+          let path := encodePath (normalizePath statusRewrite.2.2)
           let items := sortQuery (stripTracking rewritten.2.2)
           let query := if items.isEmpty then "" else "?" ++ encodeQuery items
           some (scheme ++ "://" ++ host ++ renderPort scheme port ++ path ++ query)

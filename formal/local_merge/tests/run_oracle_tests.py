@@ -195,6 +195,12 @@ def check_shared_canonical_urls(oracle: Oracle) -> int:
             got.get("canonical_key") == case["canonical"],
             f"shared fixture {case['name']}: {case['input']} -> {got.get('canonical_key')!r}, want {case['canonical']!r}",
         )
+        again = oracle.call({"op": "canonical_key", "url": case["canonical"]})
+        expect(again.get("ok") is True, f"shared fixture idempotence op failed: {case['canonical']}: {again}")
+        expect(
+            again.get("canonical_key") == case["canonical"],
+            f"shared fixture {case['name']} is not idempotent: {case['canonical']!r} -> {again.get('canonical_key')!r}",
+        )
     return len(cases)
 
 
@@ -209,6 +215,18 @@ def check_canon_properties(oracle: Oracle) -> None:
         expect(got["canonical_key"] == watch["canonical_key"], f"youtube fold {url}: {got}")
     fallback = oracle.call({"op": "canonical_key", "url": "not-a-url"})
     expect(fallback["canonical_key"] == "not-a-url", f"canonical fallback: {fallback}")
+
+    status = oracle.call({"op": "canonical_key", "url": "https://x.com/i/status/99"})
+    for url in [
+        "https://x.com/joel/status/99",
+        "https://twitter.com/joel/status/99/",
+        "https://www.twitter.com/joel/status/99?s=20&t=sharetoken",
+        "https://mobile.x.com/i/web/status/99",
+        "http://x.com/i/status/99",
+    ]:
+        got = oracle.call({"op": "canonical_key", "url": url})
+        expect(got["canonical_key"] == status["canonical_key"], f"x status fold {url}: {got}")
+        expect(got["canonical_key"] == "https://x.com/i/status/99", f"x status canonical {url}: {got}")
 
     cases = {
         "https://example.com/a%2Fb": "https://example.com/a/b",
