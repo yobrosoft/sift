@@ -80,8 +80,44 @@ extension AppModel {
         if dismissedPostIDs.contains(post.id) {
             return true
         }
-        guard let key = Self.dismissalCanonicalKey(for: post.url) else { return false }
+        guard let key = dismissalCanonicalKey(for: post) else { return false }
         return dismissedCanonicalURLs.contains(key)
+    }
+
+    func dismissalCanonicalKey(for post: Post) -> String? {
+        if let cached = dismissalCanonicalKeyCache[post.id], cached.url == post.url {
+            return cached.key
+        }
+        return Self.dismissalCanonicalKey(for: post.url)
+    }
+
+    /// Rebuilds the per-post canonical-key cache from the posts currently held in memory.
+    func refreshDismissalCanonicalKeyCache() {
+        var next: [String: CachedDismissalCanonicalKey] = [:]
+        next.reserveCapacity(posts.count + pendingPosts.count + localPosts.count)
+        for post in posts {
+            next[post.id] = CachedDismissalCanonicalKey(
+                url: post.url,
+                key: Self.dismissalCanonicalKey(for: post.url)
+            )
+        }
+        for post in pendingPosts where next[post.id] == nil {
+            next[post.id] = CachedDismissalCanonicalKey(
+                url: post.url,
+                key: Self.dismissalCanonicalKey(for: post.url)
+            )
+        }
+        for post in localPosts where next[post.id] == nil {
+            next[post.id] = CachedDismissalCanonicalKey(
+                url: post.url,
+                key: Self.dismissalCanonicalKey(for: post.url)
+            )
+        }
+        dismissalCanonicalKeyCache = next
+    }
+
+    var cachedDismissalCanonicalKeyCountForTesting: Int {
+        dismissalCanonicalKeyCache.count
     }
 
     func excludingDismissedPosts(_ posts: [Post]) -> [Post] {
