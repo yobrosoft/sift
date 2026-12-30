@@ -318,6 +318,17 @@ def xStatusID (path : String) : Option String :=
         none
     | _ => none
 
+/-- Host-only platform folds used when the path is not valid UTF-8. -/
+def foldPlatformHost (host : String) (items : List QueryItem) :
+    String × List QueryItem :=
+  match host with
+  | "x.com" | "twitter.com" | "www.twitter.com" | "mobile.twitter.com"
+  | "www.x.com" | "mobile.x.com" =>
+    ("x.com", dropShareParams items)
+  | "www.youtube.com" | "m.youtube.com" | "youtube.com" =>
+    ("youtube.com", items)
+  | _ => (host, items)
+
 def rewritePlatform (host path : String) (items : List QueryItem) :
     String × String × List QueryItem :=
   match host with
@@ -419,10 +430,12 @@ def canonicalize (raw : String) : Option String :=
               let pathBytes0 := percentDecodeBytes path0.toList ByteArray.empty
               match String.fromUTF8? pathBytes0 with
               | none =>
+                let folded := foldPlatformHost host1 items0
+                let host := folded.1
                 let path := encodePathBytes (normalizePathBytes pathBytes0)
-                let items := sortQuery (stripTracking items0)
+                let items := sortQuery (stripTracking folded.2)
                 let query := if items.isEmpty then "" else "?" ++ encodeQuery items
-                some (scheme ++ "://" ++ host1 ++ renderPort scheme port ++ path ++ query)
+                some (scheme ++ "://" ++ host ++ renderPort scheme port ++ path ++ query)
               | some pathDecoded =>
                 let rewritten := rewritePlatform host1 pathDecoded items0
                 let host := rewritten.1

@@ -86,8 +86,13 @@ func Canonicalize(raw string) (string, error) {
 		return "", err
 	}
 
-	host, path, query := rewritePlatform(host, u.Path, query)
-	scheme, path = rewriteXStatus(scheme, host, port, path)
+	path := u.Path
+	if utf8.ValidString(path) {
+		host, path, query = rewritePlatform(host, path, query)
+		scheme, path = rewriteXStatus(scheme, host, port, path)
+	} else {
+		host, query = foldPlatformHost(host, query)
+	}
 	path = encodePath(cleanPath(path))
 	encodedQuery := encodeQuery(stripTracking(query))
 
@@ -107,6 +112,19 @@ func Canonicalize(raw string) (string, error) {
 func ID(canonicalURL string) string {
 	sum := sha256.Sum256([]byte(canonicalURL))
 	return hex.EncodeToString(sum[:])
+}
+
+// foldPlatformHost applies host-only platform folds when the path is not valid
+// UTF-8, so invalid path bytes cannot trigger youtu/shorts/X-status rewrites.
+func foldPlatformHost(host string, query []queryItem) (string, []queryItem) {
+	switch host {
+	case "x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "www.x.com", "mobile.x.com":
+		return "x.com", dropShareParams(query)
+	case "www.youtube.com", "m.youtube.com", "youtube.com":
+		return "youtube.com", query
+	default:
+		return host, query
+	}
 }
 
 func rewritePlatform(host, path string, query []queryItem) (string, string, []queryItem) {

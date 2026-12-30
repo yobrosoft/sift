@@ -137,6 +137,21 @@ func TestCanonicalize(t *testing.T) {
 			want: "https://example.com/%C3",
 		},
 		{
+			name: "skips x status rewrite on invalid utf-8 path",
+			in:   "https://twitter.com/%FF/status/20",
+			want: "https://x.com/%FF/status/20",
+		},
+		{
+			name: "strips fragment before hash-routed query",
+			in:   "https://example.com/#/page?id=1",
+			want: "https://example.com/",
+		},
+		{
+			name: "encodes unicode youtu id as utf-8",
+			in:   "https://youtu.be/é",
+			want: "https://youtube.com/watch?v=%C3%A9",
+		},
+		{
 			name: "does not unicode-fold dotted I onto twitter",
 			in:   "https://TWİTTER.com/jack/status/20",
 			want: "https://twİtter.com/jack/status/20",

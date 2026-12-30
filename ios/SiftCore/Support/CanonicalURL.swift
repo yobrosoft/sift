@@ -55,14 +55,19 @@ public enum CanonicalURL {
         guard var items = parseQueryBytes(queryRaw) else {
             return nil
         }
-        var path = String(bytes: pathBytes, encoding: .utf8) ?? ""
-        (host, path, items) = rewritePlatform(host: host, path: path, queryItems: items)
-        (components.scheme, path) = rewriteXStatus(
-            scheme: scheme,
-            host: host,
-            port: components.port,
-            path: path
-        )
+        var path = String(bytes: pathBytes, encoding: .utf8)
+        if var decodedPath = path {
+            (host, decodedPath, items) = rewritePlatform(host: host, path: decodedPath, queryItems: items)
+            (components.scheme, decodedPath) = rewriteXStatus(
+                scheme: scheme,
+                host: host,
+                port: components.port,
+                path: decodedPath
+            )
+            path = decodedPath
+        } else {
+            (host, items) = foldPlatformHost(host: host, queryItems: items)
+        }
 
         let filtered = items.filter { item in
             let name = item.name.lowercased()
@@ -87,12 +92,13 @@ public enum CanonicalURL {
 
     /// Re-encode a rewritten UTF-8 path, or the original decoded bytes when the
     /// path was left unchanged and may contain invalid UTF-8.
-    private static func encodePathBytes(fromDecodedPath path: String, originalBytes: [UInt8]) -> String {
-        var bytes = Array(path.utf8)
-        if path.isEmpty, String(bytes: originalBytes, encoding: .utf8) == nil {
-            bytes = originalBytes
-        } else if String(bytes: originalBytes, encoding: .utf8) == path {
-            bytes = originalBytes
+    private static func encodePathBytes(fromDecodedPath path: String?, originalBytes: [UInt8]) -> String {
+        var bytes = originalBytes
+        if let path {
+            bytes = Array(path.utf8)
+            if String(bytes: originalBytes, encoding: .utf8) == path {
+                bytes = originalBytes
+            }
         }
         if bytes.isEmpty {
             bytes = [0x2F]
@@ -164,11 +170,16 @@ public enum CanonicalURL {
     }
 
     private static func rawQuery(from raw: String) -> String? {
-        guard let queryStart = raw.unicodeScalars.firstIndex(of: "?") else { return nil }
-        let after = raw.unicodeScalars[raw.unicodeScalars.index(after: queryStart)...]
-        let clipped = after.prefix { $0 != "#" }
+        let withoutFragment: String
+        if let hash = raw.unicodeScalars.firstIndex(of: "#") {
+            withoutFragment = String(raw.unicodeScalars[..<hash])
+        } else {
+            withoutFragment = raw
+        }
+        guard let queryStart = withoutFragment.unicodeScalars.firstIndex(of: "?") else { return nil }
+        let after = withoutFragment.unicodeScalars[withoutFragment.unicodeScalars.index(after: queryStart)...]
         var view = String.UnicodeScalarView()
-        view.append(contentsOf: clipped)
+        view.append(contentsOf: after)
         return String(view)
     }
 
@@ -209,10 +220,11 @@ public enum CanonicalURL {
                 valueRaw = nil
             }
             guard let nameBytes = percentDecodeBytes(nameRaw) else { return nil }
-            let name = latin1String(nameBytes)
+            let name = String(bytes: nameBytes, encoding: .utf8) ?? latin1String(nameBytes)
             if let valueRaw {
                 guard let valueBytes = percentDecodeBytes(valueRaw) else { return nil }
-                items.append(URLQueryItem(name: name, value: latin1String(valueBytes)))
+                let value = String(bytes: valueBytes, encoding: .utf8) ?? latin1String(valueBytes)
+                items.append(URLQueryItem(name: name, value: value))
             } else {
                 items.append(URLQueryItem(name: name, value: nil))
             }
@@ -229,11 +241,7 @@ public enum CanonicalURL {
     }
 
     private static func queryBytes(_ value: String) -> [UInt8] {
-        let scalars = Array(value.unicodeScalars)
-        if scalars.allSatisfy({ $0.value <= 255 }) {
-            return scalars.map { UInt8($0.value) }
-        }
-        return Array(value.utf8)
+        Array(value.utf8)
     }
 
     private static func percentEncode(_ bytes: [UInt8], safe: (UInt8) -> Bool) -> String {
@@ -344,6 +352,25 @@ public enum CanonicalURL {
         if candidate.thumbnailURL != nil { score += 1 }
         if candidate.publishedAt != nil { score += 1 }
         return score
+    }
+
+    private static func foldPlatformHost(
+        host: String,
+        queryItems: [URLQueryItem]
+    ) -> (String, [URLQueryItem]) {
+        var items = queryItems
+        switch host {
+        case "x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "www.x.com", "mobile.x.com":
+            items.removeAll { item in
+                let name = item.name.lowercased()
+                return name == "s" || name == "t"
+            }
+            return ("x.com", items)
+        case "www.youtube.com", "m.youtube.com", "youtube.com":
+            return ("youtube.com", items)
+        default:
+            return (host, items)
+        }
     }
 
     private static func rewritePlatform(

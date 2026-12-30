@@ -618,6 +618,24 @@
       "category": "non-ascii-host",
       "input": "https://%20x.com/jack/status/20",
       "canonical": null
+    },
+    {
+      "name": "strips fragment before hash-routed query",
+      "category": "fragment",
+      "input": "https://example.com/#/page?id=1",
+      "canonical": "https://example.com/"
+    },
+    {
+      "name": "folds twitter host and skips status rewrite on invalid utf-8 path",
+      "category": "non-ascii-host",
+      "input": "https://twitter.com/%FF/status/20",
+      "canonical": "https://x.com/%FF/status/20"
+    },
+    {
+      "name": "rewrites youtu.be unicode id as utf-8 query bytes",
+      "category": "non-ascii-host",
+      "input": "https://youtu.be/é",
+      "canonical": "https://youtube.com/watch?v=%C3%A9"
     }
   ]
 }
