@@ -572,7 +572,7 @@ extension AppModel {
         let aliases = youtubeAliasMap()
         let probe = FeedSource(kind: kind, identifier: identifier)
         return feedSources.contains { existing in
-            guard existing.kind == kind else { return false }
+            guard existing.kind == kind, !existing.isArchived else { return false }
             if FeedSource.normalizedIdentifier(for: existing.identifier)
                 == FeedSource.normalizedIdentifier(for: identifier) {
                 return true

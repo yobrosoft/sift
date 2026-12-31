@@ -50,6 +50,7 @@ final class YouTubeSourceFetcherTests: XCTestCase {
         XCTAssertEqual(posts[0].title, "First video")
         XCTAssertEqual(posts[0].url.absoluteString, "https://www.youtube.com/watch?v=abc123")
         XCTAssertEqual(posts[0].author, "MKBHD")
+        XCTAssertEqual(posts[0].authorHandle, channelID)
         XCTAssertEqual(posts[0].thumbnailURL?.absoluteString, "https://i.ytimg.com/vi/abc123/hqdefault.jpg")
         XCTAssertEqual(posts[0].body, "A short description of the video.")
         XCTAssertEqual(posts[0].publishedAt, RFC3339.parse("2026-12-25T12:00:00Z"))

@@ -157,6 +157,91 @@ final class SourceSchedulerTests: XCTestCase {
         XCTAssertFalse(SourceAffinity.matches(shortSource, post: prefixPost, youtubeAliases: aliases))
     }
 
+    func testYouTubeWatchURLCreditsHandleAndChannelSourcesAndRevivesArchivedMatch() throws {
+        let channelID = "UCBJycsmduvYEL83R_U4JriQ"
+        let aliases = ["@mkbhd": channelID]
+        let candidate = CandidatePost(
+            platform: .youtube,
+            title: "First video",
+            url: URL(string: "https://www.youtube.com/watch?v=abc123")!,
+            author: "MKBHD",
+            authorHandle: channelID,
+            publishedAt: Date(),
+            sourceID: UUID()
+        )
+        let post = candidate.curatedPost(summary: "A useful video.")
+        XCTAssertEqual(post.url.absoluteString, "https://www.youtube.com/watch?v=abc123")
+        XCTAssertEqual(post.authorHandle, channelID)
+        XCTAssertNil(LeadExtractor.youtubeChannel(from: post.url))
+
+        let handleSource = FeedSource(kind: .youtube, identifier: "@mkbhd", origin: .generated)
+        let channelSource = FeedSource(kind: .youtube, identifier: channelID, origin: .generated)
+        let shortSource = FeedSource(kind: .youtube, identifier: "@ai")
+        XCTAssertTrue(SourceAffinity.matches(handleSource, post: post, youtubeAliases: aliases))
+        XCTAssertTrue(SourceAffinity.matches(channelSource, post: post, youtubeAliases: aliases))
+        XCTAssertFalse(SourceAffinity.matches(shortSource, post: post, youtubeAliases: aliases))
+
+        let store = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
+        )
+        let archived = FeedSource(
+            kind: .youtube,
+            identifier: "@mkbhd",
+            origin: .generated,
+            affinityScore: 40_000,
+            isArchived: true
+        )
+        try store.saveFeedSources([archived, channelSource], forUserID: "joel")
+        try store.applySourceEngagement(
+            matching: post,
+            positive: true,
+            at: Date(),
+            forUserID: "joel",
+            youtubeAliases: aliases
+        )
+        let loaded = store.feedSources(forUserID: "joel")
+        let revived = loaded.first(where: { $0.id == archived.id })
+        let credited = loaded.first(where: { $0.id == channelSource.id })
+        XCTAssertEqual(revived?.isArchived, false)
+        XCTAssertEqual(revived?.affinityScore, SourceMaintenance.boostAffinity(40_000))
+        XCTAssertEqual(credited?.affinityScore, SourceMaintenance.boostAffinity(channelSource.affinityScore))
+    }
+
+    @MainActor
+    func testAppModelReaddingArchivedSourceRevivesItAndActiveDuplicateStillThrows() async throws {
+        let secrets = InMemorySecretStore()
+        let store = SettingsStore(
+            secrets: secrets,
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
+        )
+        let model = AppModel(
+            settingsStore: store,
+            secrets: secrets,
+            session: MockURLProtocol.makeSession()
+        )
+        try await model.saveSettings(baseURLString: "https://sift.test")
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "token-a",
+            refreshToken: "refresh-a",
+            userID: "joel"
+        )
+        let archived = FeedSource(kind: .x, identifier: "@openai", origin: .generated, isArchived: true)
+        try store.saveFeedSources([archived], forUserID: "joel")
+        model.feedSources = store.feedSources(forUserID: "joel")
+
+        let revived = try model.addSource(kind: .x, identifier: "@openai")
+        XCTAssertEqual(revived.id, archived.id)
+        XCTAssertFalse(revived.isArchived)
+        XCTAssertTrue(revived.isEnabled)
+        XCTAssertThrowsError(try model.addSource(kind: .x, identifier: "@openai")) { error in
+            XCTAssertEqual(error as? FeedSourceError, .duplicate)
+        }
+    }
+
     func testHackerNewsTopicSourceDoesNotMatchEveryStory() {
         let top = FeedSource(kind: .hackernews, identifier: "Top")
         let topic = FeedSource(kind: .hackernews, identifier: "swift")

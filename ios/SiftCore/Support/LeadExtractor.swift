@@ -236,7 +236,8 @@ public enum LeadExtractor: Sendable {
 
     public static func normalizedYouTubeChannel(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let channelID = YouTubeSourceFetcher.validatedChannelID(trimmed) {
+        let channelCandidate = trimmed.hasPrefix("@") ? String(trimmed.dropFirst()) : trimmed
+        if let channelID = YouTubeSourceFetcher.validatedChannelID(channelCandidate) {
             return channelID
         }
         let handle = trimmed.hasPrefix("@") ? trimmed : "@\(trimmed)"
