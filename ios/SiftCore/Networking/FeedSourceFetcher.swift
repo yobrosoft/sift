@@ -8,6 +8,27 @@ public protocol FeedSourceFetching: Sendable {
         from sources: [FeedSource],
         limit: Int
     ) async throws -> FeedSourceFetchResult
+
+    /// Streams per-source (or per-batch) results as they complete. Default emits one combined batch.
+    func fetchCandidates(
+        from sources: [FeedSource],
+        limit: Int,
+        onBatch: (@Sendable (FeedSourceFetchResult) async -> Void)?
+    ) async throws -> FeedSourceFetchResult
+}
+
+extension FeedSourceFetching {
+    public func fetchCandidates(
+        from sources: [FeedSource],
+        limit: Int,
+        onBatch: (@Sendable (FeedSourceFetchResult) async -> Void)?
+    ) async throws -> FeedSourceFetchResult {
+        let result = try await fetchCandidates(from: sources, limit: limit)
+        if let onBatch {
+            await onBatch(result)
+        }
+        return result
+    }
 }
 
 public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
@@ -67,13 +88,21 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
         from sources: [FeedSource],
         limit: Int = SourceFetchLimits.defaultLimit
     ) async throws -> FeedSourceFetchResult {
-        let clamped = SourceFetchLimits.clampedLimit(limit)
-        let enabled = Array(sources.enumerated().filter { $0.element.isSchedulable })
+        try await fetchCandidates(from: sources, limit: limit, onBatch: nil)
+    }
 
-        var ordered: [(Int, Result<[CandidatePost], SourceFetchFailure>)] = []
+    public func fetchCandidates(
+        from sources: [FeedSource],
+        limit: Int,
+        onBatch: (@Sendable (FeedSourceFetchResult) async -> Void)?
+    ) async throws -> FeedSourceFetchResult {
+        let clamped = SourceFetchLimits.clampedLimit(limit)
+        let enabled = Array(sources.enumerated().filter { $0.element.isSchedulable }.prefix(FeedSource.maxActiveCount))
+
+        var ordered: [(Int, Result<SourceFetchBatchItem, SourceFetchFailure>)] = []
         ordered.reserveCapacity(enabled.count)
 
-        try await withThrowingTaskGroup(of: (Int, Result<[CandidatePost], SourceFetchFailure>).self) { group in
+        try await withThrowingTaskGroup(of: (Int, Result<SourceFetchBatchItem, SourceFetchFailure>).self) { group in
             var nextIndex = 0
             let maxInFlight = min(SourceFetchLimits.maxConcurrentFetches, enabled.count)
 
@@ -92,6 +121,9 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
 
             while let item = try await group.next() {
                 ordered.append(item)
+                if let onBatch {
+                    await onBatch(Self.batchResult(from: item.1))
+                }
                 enqueueNext()
             }
         }
@@ -100,10 +132,16 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
 
         var candidates: [CandidatePost] = []
         var errors: [SourceFetchFailure] = []
+        var validators: [UUID: SourceHTTPValidators] = [:]
+        var fetchedIDs: [UUID] = []
         for (_, result) in ordered {
             switch result {
-            case .success(let posts):
-                candidates.append(contentsOf: posts)
+            case .success(let item):
+                candidates.append(contentsOf: item.candidates)
+                if let sourceValidators = item.validators {
+                    validators[item.sourceID] = sourceValidators
+                }
+                fetchedIDs.append(item.sourceID)
             case .failure(let failure):
                 errors.append(failure)
             }
@@ -111,7 +149,9 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
 
         return FeedSourceFetchResult(
             candidates: Self.deduplicated(candidates),
-            errors: errors
+            errors: errors,
+            validatorsBySourceID: validators,
+            fetchedSourceIDs: fetchedIDs
         )
     }
 
@@ -119,11 +159,20 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
         source: FeedSource,
         index: Int,
         limit: Int
-    ) async throws -> (Int, Result<[CandidatePost], SourceFetchFailure>) {
+    ) async throws -> (Int, Result<SourceFetchBatchItem, SourceFetchFailure>) {
         try Task.checkCancellation()
         do {
-            let posts = try await fetchOne(source: source, limit: limit)
-            return (index, .success(posts))
+            let payload = try await fetchOne(source: source, limit: limit)
+            return (
+                index,
+                .success(
+                    SourceFetchBatchItem(
+                        sourceID: source.id,
+                        candidates: payload.candidates,
+                        validators: source.kind == .youtube ? payload.validators : nil
+                    )
+                )
+            )
         } catch {
             if SourceHTTPClient.isCancellation(error) || Task.isCancelled {
                 throw CancellationError()
@@ -168,21 +217,41 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
         }
     }
 
-    private func fetchOne(source: FeedSource, limit: Int) async throws -> [CandidatePost] {
+    private func fetchOne(source: FeedSource, limit: Int) async throws -> SourceCandidateFetch {
         switch source.kind {
         case .x:
             guard let x else {
                 throw SourceFetchError.unsupportedSource(.x)
             }
-            return try await x.fetchCandidates(for: source, limit: limit)
+            return try await x.fetchPayload(for: source, limit: limit)
         case .hackernews:
-            return try await hackerNews.fetchCandidates(for: source, limit: limit)
+            return try await hackerNews.fetchPayload(for: source, limit: limit)
         case .youtube:
-            return try await youtube.fetchCandidates(for: source, limit: limit)
+            return try await youtube.fetchPayload(for: source, limit: limit)
         }
     }
 
-    static func deduplicated(_ candidates: [CandidatePost]) -> [CandidatePost] {
+    fileprivate static func batchResult(
+        from result: Result<SourceFetchBatchItem, SourceFetchFailure>
+    ) -> FeedSourceFetchResult {
+        switch result {
+        case .success(let item):
+            var validators: [UUID: SourceHTTPValidators] = [:]
+            if let sourceValidators = item.validators {
+                validators[item.sourceID] = sourceValidators
+            }
+            return FeedSourceFetchResult(
+                candidates: item.candidates,
+                errors: [],
+                validatorsBySourceID: validators,
+                fetchedSourceIDs: [item.sourceID]
+            )
+        case .failure(let failure):
+            return FeedSourceFetchResult(candidates: [], errors: [failure])
+        }
+    }
+
+    public static func deduplicated(_ candidates: [CandidatePost]) -> [CandidatePost] {
         var indexByKey: [String: Int] = [:]
         var unique: [CandidatePost] = []
         unique.reserveCapacity(candidates.count)
@@ -200,4 +269,10 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
         }
         return unique
     }
+}
+
+private struct SourceFetchBatchItem: Sendable {
+    var sourceID: UUID
+    var candidates: [CandidatePost]
+    var validators: SourceHTTPValidators?
 }

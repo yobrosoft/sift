@@ -60,6 +60,10 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var lastDecayedAt: Date?
     public var fetchCount: Int
     public var isArchived: Bool
+    /// Cached `ETag` for conditional RSS/Atom/YouTube fetches. Missing values decode as `nil`.
+    public var etag: String?
+    /// Cached `Last-Modified` for conditional RSS/Atom/YouTube fetches. Missing values decode as `nil`.
+    public var lastModified: String?
 
     public init(
         id: UUID = UUID(),
@@ -72,7 +76,9 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         lastEngagedAt: Date? = nil,
         lastDecayedAt: Date? = nil,
         fetchCount: Int = 0,
-        isArchived: Bool = false
+        isArchived: Bool = false,
+        etag: String? = nil,
+        lastModified: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -87,6 +93,22 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.lastDecayedAt = lastDecayedAt
         self.fetchCount = max(0, fetchCount)
         self.isArchived = isArchived
+        self.etag = SourceHTTPValidators.sanitized(etag)
+        self.lastModified = SourceHTTPValidators.sanitized(lastModified)
+    }
+
+    public var httpValidators: SourceHTTPValidators {
+        SourceHTTPValidators(etag: etag, lastModified: lastModified)
+    }
+
+    public mutating func applyHTTPValidators(_ validators: SourceHTTPValidators) {
+        etag = validators.etag
+        lastModified = validators.lastModified
+    }
+
+    public mutating func clearHTTPValidators() {
+        etag = nil
+        lastModified = nil
     }
 
     public var isGenerated: Bool { origin == .generated }
@@ -100,6 +122,7 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, kind, identifier, isEnabled, origin
         case affinityScore, lastFetchedAt, lastEngagedAt, lastDecayedAt, fetchCount, isArchived
+        case etag, lastModified
     }
 
     public init(from decoder: Decoder) throws {
@@ -124,6 +147,10 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         lastDecayedAt = try container.decodeIfPresent(Date.self, forKey: .lastDecayedAt)
         fetchCount = max(0, try container.decodeIfPresent(Int.self, forKey: .fetchCount) ?? 0)
         isArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
+        etag = SourceHTTPValidators.sanitized(try container.decodeIfPresent(String.self, forKey: .etag))
+        lastModified = SourceHTTPValidators.sanitized(
+            try container.decodeIfPresent(String.self, forKey: .lastModified)
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -139,6 +166,8 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         try container.encodeIfPresent(lastDecayedAt, forKey: .lastDecayedAt)
         try container.encode(fetchCount, forKey: .fetchCount)
         try container.encode(isArchived, forKey: .isArchived)
+        try container.encodeIfPresent(etag, forKey: .etag)
+        try container.encodeIfPresent(lastModified, forKey: .lastModified)
     }
 
     /// Trims, collapses whitespace, and normalizes a leading `@` for display.

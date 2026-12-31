@@ -313,7 +313,7 @@ final class SourceHTTPClientTests: XCTestCase {
     }
 
     func testStreamTaskDelegateDoesNotImplementRedirectCallback() {
-        let delegate = SourceHTTPStreamDelegate(maxBytes: 16)
+        let delegate = SourceHTTPStreamDelegate(maxBytes: 16, allowNotModified: false)
         let selector = #selector(
             URLSessionTaskDelegate.urlSession(
                 _:task:willPerformHTTPRedirection:newRequest:completionHandler:

@@ -177,6 +177,7 @@ extension AppModel {
         sessionMessage = message
         signInError = nil
         clearXCredentialsAndState(forUserID: signedOutUserID)
+        clearPersistedHTTPValidators()
         lastKnownUserID = nil
         resetLoadedContent()
         feedState = .idle

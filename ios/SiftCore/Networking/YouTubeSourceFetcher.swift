@@ -19,6 +19,10 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
     }
 
     public func fetchCandidates(for source: FeedSource, limit: Int) async throws -> [CandidatePost] {
+        try await fetchPayload(for: source, limit: limit).candidates
+    }
+
+    public func fetchPayload(for source: FeedSource, limit: Int) async throws -> SourceCandidateFetch {
         guard source.kind == .youtube else {
             throw SourceFetchError.unsupportedSource(source.kind)
         }
@@ -26,14 +30,18 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
         let clamped = SourceFetchLimits.clampedLimit(limit)
         let resolved = try await resolveChannelIDTrackingCache(from: source.identifier)
         do {
-            return try await fetchFeed(channelID: resolved.channelID, sourceID: source.id, limit: clamped)
+            return try await fetchFeed(
+                channelID: resolved.channelID,
+                source: source,
+                limit: clamped
+            )
         } catch let error as SourceFetchError {
             guard resolved.usedCache, case .httpStatus(404) = error else {
                 throw error
             }
             handleChannelIDStore.invalidate(handle: source.identifier)
             let refreshed = try await resolveChannelID(from: source.identifier, bypassCache: true)
-            return try await fetchFeed(channelID: refreshed, sourceID: source.id, limit: clamped)
+            return try await fetchFeed(channelID: refreshed, source: source, limit: clamped)
         }
     }
 
@@ -79,15 +87,38 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
         return (channelID, false)
     }
 
-    private func fetchFeed(channelID: String, sourceID: UUID, limit: Int) async throws -> [CandidatePost] {
+    private func fetchFeed(
+        channelID: String,
+        source: FeedSource,
+        limit: Int
+    ) async throws -> SourceCandidateFetch {
         let feedURL = try Self.feedURL(channelID: channelID)
-        let data = try await SourceHTTPClient.get(
+        let existing = source.httpValidators
+        let fetch = try await SourceHTTPClient.getConditional(
             session: session,
             url: feedURL,
             accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-            maxBytes: SourceFetchLimits.maxXMLBytes
+            maxBytes: SourceFetchLimits.maxXMLBytes,
+            validators: existing
         )
-        return try Self.parseFeed(data, sourceID: sourceID, channelID: channelID, limit: limit)
+        if fetch.notModified {
+            return SourceCandidateFetch(
+                candidates: [],
+                validators: existing.mergingNotModified(fetch.validators),
+                notModified: true
+            )
+        }
+        let candidates = try Self.parseFeed(
+            fetch.data,
+            sourceID: source.id,
+            channelID: channelID,
+            limit: limit
+        )
+        return SourceCandidateFetch(
+            candidates: candidates,
+            validators: SourceHTTPValidators.replacingAfterSuccess(fetch.validators),
+            notModified: false
+        )
     }
 
     static func validatedChannelID(_ raw: String) -> String? {

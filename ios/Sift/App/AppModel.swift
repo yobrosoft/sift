@@ -281,6 +281,7 @@ final class AppModel {
         cancelOnDeviceRefresh(clearStatus: true)
         cancelRefreshPollingAndClearLock()
         stopBackgroundRefreshLoop()
+        clearPersistedHTTPValidators()
         // Wiping loaded feed state must drop any in-flight page write. Callers
         // that immediately reload capture the bumped token in `loadFeed(reset:)`.
         feedGeneration += 1

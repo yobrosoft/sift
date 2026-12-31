@@ -591,7 +591,9 @@ extension AppModel {
     ) async {
         for lead in leads {
             if Task.isCancelled { return }
+            let feedToken = feedGeneration
             guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+            guard feedToken == feedGeneration, isSignedIn else { return }
             guard leadLedger.shouldFetch(lead) else { continue }
             if lead.kind == .youtubeChannel,
                let handle = LeadExtractor.normalizedYouTubeChannel(lead.value),
@@ -612,14 +614,26 @@ extension AppModel {
                 leadLedger.markFetched(id: canonicalID, at: fetchedAt)
             }
             persistEngagement()
-            let candidates: [CandidatePost]
+            let leadFetch: ExpansionLeadFetchResult
             do {
-                candidates = try await leadFetcher.fetchCandidates(for: lead, limit: 8)
+                let currentLead = leadLedger.lead(id: lead.id) ?? lead
+                leadFetch = try await leadFetcher.fetchLead(for: currentLead, limit: 8)
             } catch {
                 continue
             }
             guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+            guard feedToken == feedGeneration, isSignedIn else { return }
             guard !leadLedger.isDismissed(lead.id) else { continue }
+            if lead.kind == .rssFeed || lead.kind == .youtubeChannel {
+                leadLedger.applyHTTPValidators(id: lead.id, validators: leadFetch.validators)
+                let canonicalID = leadLedger.canonicalLeadID(for: lead)
+                if canonicalID != lead.id {
+                    leadLedger.applyHTTPValidators(id: canonicalID, validators: leadFetch.validators)
+                }
+                persistEngagement()
+            }
+            let candidates = leadFetch.candidates
+            if leadFetch.notModified { continue }
 
             let kept: [Post]
             do {
@@ -636,6 +650,7 @@ extension AppModel {
                 continue
             }
             guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+            guard feedToken == feedGeneration, isSignedIn else { return }
             guard !leadLedger.isDismissed(lead.id) else { continue }
             guard !kept.isEmpty else { continue }
             pendingPosts = PendingFeedQueue.enqueue(

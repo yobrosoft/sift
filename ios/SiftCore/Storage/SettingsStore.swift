@@ -641,13 +641,48 @@ public final class SettingsStore: @unchecked Sendable {
         at date: Date,
         forUserID userID: String
     ) throws {
+        try applySuccessfulFetches(
+            ids: ids,
+            validatorsBySourceID: [:],
+            at: date,
+            forUserID: userID
+        )
+    }
+
+    public func applySuccessfulFetches(
+        ids: Set<UUID>,
+        validatorsBySourceID: [UUID: SourceHTTPValidators],
+        at date: Date,
+        forUserID userID: String
+    ) throws {
         let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedUserID.isEmpty, !ids.isEmpty else { return }
+        guard !trimmedUserID.isEmpty, !ids.isEmpty || !validatorsBySourceID.isEmpty else { return }
         var sources = feedSources(forUserID: trimmedUserID)
         var changed = false
-        for index in sources.indices where ids.contains(sources[index].id) {
-            sources[index].lastFetchedAt = date
-            sources[index].fetchCount += 1
+        for index in sources.indices {
+            let id = sources[index].id
+            if ids.contains(id) {
+                sources[index].lastFetchedAt = date
+                sources[index].fetchCount += 1
+                changed = true
+            }
+            if let validators = validatorsBySourceID[id] {
+                sources[index].applyHTTPValidators(validators)
+                changed = true
+            }
+        }
+        if changed {
+            try saveFeedSources(sources, forUserID: trimmedUserID)
+        }
+    }
+
+    public func clearSourceHTTPValidators(forUserID userID: String) throws {
+        let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUserID.isEmpty else { return }
+        var sources = feedSources(forUserID: trimmedUserID)
+        var changed = false
+        for index in sources.indices where sources[index].etag != nil || sources[index].lastModified != nil {
+            sources[index].clearHTTPValidators()
             changed = true
         }
         if changed {
@@ -788,6 +823,10 @@ public final class SettingsStore: @unchecked Sendable {
             $0.id != id && $0.kind == sources[index].kind && FeedSource.normalizedIdentifier(for: $0.identifier) == key
         }) {
             throw FeedSourceError.duplicate
+        }
+        if FeedSource.normalizedIdentifier(for: sources[index].identifier)
+            != FeedSource.normalizedIdentifier(for: display) {
+            sources[index].clearHTTPValidators()
         }
         sources[index].identifier = display
         try saveFeedSources(sources, forUserID: trimmedUserID)
