@@ -2,7 +2,12 @@ import Foundation
 
 public enum XFetchLimits {
     public static let maxQueryLength = 512
+    /// Historical packing ceiling kept for older callers and tests. Refresh execution uses `maxBatchesPerRefresh`.
     public static let maxBatchCount = 8
+    /// Default per-refresh cap on X API v2 search batches.
+    public static let maxBatchesPerRefresh = 4
+    /// Upper bound on packed queries retained for rotation across large source lists.
+    public static let maxPackedBatchCount = 256
     public static let defaultMaxResults = 10
     public static let minMaxResults = 10
     public static let maxMaxResults = 100
@@ -109,6 +114,17 @@ public enum XSourceFetchError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
+/// One packed recent-search query plus the source identifiers that produced it.
+public struct XQueryBatch: Equatable, Sendable {
+    public var query: String
+    public var identifiers: [String]
+
+    public init(query: String, identifiers: [String]) {
+        self.query = query
+        self.identifiers = identifiers
+    }
+}
+
 public enum XQueryBuilder {
     /// Maps a source identifier to a search clause. Empty or whitespace-only input is skipped.
     public static func clause(from identifier: String) throws -> String? {
@@ -126,6 +142,33 @@ public enum XQueryBuilder {
             throw XSourceFetchError.invalidQuery
         }
         return topic
+    }
+
+    /// Stable watermark / dedupe key. Handles keep a leading `@` and are lowercased.
+    public static func watermarkKey(for identifier: String) -> String? {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("@") {
+            guard let handle = sanitizedHandle(trimmed) else { return nil }
+            return "@\(handle.lowercased())"
+        }
+        guard sanitizedTopic(trimmed) != nil else { return nil }
+        return FeedSource.normalizedIdentifier(for: trimmed)
+    }
+
+    /// Handle text without `@`, lowercased, when `identifier` is a handle source.
+    public static func normalizedHandle(from identifier: String) -> String? {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("@") else { return nil }
+        return sanitizedHandle(trimmed)?.lowercased()
+    }
+
+    /// Unquoted topic text when `identifier` is a topic source.
+    public static func topicText(from identifier: String) -> String? {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("@") else { return nil }
+        guard let quoted = sanitizedTopic(trimmed), quoted.count >= 2 else { return nil }
+        return String(quoted.dropFirst().dropLast())
     }
 
     /// Quotes a topic phrase after stripping quotes and control characters so operators cannot escape.
@@ -155,43 +198,61 @@ public enum XQueryBuilder {
     }
 
     /// Packs identifiers into as few queries as possible without exceeding 512 characters.
-    /// Empty inputs are skipped. Parentheses keep `OR` groups correct under current X operator precedence.
+    /// Empty inputs are skipped. Duplicate normalized handles/topics are dropped.
+    /// Parentheses keep `OR` groups correct under current X operator precedence.
     public static func batches(from identifiers: [String]) throws -> [String] {
-        var clauses: [String] = []
-        clauses.reserveCapacity(identifiers.count)
+        try packedBatches(from: identifiers).map(\.query)
+    }
+
+    /// Packs identifiers and retains membership so callers can attribute tweets and watermarks.
+    public static func packedBatches(from identifiers: [String]) throws -> [XQueryBatch] {
+        var packedItems: [(identifier: String, clause: String)] = []
+        packedItems.reserveCapacity(identifiers.count)
+        var seen: Set<String> = []
         for identifier in identifiers {
-            if let clause = try clause(from: identifier) {
-                clauses.append(clause)
-            }
+            guard let clause = try clause(from: identifier) else { continue }
+            let key = watermarkKey(for: identifier) ?? clause.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            packedItems.append((identifier, clause))
         }
-        guard !clauses.isEmpty else { return [] }
+        guard !packedItems.isEmpty else { return [] }
 
-        var batches: [String] = []
-        var current: [String] = []
+        var batches: [XQueryBatch] = []
+        var current: [(identifier: String, clause: String)] = []
 
-        for clause in clauses {
-            let candidate = current + [clause]
-            if queryLength(clauses: candidate) <= XFetchLimits.maxQueryLength {
-                current = candidate
+        for item in packedItems {
+            let candidateClauses = current.map(\.clause) + [item.clause]
+            if queryLength(clauses: candidateClauses) <= XFetchLimits.maxQueryLength {
+                current.append(item)
                 continue
             }
             if current.isEmpty {
                 throw XSourceFetchError.oversizedQuery
             }
-            batches.append(try finalizedQuery(clauses: current))
-            if batches.count >= XFetchLimits.maxBatchCount {
+            batches.append(
+                XQueryBatch(
+                    query: try finalizedQuery(clauses: current.map(\.clause)),
+                    identifiers: current.map(\.identifier)
+                )
+            )
+            if batches.count >= XFetchLimits.maxPackedBatchCount {
                 throw XSourceFetchError.batchLimitExceeded
             }
-            current = [clause]
-            if queryLength(clauses: current) > XFetchLimits.maxQueryLength {
+            current = [item]
+            if queryLength(clauses: [item.clause]) > XFetchLimits.maxQueryLength {
                 throw XSourceFetchError.oversizedQuery
             }
         }
 
         if !current.isEmpty {
-            batches.append(try finalizedQuery(clauses: current))
+            batches.append(
+                XQueryBatch(
+                    query: try finalizedQuery(clauses: current.map(\.clause)),
+                    identifiers: current.map(\.identifier)
+                )
+            )
         }
-        if batches.count > XFetchLimits.maxBatchCount {
+        if batches.count > XFetchLimits.maxPackedBatchCount {
             throw XSourceFetchError.batchLimitExceeded
         }
         return batches

@@ -185,8 +185,10 @@ extension AppModel {
         guard let userID = feedSourcesUserID, !userID.isEmpty else {
             return FeedSourceFetcher(youtubeHandleChannelIDStore: youtubeHandleChannelIDStore)
         }
-        if cachedOnDeviceFetcherUserID == userID, let cachedOnDeviceFetcher {
-            return cachedOnDeviceFetcher
+        if cachedOnDeviceFetcherUserID == userID,
+           let cachedOnDeviceFetcher,
+           let cachedXFetcher = XOnDeviceFetchCache.fetcher(forUserID: userID) {
+            return XBatchingFeedSourceFetcher(inner: cachedOnDeviceFetcher, xFetcher: cachedXFetcher)
         }
         let gatedStore = GenerationGatedXFetchStateStore(
             inner: xFetchStateStore,
@@ -196,16 +198,19 @@ extension AppModel {
         let session = sourceSession ?? SourceHTTPSession.make()
         let created = FeedSourceFetcher(
             session: session,
-            xSession: sourceSession ?? XHTTPSession.make(),
-            xTokenProvider: SecretStoreXBearerTokenProvider(store: secrets, userID: userID),
-            xUserID: userID,
-            xStateStore: gatedStore,
-            youtubeHandleChannelIDStore: youtubeHandleChannelIDStore,
+            youtubeHandleChannelIDStore: youtubeHandleChannelIDStore
+        )
+        let xFetcher = XSourceFetcher(
+            session: sourceSession ?? XHTTPSession.make(),
+            tokenProvider: SecretStoreXBearerTokenProvider(store: secrets, userID: userID),
+            userID: userID,
+            stateStore: gatedStore,
             now: wallClockNow
         )
         cachedOnDeviceFetcher = created
         cachedOnDeviceFetcherUserID = userID
-        return created
+        XOnDeviceFetchCache.store(xFetcher, userID: userID)
+        return XBatchingFeedSourceFetcher(inner: created, xFetcher: xFetcher)
     }
 
     func applyXFetchOutcome(
@@ -285,9 +290,104 @@ extension AppModel {
         xFetchPersistenceGate.invalidate()
         cachedOnDeviceFetcher = nil
         cachedOnDeviceFetcherUserID = nil
+        XOnDeviceFetchCache.clear()
     }
 
     func hasStoredXBearerToken(forUserID userID: String) -> Bool {
         (try? secrets.xBearerToken(forUserID: userID)) != nil
+    }
+}
+
+/// Holds the per-user X fetcher so `AppModel.cachedOnDeviceFetcher` can stay a `FeedSourceFetcher`.
+@MainActor
+enum XOnDeviceFetchCache {
+    private static var userID: String?
+    private static var xFetcher: XSourceFetcher?
+
+    static func fetcher(forUserID userID: String) -> XSourceFetcher? {
+        guard self.userID == userID else { return nil }
+        return xFetcher
+    }
+
+    static func store(_ fetcher: XSourceFetcher, userID: String) {
+        self.userID = userID
+        self.xFetcher = fetcher
+    }
+
+    static func clear() {
+        userID = nil
+        xFetcher = nil
+    }
+}
+
+/// Fetches Hacker News / YouTube through `FeedSourceFetcher` and batches X sources into ≤4 OR queries.
+struct XBatchingFeedSourceFetcher: FeedSourceFetching, Sendable {
+    let inner: FeedSourceFetcher
+    let xFetcher: XSourceFetcher
+
+    func fetchCandidates(
+        from sources: [FeedSource],
+        limit: Int
+    ) async throws -> FeedSourceFetchResult {
+        let enabled = sources.filter(\.isEnabled)
+        let xSources = enabled.filter { $0.kind == .x }
+        let otherSources = enabled.filter { $0.kind != .x }
+
+        async let otherTask: FeedSourceFetchResult = {
+            guard !otherSources.isEmpty else {
+                return FeedSourceFetchResult(candidates: [], errors: [])
+            }
+            return try await inner.fetchCandidates(from: otherSources, limit: limit)
+        }()
+
+        let xResult: FeedSourceFetchResult
+        if xSources.isEmpty {
+            xResult = FeedSourceFetchResult(candidates: [], errors: [])
+        } else {
+            xResult = try await xFetcher.fetchCandidates(from: xSources, limit: limit)
+        }
+        let otherResult = try await otherTask
+
+        var candidatesBySource: [UUID: [CandidatePost]] = [:]
+        for candidate in otherResult.candidates + xResult.candidates {
+            guard let sourceID = candidate.sourceID else { continue }
+            candidatesBySource[sourceID, default: []].append(candidate)
+        }
+        var errorsBySource: [UUID: SourceFetchFailure] = [:]
+        for failure in otherResult.errors + xResult.errors {
+            errorsBySource[failure.sourceID] = failure
+        }
+
+        var candidates: [CandidatePost] = []
+        var errors: [SourceFetchFailure] = []
+        for source in enabled {
+            if let failure = errorsBySource[source.id] {
+                errors.append(failure)
+            }
+            if let grouped = candidatesBySource[source.id] {
+                candidates.append(contentsOf: grouped)
+            }
+        }
+
+        return FeedSourceFetchResult(
+            candidates: Self.deduplicated(candidates),
+            errors: errors
+        )
+    }
+
+    static func deduplicated(_ candidates: [CandidatePost]) -> [CandidatePost] {
+        var indexByKey: [String: Int] = [:]
+        var unique: [CandidatePost] = []
+        unique.reserveCapacity(candidates.count)
+
+        for candidate in candidates {
+            let key = CanonicalURL.key(for: candidate.url) ?? candidate.url.absoluteString
+            if indexByKey[key] != nil {
+                continue
+            }
+            indexByKey[key] = unique.count
+            unique.append(candidate)
+        }
+        return unique
     }
 }
