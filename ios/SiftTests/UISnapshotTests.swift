@@ -122,6 +122,39 @@ final class UISnapshotTests: XCTestCase {
             .environment(sourcesModel)
         )
 
+        let generatedSecrets = InMemorySecretStore()
+        try generatedSecrets.setXBearerToken("snapshot-token-must-not-appear", forUserID: "joel")
+        let generatedModel = makePreviewModel(secrets: generatedSecrets)
+        generatedModel.feedSourcesUserID = "joel"
+        generatedModel.feedSources = [
+            FeedSource(kind: .x, identifier: "@openai", isEnabled: true, origin: .manual),
+            FeedSource(kind: .hackernews, identifier: "Top", isEnabled: true, origin: .manual),
+            FeedSource(kind: .x, identifier: "@karpathy", isEnabled: true, origin: .generated),
+            FeedSource(kind: .youtube, identifier: "@mkbhd", isEnabled: true, origin: .generated),
+        ]
+        generatedModel.reloadXCredentialState()
+        generatedModel.xRefreshCadence = .fourHours
+        let generatedSize = CGSize(width: 393, height: 1_280)
+        try writeSnapshot(
+            named: "settings-sources-generated.png",
+            directory: directory,
+            size: generatedSize,
+            root: NavigationStack {
+                SourcesView()
+            }
+            .environment(generatedModel)
+        )
+        try writeSnapshot(
+            named: "settings-sources-generated-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            size: generatedSize,
+            root: NavigationStack {
+                SourcesView()
+            }
+            .environment(generatedModel)
+        )
+
         let noticeModel = makePreviewModel()
         noticeModel.xSourceNotice = XSourceNotice.unauthorized
         noticeModel.bannerError = XSourceNotice.unauthorized
@@ -562,9 +595,9 @@ final class UISnapshotTests: XCTestCase {
         named name: String,
         directory: URL,
         colorScheme: ColorScheme = .light,
+        size: CGSize = CGSize(width: 393, height: 852),
         root: V
     ) throws {
-        let size = CGSize(width: 393, height: 852)
         let window = UIWindow(frame: CGRect(origin: .zero, size: size))
         let interfaceStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         window.overrideUserInterfaceStyle = interfaceStyle

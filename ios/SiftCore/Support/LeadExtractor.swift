@@ -28,6 +28,10 @@ public enum LeadExtractor: Sendable {
             found.append(lead)
         }
 
+        for lead in xAuthorLeads(from: post, now: now, weight: weight) {
+            append(lead)
+        }
+
         for url in candidateURLs(from: post) {
             append(githubLead(from: url, post: post, now: now, weight: weight))
             append(youtubeLead(from: url, post: post, now: now, weight: weight))
@@ -123,6 +127,23 @@ public enum LeadExtractor: Sendable {
     public static func youtubeLeadID(channel: String) -> String? {
         guard let normalized = normalizedYouTubeChannel(channel) else { return nil }
         return "youtube:\(normalized)"
+    }
+
+    /// Canonical X handle: trim, strip a leading `@`, require `[A-Za-z0-9_]{1,15}`, lowercase.
+    public static func normalizedXHandle(_ raw: String) -> String? {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("@") {
+            value = String(value.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard (1...15).contains(value.count) else { return nil }
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+        guard value.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return value.lowercased()
+    }
+
+    public static func xAuthorLeadID(handle: String) -> String? {
+        guard let normalized = normalizedXHandle(handle) else { return nil }
+        return "x:\(normalized)"
     }
 
     public static func discoverFeedURL(in html: String, pageURL: URL) -> URL? {
@@ -256,6 +277,56 @@ public enum LeadExtractor: Sendable {
             }
             return WebURL.httpURL(from: raw)
         }
+    }
+
+    private static func xAuthorLeads(
+        from post: Post,
+        now: Date,
+        weight: Double
+    ) -> [ExpansionLead] {
+        guard post.platform == .x else { return [] }
+        var leads: [ExpansionLead] = []
+        if let author = xAuthorLead(
+            handle: post.authorHandle,
+            post: post,
+            now: now,
+            weight: weight,
+            provenanceLabel: "From an X author you engaged with"
+        ) {
+            leads.append(author)
+        }
+        if let parentHandle = post.replyTo?.authorHandle,
+           let parent = xAuthorLead(
+            handle: parentHandle,
+            post: post,
+            now: now,
+            weight: weight,
+            provenanceLabel: "From an X author in a thread you engaged with"
+           ) {
+            leads.append(parent)
+        }
+        return leads
+    }
+
+    private static func xAuthorLead(
+        handle: String,
+        post: Post,
+        now: Date,
+        weight: Double,
+        provenanceLabel: String
+    ) -> ExpansionLead? {
+        guard let id = xAuthorLeadID(handle: handle),
+              let value = normalizedXHandle(handle)
+        else { return nil }
+        return ExpansionLead(
+            id: id,
+            kind: .xAuthor,
+            value: value,
+            provenancePostID: post.id,
+            provenanceLabel: provenanceLabel,
+            weight: weight,
+            lastEngagedAt: now
+        )
     }
 
     private static func githubLead(

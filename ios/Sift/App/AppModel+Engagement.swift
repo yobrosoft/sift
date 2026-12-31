@@ -269,6 +269,7 @@ extension AppModel {
         linkYouTubeAliases(pageLeads)
 
         let extracted = extractedLeads(from: post, pageLeads: pageLeads, weight: weight)
+        let knownIDs = Set(leadLedger.leads.map(\.id))
         var upserted: [ExpansionLead] = []
         for lead in extracted {
             // Automated rediscovery must never revive a hard-muted lead.
@@ -280,13 +281,12 @@ extension AppModel {
             }
         }
         leadLedger.markDormantLeads()
+        promoteEligibleLeads(userID: userID, preferring: upserted)
         syncLeadsIntoSnapshot()
         persistEngagement()
 
         await fetchAndEnqueue(
-            leads: scheduledLeads().filter { due in
-                upserted.contains(where: { $0.id == due.id })
-            },
+            leads: trickleLeads(upserted: upserted, knownIDs: knownIDs),
             session: session,
             auth: auth,
             userID: userID
@@ -403,6 +403,167 @@ extension AppModel {
             preset: schedulerPreset,
             coreIDs: feedSources.filter(\.isEnabled).map(\.id.uuidString)
         )
+    }
+
+    /// Newly created due leads jump the queue so they are not stuck behind older leads.
+    private func trickleLeads(
+        upserted: [ExpansionLead],
+        knownIDs: Set<String>,
+        now: Date = Date()
+    ) -> [ExpansionLead] {
+        let cap = EngagementLimits.maxLeadsPerFetchCycle
+        guard cap > 0 else { return [] }
+
+        var selected: [ExpansionLead] = []
+        var seen = Set<String>()
+        for lead in upserted {
+            guard selected.count < cap else { break }
+            let canonicalID = leadLedger.canonicalLeadID(for: lead)
+            guard !knownIDs.contains(lead.id), !knownIDs.contains(canonicalID) else { continue }
+            guard lead.kind.isFetchable else { continue }
+            guard leadLedger.shouldFetch(lead, now: now), lead.isSchedulable(now: now) else { continue }
+            guard seen.insert(canonicalID).inserted else { continue }
+            selected.append(lead)
+        }
+
+        if selected.count < cap {
+            for due in scheduledLeads(now: now) {
+                guard selected.count < cap else { break }
+                guard upserted.contains(where: { $0.id == due.id || leadLedger.canonicalLeadID(for: $0) == due.id }) else {
+                    continue
+                }
+                let canonicalID = leadLedger.canonicalLeadID(for: due)
+                guard seen.insert(canonicalID).inserted else { continue }
+                selected.append(due)
+            }
+        }
+        return selected
+    }
+
+    private func promoteEligibleLeads(userID: String, preferring upserted: [ExpansionLead]) {
+        let generatedCount = feedSources.filter(\.isGenerated).count
+        guard LeadSourcePromotion.canPromote(
+            currentSourceCount: feedSources.count,
+            generatedSourceCount: generatedCount
+        ) else { return }
+
+        let aliases = youtubeAliasMap()
+        let preferredIDs = Set(
+            upserted.flatMap { [$0.id, leadLedger.canonicalLeadID(for: $0)] }
+        )
+        let candidates = Array(leadLedger.activeLeads.prefix(EngagementLimits.maxLeads))
+            .sorted { lhs, rhs in
+                let leftPreferred = preferredIDs.contains(lhs.id) || preferredIDs.contains(leadLedger.canonicalLeadID(for: lhs))
+                let rightPreferred = preferredIDs.contains(rhs.id) || preferredIDs.contains(leadLedger.canonicalLeadID(for: rhs))
+                if leftPreferred != rightPreferred { return leftPreferred }
+                return lhs.id < rhs.id
+            }
+
+        var promoted = 0
+        for lead in candidates {
+            guard promoted < LeadSourcePromotion.maxPromotionsPerPass else { break }
+            guard LeadSourcePromotion.shouldPromote(lead) else { continue }
+            guard !leadLedger.isDismissed(lead.id),
+                  !leadLedger.isDismissed(leadLedger.canonicalLeadID(for: lead))
+            else { continue }
+            guard !LeadSourcePromotion.isAlreadySaved(lead, in: feedSources, youtubeAliases: aliases) else { continue }
+            guard let draft = LeadSourcePromotion.feedSourceDraft(from: lead, youtubeAliases: aliases) else { continue }
+            do {
+                _ = try settingsStore.addSource(
+                    kind: draft.kind,
+                    identifier: draft.identifier,
+                    forUserID: userID,
+                    origin: .generated
+                )
+                feedSources = settingsStore.feedSources(forUserID: userID)
+                if draft.kind == .x {
+                    refreshXSourceNoticeForCurrentConfiguration()
+                }
+                promoted += 1
+            } catch {
+                continue
+            }
+        }
+    }
+
+    /// Manual removal of any saved source hard-mutes the matching lead so it is not auto-added again.
+    func recordSourceRemoval(_ source: FeedSource) {
+        let aliases = youtubeAliasMap()
+        if let leadID = LeadSourcePromotion.leadID(for: source) {
+            leadLedger.dismiss(id: leadID)
+        }
+        if source.kind == .youtube,
+           let handle = LeadExtractor.normalizedYouTubeChannel(source.identifier),
+           handle.hasPrefix("@"),
+           let channelID = aliases[handle] ?? youtubeHandleChannelIDStore.channelID(forHandle: handle),
+           let channelLeadID = LeadExtractor.youtubeLeadID(channel: channelID) {
+            leadLedger.dismiss(id: channelLeadID)
+        }
+        let matching = leadLedger.leads.filter {
+            LeadSourcePromotion.matches(source, lead: $0, youtubeAliases: aliases)
+        }
+        for lead in matching.prefix(EngagementLimits.maxLeads) {
+            leadLedger.dismiss(id: lead.id, seed: lead)
+        }
+        persistEngagement()
+    }
+
+    /// Explicit Settings re-add clears a previous source-removal mute.
+    func reviveLeadForManualSource(_ source: FeedSource) {
+        let aliases = youtubeAliasMap()
+        guard let leadID = LeadSourcePromotion.leadID(for: source) else { return }
+        let matchingDismissed = leadLedger.leads.contains {
+            LeadSourcePromotion.matches(source, lead: $0, youtubeAliases: aliases) && leadLedger.isDismissed($0.id)
+        }
+        guard leadLedger.isDismissed(leadID) || matchingDismissed else { return }
+        let seed = ExpansionLead(
+            id: leadID,
+            kind: source.kind == .x ? .xAuthor : .youtubeChannel,
+            value: source.kind == .x
+                ? (LeadExtractor.normalizedXHandle(source.identifier) ?? source.identifier)
+                : (LeadExtractor.normalizedYouTubeChannel(source.identifier) ?? source.identifier),
+            provenancePostID: "",
+            provenanceLabel: "Manually re-added",
+            weight: 0.70,
+            lastEngagedAt: Date()
+        )
+        leadLedger.revive(seed)
+        if source.kind == .youtube {
+            for lead in leadLedger.leads where LeadSourcePromotion.matches(source, lead: lead, youtubeAliases: aliases) {
+                leadLedger.revive(lead)
+            }
+        }
+        persistEngagement()
+    }
+
+    func youtubeAliasMap() -> [String: String] {
+        var aliases = leadLedger.youtubeChannelAliases
+        for source in feedSources where source.kind == .youtube {
+            guard let handle = LeadExtractor.normalizedYouTubeChannel(source.identifier),
+                  handle.hasPrefix("@"),
+                  let channelID = youtubeHandleChannelIDStore.channelID(forHandle: handle)
+            else { continue }
+            aliases[handle] = channelID
+        }
+        for (handle, channelID) in leadLedger.youtubeChannelAliases {
+            aliases[handle] = channelID
+        }
+        return aliases
+    }
+
+    func isDuplicateSource(kind: SourceKind, identifier: String) -> Bool {
+        let aliases = youtubeAliasMap()
+        let probe = FeedSource(kind: kind, identifier: identifier)
+        return feedSources.contains { existing in
+            guard existing.kind == kind else { return false }
+            if FeedSource.normalizedIdentifier(for: existing.identifier)
+                == FeedSource.normalizedIdentifier(for: identifier) {
+                return true
+            }
+            guard kind == .youtube else { return false }
+            return !LeadSourcePromotion.youtubeAliasKeys(for: existing.identifier, aliases: aliases)
+                .isDisjoint(with: LeadSourcePromotion.youtubeAliasKeys(for: probe.identifier, aliases: aliases))
+        }
     }
 
     private func fetchAndEnqueue(

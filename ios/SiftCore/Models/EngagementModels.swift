@@ -71,6 +71,17 @@ public enum LeadKind: String, Codable, CaseIterable, Sendable, Hashable {
     case githubRepo
     case rssFeed
     case youtubeChannel
+    case xAuthor
+
+    /// X author leads become fetchable only after they are promoted to a saved source.
+    public var isFetchable: Bool {
+        switch self {
+        case .githubRepo, .rssFeed, .youtubeChannel:
+            return true
+        case .xAuthor:
+            return false
+        }
+    }
 }
 
 public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -613,6 +624,7 @@ public struct LeadLedger: Equatable, Sendable {
     private static func kind(from id: String) -> LeadKind {
         if id.hasPrefix("github:") { return .githubRepo }
         if id.hasPrefix("youtube:") { return .youtubeChannel }
+        if id.hasPrefix("x:") { return .xAuthor }
         return .rssFeed
     }
 }
@@ -624,6 +636,7 @@ public enum LeadFetchScheduler: Sendable {
         now: Date = Date()
     ) -> [ExpansionLead] {
         ledger.activeLeads
+            .filter { $0.kind.isFetchable }
             .filter { ledger.shouldFetch($0, now: now) && $0.isSchedulable(now: now) }
             .sorted { lhs, rhs in
                 let left = lhs.currentMicroWeight(now: now)

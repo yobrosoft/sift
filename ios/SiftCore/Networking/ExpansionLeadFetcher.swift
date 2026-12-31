@@ -158,6 +158,9 @@ public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
             return try await fetchRSS(lead: lead, limit: clamped)
         case .youtubeChannel:
             return try await fetchYouTube(lead: lead, limit: clamped)
+        case .xAuthor:
+            // X author leads are fetched through saved `.x` sources after promotion.
+            return []
         }
     }
 
