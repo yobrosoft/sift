@@ -211,13 +211,18 @@ public actor XSourceFetcher: SourceFetching {
         let token = try resolvedToken()
         let packed = try packColdAndWarm(prepared)
         let selected: [XPreparedBatch]
+        let rotationStart: Int
         if applyRefreshCap {
-            selected = selectRotatedBatches(packed)
+            let selection = rotatedBatchWindow(packed)
+            selected = selection.batches
+            rotationStart = selection.start
         } else {
             selected = packed
+            rotationStart = 0
         }
 
         var remainingFatal: XSourceFetchError?
+        var attemptedBatches = 0
         for batch in selected {
             if let remainingFatal {
                 for item in batch.sources {
@@ -227,14 +232,28 @@ public actor XSourceFetcher: SourceFetching {
             }
             do {
                 let fetched = try await fetchPreparedBatch(batch, limit: limit, token: token)
-                attribute(fetched, batch: batch, limit: limit, into: &outcome)
+                attribute(fetched, batch: batch, into: &outcome)
+                attemptedBatches += 1
+                if applyRefreshCap {
+                    advanceRotationCursor(start: rotationStart, attempted: attemptedBatches, batchCount: packed.count)
+                }
                 persistState()
             } catch is CancellationError {
+                attemptedBatches += 1
+                if applyRefreshCap {
+                    advanceRotationCursor(start: rotationStart, attempted: attemptedBatches, batchCount: packed.count)
+                }
+                persistState()
                 throw CancellationError()
             } catch let error as XSourceFetchError {
                 for item in batch.sources {
                     outcome.failures[item.source.id] = error
                 }
+                attemptedBatches += 1
+                if applyRefreshCap {
+                    advanceRotationCursor(start: rotationStart, attempted: attemptedBatches, batchCount: packed.count)
+                }
+                persistState()
                 switch error {
                 case .missingToken, .unauthorized, .forbidden, .rateLimited:
                     remainingFatal = error
@@ -243,11 +262,21 @@ public actor XSourceFetcher: SourceFetching {
                 }
             } catch {
                 if SourceHTTPClient.isCancellation(error) {
+                    attemptedBatches += 1
+                    if applyRefreshCap {
+                        advanceRotationCursor(start: rotationStart, attempted: attemptedBatches, batchCount: packed.count)
+                    }
+                    persistState()
                     throw CancellationError()
                 }
                 for item in batch.sources {
                     outcome.failures[item.source.id] = .transport
                 }
+                attemptedBatches += 1
+                if applyRefreshCap {
+                    advanceRotationCursor(start: rotationStart, attempted: attemptedBatches, batchCount: packed.count)
+                }
+                persistState()
             }
         }
 
@@ -281,10 +310,10 @@ public actor XSourceFetcher: SourceFetching {
         }
     }
 
-    private func selectRotatedBatches(_ batches: [XPreparedBatch]) -> [XPreparedBatch] {
+    private func rotatedBatchWindow(_ batches: [XPreparedBatch]) -> (batches: [XPreparedBatch], start: Int) {
         guard !batches.isEmpty else {
             rotationCursor = 0
-            return []
+            return ([], 0)
         }
         let count = batches.count
         let start = ((rotationCursor % count) + count) % count
@@ -294,8 +323,15 @@ public actor XSourceFetcher: SourceFetching {
         for offset in 0..<take {
             selected.append(batches[(start + offset) % count])
         }
-        rotationCursor = (start + take) % count
-        return selected
+        return (selected, start)
+    }
+
+    private func advanceRotationCursor(start: Int, attempted: Int, batchCount: Int) {
+        guard batchCount > 0 else {
+            rotationCursor = 0
+            return
+        }
+        rotationCursor = (start + max(attempted, 0)) % batchCount
     }
 
     private func fetchPreparedBatch(
@@ -337,10 +373,10 @@ public actor XSourceFetcher: SourceFetching {
                 curatedAt: curatedAt,
                 limit: maxResults
             )
-            return XFetchedBatch(posts: posts, payload: payload)
+            return XFetchedBatch(posts: posts, payload: payload, maxResults: maxResults)
         } catch let error as XSourceFetchError {
-            if allowSinceIDRetry, case .httpStatus(400) = error, sinceID != nil {
-                for item in batch.sources {
+            if allowSinceIDRetry, case .httpStatus(400) = error, let sinceID {
+                for item in batch.sources where watermark(for: item.source.identifier).map({ Self.compareNumericID($0, sinceID) == .orderedSame }) == true {
                     clearWatermark(for: item)
                 }
                 persistState()
@@ -365,7 +401,6 @@ public actor XSourceFetcher: SourceFetching {
     private func attribute(
         _ fetched: XFetchedBatch,
         batch: XPreparedBatch,
-        limit: Int,
         into outcome: inout XRefreshOutcome
     ) {
         var assigned: [UUID: [Post]] = [:]
@@ -380,7 +415,6 @@ public actor XSourceFetcher: SourceFetching {
             }
         }
 
-        let perSourceLimit = max(limit, 0) == 0 ? defaultMaxResults : limit
         let batchSinceID = lowestSinceID(in: batch)
         for item in batch.sources {
             let existing = watermark(for: item.source.identifier)
@@ -393,8 +427,14 @@ public actor XSourceFetcher: SourceFetching {
             } else {
                 fresh = attributed
             }
-            outcome.posts[item.source.id] = Array(fresh.prefix(perSourceLimit))
-            advanceWatermark(for: item, posts: attributed, payload: fetched.payload, batchCount: batch.sources.count)
+            outcome.posts[item.source.id] = fresh
+            advanceWatermark(
+                for: item,
+                posts: fresh,
+                payload: fetched.payload,
+                batchCount: batch.sources.count,
+                maxResults: fetched.maxResults
+            )
         }
     }
 
@@ -422,10 +462,8 @@ public actor XSourceFetcher: SourceFetching {
             return topicMatches
         }
 
-        if let fallback = batch.sources.first {
-            return [fallback]
-        }
-        return []
+        // Unmatched posts may still belong to a topic clause. Never credit them to a handle source.
+        return batch.sources.filter { $0.handle == nil }
     }
 
     private func lowestSinceID(in batch: XPreparedBatch) -> String? {
@@ -465,7 +503,8 @@ public actor XSourceFetcher: SourceFetching {
         for item: XPreparedSource,
         posts: [Post],
         payload: XRecentSearchResponse,
-        batchCount: Int
+        batchCount: Int,
+        maxResults: Int
     ) {
         var newest: String?
         for post in posts where Self.isNumericID(post.id) {
@@ -477,7 +516,9 @@ public actor XSourceFetcher: SourceFetching {
                 newest = post.id
             }
         }
-        if batchCount == 1, let advanced = Self.advancedSinceID(from: payload) {
+        let resultCount = payload.meta?.resultCount ?? payload.data?.count ?? 0
+        let truncated = resultCount >= maxResults
+        if (!truncated || batchCount == 1), let advanced = Self.advancedSinceID(from: payload) {
             if let current = newest {
                 if Self.isNewerID(advanced, than: current) {
                     newest = advanced
@@ -584,7 +625,8 @@ public actor XSourceFetcher: SourceFetching {
     private func persistState() {
         var persisted = sinceIDs
         persisted.removeValue(forKey: Self.rotationCursorKey)
-        var state = XFetchPersistedState(sinceIDs: persisted).bounded()
+        let watermarkCap = max(XFetchLimits.maxPersistedSinceIDs - 1, 0)
+        var state = XFetchPersistedState(sinceIDs: persisted).bounded(maxSinceIDs: watermarkCap)
         state.sinceIDs[Self.rotationCursorKey] = String(max(rotationCursor, 0))
         sinceIDs = state.sinceIDs
         sinceIDs.removeValue(forKey: Self.rotationCursorKey)
@@ -1079,6 +1121,7 @@ private struct XPreparedBatch: Sendable {
 private struct XFetchedBatch: Sendable {
     var posts: [Post]
     var payload: XRecentSearchResponse
+    var maxResults: Int
 }
 
 private struct XRefreshOutcome: Sendable {
