@@ -33,14 +33,20 @@ public enum XHTTPSession {
 
 /// On-device X recent-search fetcher with Keychain bearer auth and `since_id` tracking.
 public actor XSourceFetcher: SourceFetching {
+    static let rotationCursorKey = "\u{1E}sift.x.rotationCursor"
+
     private let session: URLSession
     private let tokenProvider: any XBearerTokenProviding
     private let userID: String
     private let stateStore: any XFetchStateStoring
     private let defaultMaxResults: Int
+    private let maxBatchesPerRefresh: Int
     private let now: @Sendable () -> Date
 
     private var sinceIDs: [String: String]
+    private var rotationCursor: Int
+    private var exclusiveBusy = false
+    private var exclusiveWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(
         session: URLSession = XHTTPSession.make(),
@@ -48,6 +54,7 @@ public actor XSourceFetcher: SourceFetching {
         userID: String,
         stateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
         maxResults: Int = XFetchLimits.defaultMaxResults,
+        maxBatchesPerRefresh: Int = XFetchLimits.maxBatchesPerRefresh,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.session = session
@@ -55,9 +62,16 @@ public actor XSourceFetcher: SourceFetching {
         self.userID = userID
         self.stateStore = stateStore
         self.defaultMaxResults = XFetchLimits.clampedMaxResults(maxResults)
+        self.maxBatchesPerRefresh = max(1, maxBatchesPerRefresh)
         self.now = now
         let loaded = stateStore.load(userID: userID).bounded()
-        self.sinceIDs = loaded.sinceIDs
+        var loadedSinceIDs = loaded.sinceIDs
+        let storedCursor = loadedSinceIDs.removeValue(forKey: Self.rotationCursorKey)
+        self.sinceIDs = loadedSinceIDs
+        self.rotationCursor = Int(storedCursor ?? "") ?? 0
+        if self.rotationCursor < 0 {
+            self.rotationCursor = 0
+        }
     }
 
     public func fetchCandidates(for source: FeedSource, limit: Int) async throws -> [CandidatePost] {
@@ -71,42 +85,271 @@ public actor XSourceFetcher: SourceFetching {
             throw XSourceFetchError.unsupportedSource(source.kind)
         }
 
-        let query = try XQueryBuilder.query(from: source.identifier)
         let requested = limit <= 0 ? defaultMaxResults : limit
-        return try await fetchPosts(query: query, limit: requested)
+        let outcome = try await performRefresh(sources: [source], limit: requested, applyRefreshCap: false)
+        if let error = outcome.failures[source.id] {
+            throw error
+        }
+        return outcome.posts[source.id] ?? []
+    }
+
+    /// Packs `sources` into OR queries, fetches at most `maxBatchesPerRefresh` batches, and attributes posts.
+    public func fetchCandidates(from sources: [FeedSource], limit: Int) async throws -> FeedSourceFetchResult {
+        let requested = limit <= 0 ? defaultMaxResults : limit
+        let xSources = sources.filter { $0.kind == .x }
+        let outcome: XRefreshOutcome
+        do {
+            outcome = try await performRefresh(sources: xSources, limit: requested, applyRefreshCap: true)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as XSourceFetchError {
+            return FeedSourceFetchResult(
+                candidates: [],
+                errors: xSources.map { source in
+                    SourceFetchFailure(
+                        sourceID: source.id,
+                        kind: source.kind,
+                        identifier: source.identifier,
+                        error: error.asSourceFetchError
+                    )
+                }
+            )
+        } catch {
+            if SourceHTTPClient.isCancellation(error) {
+                throw CancellationError()
+            }
+            return FeedSourceFetchResult(
+                candidates: [],
+                errors: xSources.map { source in
+                    SourceFetchFailure(
+                        sourceID: source.id,
+                        kind: source.kind,
+                        identifier: source.identifier,
+                        error: XSourceFetchError.transport.asSourceFetchError
+                    )
+                }
+            )
+        }
+
+        var candidates: [CandidatePost] = []
+        var errors: [SourceFetchFailure] = []
+        for source in xSources {
+            if let error = outcome.failures[source.id] {
+                errors.append(
+                    SourceFetchFailure(
+                        sourceID: source.id,
+                        kind: source.kind,
+                        identifier: source.identifier,
+                        error: error.asSourceFetchError
+                    )
+                )
+                continue
+            }
+            let posts = outcome.posts[source.id] ?? []
+            candidates.append(contentsOf: posts.map { Self.candidate(from: $0, sourceID: source.id) })
+        }
+        return FeedSourceFetchResult(candidates: candidates, errors: errors)
     }
 
     public func sinceID(for identifier: String) throws -> String? {
-        let query = try XQueryBuilder.query(from: identifier)
-        return sinceIDs[query]
+        _ = try XQueryBuilder.query(from: identifier)
+        return watermark(for: identifier)
     }
 
-    func fetchPosts(query: String, limit: Int) async throws -> [Post] {
-        try await fetchPosts(query: query, limit: limit, allowSinceIDRetry: true)
+    public func rotationCursorValue() -> Int {
+        rotationCursor
     }
 
-    private func fetchPosts(query: String, limit: Int, allowSinceIDRetry: Bool) async throws -> [Post] {
-        guard query.count <= XFetchLimits.maxQueryLength else {
-            throw XSourceFetchError.oversizedQuery
+    private func performRefresh(
+        sources: [FeedSource],
+        limit: Int,
+        applyRefreshCap: Bool
+    ) async throws -> XRefreshOutcome {
+        await beginExclusive()
+        defer { endExclusive() }
+
+        var outcome = XRefreshOutcome()
+        var prepared: [XPreparedSource] = []
+        prepared.reserveCapacity(sources.count)
+        var seenKeys: Set<String> = []
+
+        for source in sources {
+            guard source.kind == .x else {
+                outcome.failures[source.id] = .unsupportedSource(source.kind)
+                continue
+            }
+            do {
+                guard let clause = try XQueryBuilder.clause(from: source.identifier),
+                      let key = XQueryBuilder.watermarkKey(for: source.identifier) else {
+                    throw XSourceFetchError.invalidQuery
+                }
+                if !seenKeys.insert(key).inserted {
+                    outcome.posts[source.id] = []
+                    continue
+                }
+                prepared.append(
+                    XPreparedSource(
+                        source: source,
+                        key: key,
+                        clause: clause,
+                        handle: XQueryBuilder.normalizedHandle(from: source.identifier),
+                        topic: XQueryBuilder.topicText(from: source.identifier)
+                    )
+                )
+            } catch let error as XSourceFetchError {
+                outcome.failures[source.id] = error
+            }
+        }
+
+        if prepared.isEmpty {
+            if sources.count == 1, let only = sources.first, let error = outcome.failures[only.id] {
+                throw error
+            }
+            return outcome
         }
 
         let token = try resolvedToken()
-        let maxResults = XFetchLimits.clampedMaxResults(limit)
-        let sinceID = sinceIDs[query]
+        let packed = try packColdAndWarm(prepared)
+        let selected: [XPreparedBatch]
+        if applyRefreshCap {
+            selected = selectRotatedBatches(packed)
+        } else {
+            selected = packed
+        }
+
+        var remainingFatal: XSourceFetchError?
+        for batch in selected {
+            if let remainingFatal {
+                for item in batch.sources {
+                    outcome.failures[item.source.id] = remainingFatal
+                }
+                continue
+            }
+            do {
+                let fetched = try await fetchPreparedBatch(batch, limit: limit, token: token)
+                attribute(fetched, batch: batch, limit: limit, into: &outcome)
+                persistState()
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as XSourceFetchError {
+                for item in batch.sources {
+                    outcome.failures[item.source.id] = error
+                }
+                switch error {
+                case .missingToken, .unauthorized, .forbidden, .rateLimited:
+                    remainingFatal = error
+                default:
+                    break
+                }
+            } catch {
+                if SourceHTTPClient.isCancellation(error) {
+                    throw CancellationError()
+                }
+                for item in batch.sources {
+                    outcome.failures[item.source.id] = .transport
+                }
+            }
+        }
+
+        persistState()
+        if sources.count == 1, let only = sources.first, let error = outcome.failures[only.id] {
+            throw error
+        }
+        return outcome
+    }
+
+    private func packColdAndWarm(_ sources: [XPreparedSource]) throws -> [XPreparedBatch] {
+        let cold = sources.filter { watermark(for: $0.source.identifier) == nil }
+        let warm = sources.filter { watermark(for: $0.source.identifier) != nil }
+        return try pack(cold) + pack(warm)
+    }
+
+    private func pack(_ sources: [XPreparedSource]) throws -> [XPreparedBatch] {
+        guard !sources.isEmpty else { return [] }
+        let packed = try XQueryBuilder.packedBatches(from: sources.map(\.source.identifier))
+        var byKey: [String: XPreparedSource] = [:]
+        for source in sources {
+            byKey[source.key] = source
+        }
+        return packed.compactMap { batch in
+            let members = batch.identifiers.compactMap { identifier -> XPreparedSource? in
+                guard let key = XQueryBuilder.watermarkKey(for: identifier) else { return nil }
+                return byKey[key]
+            }
+            guard !members.isEmpty else { return nil }
+            return XPreparedBatch(query: batch.query, sources: members)
+        }
+    }
+
+    private func selectRotatedBatches(_ batches: [XPreparedBatch]) -> [XPreparedBatch] {
+        guard !batches.isEmpty else {
+            rotationCursor = 0
+            return []
+        }
+        let count = batches.count
+        let start = ((rotationCursor % count) + count) % count
+        let take = min(maxBatchesPerRefresh, count)
+        var selected: [XPreparedBatch] = []
+        selected.reserveCapacity(take)
+        for offset in 0..<take {
+            selected.append(batches[(start + offset) % count])
+        }
+        rotationCursor = (start + take) % count
+        return selected
+    }
+
+    private func fetchPreparedBatch(
+        _ batch: XPreparedBatch,
+        limit: Int,
+        token: String
+    ) async throws -> XFetchedBatch {
+        try await fetchPreparedBatch(batch, limit: limit, token: token, allowSinceIDRetry: true)
+    }
+
+    private func fetchPreparedBatch(
+        _ batch: XPreparedBatch,
+        limit: Int,
+        token: String,
+        allowSinceIDRetry: Bool
+    ) async throws -> XFetchedBatch {
+        guard batch.query.count <= XFetchLimits.maxQueryLength else {
+            throw XSourceFetchError.oversizedQuery
+        }
+
+        let maxResults: Int
+        if batch.sources.count == 1 {
+            maxResults = XFetchLimits.clampedMaxResults(limit)
+        } else {
+            maxResults = XFetchLimits.maxMaxResults
+        }
+        let sinceID = lowestSinceID(in: batch)
 
         do {
             let payload = try await performSearch(
-                query: query,
+                query: batch.query,
                 maxResults: maxResults,
                 sinceID: sinceID,
                 token: token
             )
-            return reconcileSuccess(query: query, payload: payload, limit: limit, maxResults: maxResults)
+            let curatedAt = now()
+            let posts = Self.posts(
+                from: payload,
+                curatedAt: curatedAt,
+                limit: maxResults
+            )
+            return XFetchedBatch(posts: posts, payload: payload)
         } catch let error as XSourceFetchError {
             if allowSinceIDRetry, case .httpStatus(400) = error, sinceID != nil {
-                sinceIDs.removeValue(forKey: query)
+                for item in batch.sources {
+                    clearWatermark(for: item)
+                }
                 persistState()
-                return try await fetchPosts(query: query, limit: limit, allowSinceIDRetry: false)
+                return try await fetchPreparedBatch(
+                    batch,
+                    limit: limit,
+                    token: token,
+                    allowSinceIDRetry: false
+                )
             }
             throw error
         } catch is CancellationError {
@@ -116,6 +359,173 @@ public actor XSourceFetcher: SourceFetching {
                 throw CancellationError()
             }
             throw XSourceFetchError.transport
+        }
+    }
+
+    private func attribute(
+        _ fetched: XFetchedBatch,
+        batch: XPreparedBatch,
+        limit: Int,
+        into outcome: inout XRefreshOutcome
+    ) {
+        var assigned: [UUID: [Post]] = [:]
+        for item in batch.sources {
+            assigned[item.source.id] = []
+        }
+
+        for post in fetched.posts {
+            let matches = matchingSources(for: post, in: batch)
+            for item in matches {
+                assigned[item.source.id, default: []].append(post)
+            }
+        }
+
+        let perSourceLimit = max(limit, 0) == 0 ? defaultMaxResults : limit
+        let batchSinceID = lowestSinceID(in: batch)
+        for item in batch.sources {
+            let existing = watermark(for: item.source.identifier)
+            let attributed = assigned[item.source.id] ?? []
+            let fresh: [Post]
+            if let existing, let batchSinceID, Self.isOlderID(batchSinceID, than: existing) {
+                fresh = attributed.filter { post in
+                    Self.isNumericID(post.id) && Self.isNewerID(post.id, than: existing)
+                }
+            } else {
+                fresh = attributed
+            }
+            outcome.posts[item.source.id] = Array(fresh.prefix(perSourceLimit))
+            advanceWatermark(for: item, posts: attributed, payload: fetched.payload, batchCount: batch.sources.count)
+        }
+    }
+
+    private func matchingSources(for post: Post, in batch: XPreparedBatch) -> [XPreparedSource] {
+        if batch.sources.count == 1 {
+            return batch.sources
+        }
+
+        let handle = XQueryBuilder.sanitizedHandle(post.authorHandle)?.lowercased()
+        if let handle {
+            let handleMatches = batch.sources.filter { $0.handle == handle }
+            if !handleMatches.isEmpty {
+                return handleMatches
+            }
+        }
+
+        let haystack = "\(post.body ?? "") \(post.title ?? "") \(post.summary)".lowercased()
+        let topicMatches = batch.sources.filter { item in
+            guard item.handle == nil, let topic = item.topic?.lowercased(), !topic.isEmpty else {
+                return false
+            }
+            return haystack.contains(topic)
+        }
+        if !topicMatches.isEmpty {
+            return topicMatches
+        }
+
+        if let fallback = batch.sources.first {
+            return [fallback]
+        }
+        return []
+    }
+
+    private func lowestSinceID(in batch: XPreparedBatch) -> String? {
+        var lowest: String?
+        for item in batch.sources {
+            guard let value = watermark(for: item.source.identifier), Self.isNumericID(value) else {
+                continue
+            }
+            if let current = lowest {
+                if Self.isOlderID(value, than: current) {
+                    lowest = value
+                }
+            } else {
+                lowest = value
+            }
+        }
+        return lowest
+    }
+
+    private func watermark(for identifier: String) -> String? {
+        if let key = XQueryBuilder.watermarkKey(for: identifier), let value = sinceIDs[key], Self.isNumericID(value) {
+            return value
+        }
+        if let query = try? XQueryBuilder.query(from: identifier) {
+            if let value = sinceIDs[query], Self.isNumericID(value) {
+                return value
+            }
+            let lowered = query.lowercased()
+            if let value = sinceIDs[lowered], Self.isNumericID(value) {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private func advanceWatermark(
+        for item: XPreparedSource,
+        posts: [Post],
+        payload: XRecentSearchResponse,
+        batchCount: Int
+    ) {
+        var newest: String?
+        for post in posts where Self.isNumericID(post.id) {
+            if let current = newest {
+                if Self.isNewerID(post.id, than: current) {
+                    newest = post.id
+                }
+            } else {
+                newest = post.id
+            }
+        }
+        if batchCount == 1, let advanced = Self.advancedSinceID(from: payload) {
+            if let current = newest {
+                if Self.isNewerID(advanced, than: current) {
+                    newest = advanced
+                }
+            } else {
+                newest = advanced
+            }
+        }
+        guard let newest else { return }
+        if let existing = watermark(for: item.source.identifier) {
+            if Self.isNewerID(newest, than: existing) {
+                sinceIDs[item.key] = newest
+            } else {
+                sinceIDs[item.key] = existing
+            }
+        } else {
+            sinceIDs[item.key] = newest
+        }
+        if let query = try? XQueryBuilder.query(from: item.source.identifier) {
+            sinceIDs.removeValue(forKey: query)
+            sinceIDs.removeValue(forKey: query.lowercased())
+        }
+    }
+
+    private func clearWatermark(for item: XPreparedSource) {
+        sinceIDs.removeValue(forKey: item.key)
+        if let query = try? XQueryBuilder.query(from: item.source.identifier) {
+            sinceIDs.removeValue(forKey: query)
+            sinceIDs.removeValue(forKey: query.lowercased())
+        }
+    }
+
+    private func beginExclusive() async {
+        if !exclusiveBusy {
+            exclusiveBusy = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            exclusiveWaiters.append(continuation)
+        }
+    }
+
+    private func endExclusive() {
+        if exclusiveWaiters.isEmpty {
+            exclusiveBusy = false
+        } else {
+            let next = exclusiveWaiters.removeFirst()
+            next.resume()
         }
     }
 
@@ -158,32 +568,6 @@ public actor XSourceFetcher: SourceFetching {
         }
     }
 
-    private func reconcileSuccess(
-        query: String,
-        payload: XRecentSearchResponse,
-        limit: Int,
-        maxResults: Int
-    ) -> [Post] {
-        let curatedAt = now()
-        let posts = Self.posts(
-            from: payload,
-            curatedAt: curatedAt,
-            limit: max(limit, 0) == 0 ? maxResults : limit
-        )
-
-        if let advanced = Self.advancedSinceID(from: payload) {
-            if let existing = sinceIDs[query] {
-                if Self.isNewerID(advanced, than: existing) {
-                    sinceIDs[query] = advanced
-                }
-            } else {
-                sinceIDs[query] = advanced
-            }
-        }
-        persistState()
-        return posts
-    }
-
     private func resolvedToken() throws -> String {
         let raw: String?
         do {
@@ -198,8 +582,12 @@ public actor XSourceFetcher: SourceFetching {
     }
 
     private func persistState() {
-        let state = XFetchPersistedState(sinceIDs: sinceIDs).bounded()
+        var persisted = sinceIDs
+        persisted.removeValue(forKey: Self.rotationCursorKey)
+        var state = XFetchPersistedState(sinceIDs: persisted).bounded()
+        state.sinceIDs[Self.rotationCursorKey] = String(max(rotationCursor, 0))
         sinceIDs = state.sinceIDs
+        sinceIDs.removeValue(forKey: Self.rotationCursorKey)
         stateStore.save(state, userID: userID)
     }
 
@@ -648,11 +1036,54 @@ public actor XSourceFetcher: SourceFetching {
     }
 
     static func isNewerID(_ lhs: String, than rhs: String) -> Bool {
-        if lhs.count != rhs.count {
-            return lhs.count > rhs.count
-        }
-        return lhs > rhs
+        compareNumericID(lhs, rhs) == .orderedDescending
     }
+
+    static func isOlderID(_ lhs: String, than rhs: String) -> Bool {
+        compareNumericID(lhs, rhs) == .orderedAscending
+    }
+
+    /// Numeric comparison of decimal snowflake IDs. Longer digit strings win; equal lengths compare lexicographically.
+    static func compareNumericID(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let left = normalizedNumericID(lhs)
+        let right = normalizedNumericID(rhs)
+        if left.count != right.count {
+            return left.count > right.count ? .orderedDescending : .orderedAscending
+        }
+        if left == right {
+            return .orderedSame
+        }
+        return left > right ? .orderedDescending : .orderedAscending
+    }
+
+    static func normalizedNumericID(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = String(trimmed.drop(while: { $0 == "0" }))
+        return stripped.isEmpty ? "0" : stripped
+    }
+}
+
+private struct XPreparedSource: Sendable {
+    var source: FeedSource
+    var key: String
+    var clause: String
+    var handle: String?
+    var topic: String?
+}
+
+private struct XPreparedBatch: Sendable {
+    var query: String
+    var sources: [XPreparedSource]
+}
+
+private struct XFetchedBatch: Sendable {
+    var posts: [Post]
+    var payload: XRecentSearchResponse
+}
+
+private struct XRefreshOutcome: Sendable {
+    var posts: [UUID: [Post]] = [:]
+    var failures: [UUID: XSourceFetchError] = [:]
 }
 
 struct XRecentSearchResponse: Decodable, Sendable {

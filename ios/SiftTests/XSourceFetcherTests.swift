@@ -100,9 +100,12 @@ final class XSourceFetcherTests: XCTestCase {
             XCTAssertEqual(error as? XSourceFetchError, .oversizedQuery)
         }
 
-        let tooMany = (1...400).map { "@u\($0)" }
-        XCTAssertThrowsError(try XQueryBuilder.batches(from: tooMany)) { error in
-            XCTAssertEqual(error as? XSourceFetchError, .batchLimitExceeded)
+        let many = (1...400).map { "@u\($0)" }
+        let manyBatches = try XQueryBuilder.batches(from: many)
+        XCTAssertGreaterThan(manyBatches.count, XFetchLimits.maxBatchCount)
+        XCTAssertLessThanOrEqual(manyBatches.count, XFetchLimits.maxPackedBatchCount)
+        for batch in manyBatches {
+            XCTAssertLessThanOrEqual(batch.count, XFetchLimits.maxQueryLength)
         }
     }
 
@@ -175,6 +178,7 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.recordedRequests.count, 2)
         XCTAssertEqual(XFetchLimits.maxQueryLength, 512)
         XCTAssertEqual(XFetchLimits.maxBatchCount, 8)
+        XCTAssertEqual(XFetchLimits.maxBatchesPerRefresh, 4)
         XCTAssertEqual(XFetchLimits.minMaxResults, 10)
         XCTAssertEqual(XFetchLimits.maxMaxResults, 100)
     }
@@ -877,6 +881,275 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertNil(posts[1].thumbnailURL)
     }
 
+    func testMultiHandleORPackingUsesTwoQueriesForThirtyHandles() async throws {
+        let handles = (1...30).map { "@user\($0)" }
+        let packed = try XQueryBuilder.packedBatches(from: handles + ["@USER1", "  @user2  "])
+        XCTAssertLessThanOrEqual(packed.count, 2)
+        XCTAssertEqual(packed.flatMap(\.identifiers).count, 30)
+        for batch in packed {
+            XCTAssertLessThanOrEqual(batch.query.count, XFetchLimits.maxQueryLength)
+            XCTAssertTrue(batch.query.hasSuffix(" -is:retweet"))
+            if batch.identifiers.count > 1 {
+                XCTAssertTrue(batch.query.hasPrefix("("))
+                XCTAssertTrue(batch.query.contains(" OR "))
+            }
+        }
+
+        MockURLProtocol.setHandler { request in
+            try Self.assertSearchRequest(request, token: self.secretToken)
+            let query = Self.queryItems(request)["query"] ?? ""
+            XCTAssertLessThanOrEqual(query.count, XFetchLimits.maxQueryLength)
+            XCTAssertTrue(query.contains(" OR "))
+            XCTAssertEqual(Self.queryItems(request)["max_results"], "100")
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"meta":{"result_count":0}}"#.utf8))
+        }
+
+        let sources = handles.enumerated().map { index, handle in
+            FeedSource(id: UUID(), kind: .x, identifier: handle)
+        }
+        let result = try await makeFetcher().fetchCandidates(from: sources, limit: 20)
+        XCTAssertTrue(result.errors.isEmpty)
+        XCTAssertLessThanOrEqual(MockURLProtocol.recordedRequests.count, 2)
+        XCTAssertGreaterThan(MockURLProtocol.recordedRequests.count, 0)
+        XCTAssertLessThan(MockURLProtocol.recordedRequests.count, sources.count)
+    }
+
+    func testMixedHandleAndTopicQueriesKeepORPrecedence() async throws {
+        let packed = try XQueryBuilder.packedBatches(from: ["@openai", "swift concurrency", "@apple"])
+        XCTAssertEqual(packed.count, 1)
+        XCTAssertEqual(
+            packed[0].query,
+            "(from:openai OR \"swift concurrency\" OR from:apple) -is:retweet"
+        )
+        XCTAssertLessThanOrEqual(packed[0].query.count, XFetchLimits.maxQueryLength)
+
+        MockURLProtocol.setHandler { request in
+            XCTAssertEqual(
+                Self.queryItems(request)["query"],
+                "(from:openai OR \"swift concurrency\" OR from:apple) -is:retweet"
+            )
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.mixedAuthorPayload)
+        }
+
+        let openai = FeedSource(kind: .x, identifier: "@openai")
+        let topic = FeedSource(kind: .x, identifier: "swift concurrency")
+        let apple = FeedSource(kind: .x, identifier: "@apple")
+        let result = try await makeFetcher().fetchCandidates(from: [openai, topic, apple], limit: 20)
+        XCTAssertTrue(result.errors.isEmpty)
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
+
+        let bySource = Dictionary(grouping: result.candidates, by: \.sourceID)
+        XCTAssertEqual(bySource[openai.id]?.map(\.title), ["Hello from OpenAI"])
+        XCTAssertEqual(bySource[apple.id]?.map(\.title), ["Hello from Apple"])
+        XCTAssertEqual(bySource[topic.id]?.map(\.title), ["Notes on swift concurrency"])
+        XCTAssertEqual(bySource[openai.id]?.first?.authorHandle, "@OpenAI")
+    }
+
+    func testColdSourcesArePackedSeparatelyFromWarmSources() async throws {
+        let store = InMemoryXFetchStateStore()
+        store.save(XFetchPersistedState(sinceIDs: ["@openai": "200"]), userID: "user-a")
+
+        var queries: [(query: String, sinceID: String?)] = []
+        MockURLProtocol.setHandler { request in
+            let items = Self.queryItems(request)
+            queries.append((items["query"] ?? "", items["since_id"]))
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"meta":{"result_count":0}}"#.utf8))
+        }
+
+        let warm = FeedSource(kind: .x, identifier: "@OpenAI")
+        let cold = FeedSource(kind: .x, identifier: "@apple")
+        let fetcher = makeFetcher(stateStore: store)
+        _ = try await fetcher.fetchCandidates(from: [warm, cold], limit: 20)
+
+        XCTAssertEqual(queries.count, 2)
+        XCTAssertEqual(queries[0].query, "from:apple -is:retweet")
+        XCTAssertNil(queries[0].sinceID)
+        XCTAssertEqual(queries[1].query, "from:OpenAI -is:retweet")
+        XCTAssertEqual(queries[1].sinceID, "200")
+        let warmSince = try await fetcher.sinceID(for: "@OpenAI")
+        XCTAssertEqual(warmSince, "200")
+    }
+
+    func testWarmBatchUsesLowestNumericSinceIDAndUpdatesMonotonically() async throws {
+        let store = InMemoryXFetchStateStore()
+        store.save(
+            XFetchPersistedState(sinceIDs: ["@aaa": "10", "@bbb": "9", "@ccc": "50"]),
+            userID: "user-a"
+        )
+
+        var seenSinceIDs: [String?] = []
+        MockURLProtocol.setHandler { request in
+            seenSinceIDs.append(Self.queryItems(request)["since_id"])
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.numericWatermarkPayload)
+        }
+
+        let sources = [
+            FeedSource(kind: .x, identifier: "@aaa"),
+            FeedSource(kind: .x, identifier: "@bbb"),
+            FeedSource(kind: .x, identifier: "@ccc"),
+        ]
+        let fetcher = makeFetcher(stateStore: store)
+        let first = try await fetcher.fetchCandidates(from: sources, limit: 20)
+        XCTAssertEqual(seenSinceIDs, ["9"])
+        XCTAssertEqual(Set(first.candidates.map(\.title)), Set(["Older aaa", "Newer bbb"]))
+        XCTAssertFalse(first.candidates.map(\.title).contains("Already seen ccc"))
+        let aaa = try await fetcher.sinceID(for: "@aaa")
+        let bbb = try await fetcher.sinceID(for: "@bbb")
+        let ccc = try await fetcher.sinceID(for: "@ccc")
+        XCTAssertEqual(aaa, "11")
+        XCTAssertEqual(bbb, "12")
+        XCTAssertEqual(ccc, "50")
+
+        MockURLProtocol.reset()
+        MockURLProtocol.setHandler { request in
+            seenSinceIDs.append(Self.queryItems(request)["since_id"])
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(#"{"data":[{"id":"8","text":"stale","author_id":"1"}],"includes":{"users":[{"id":"1","username":"aaa","name":"A"}]},"meta":{"newest_id":"8","result_count":1}}"#.utf8)
+            )
+        }
+        _ = try await fetcher.fetchCandidates(from: sources, limit: 20)
+        let aaaAfter = try await fetcher.sinceID(for: "@aaa")
+        XCTAssertEqual(aaaAfter, "11")
+        XCTAssertEqual(seenSinceIDs.last, "11")
+    }
+
+    func testPerSourceSinceIDSurvivesChangingBatchMembership() async throws {
+        MockURLProtocol.setHandler { request in
+            let query = Self.queryItems(request)["query"] ?? ""
+            if query.contains("from:aaa") && query.contains("from:bbb") {
+                return .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.membershipFirstPayload)
+            }
+            XCTAssertEqual(Self.queryItems(request)["since_id"], "30")
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"meta":{"result_count":0}}"#.utf8))
+        }
+
+        let fetcher = makeFetcher()
+        let aaa = FeedSource(kind: .x, identifier: "@aaa")
+        let bbb = FeedSource(kind: .x, identifier: "@bbb")
+        let ccc = FeedSource(kind: .x, identifier: "@ccc")
+        _ = try await fetcher.fetchCandidates(from: [aaa, bbb], limit: 20)
+        let aaaSince = try await fetcher.sinceID(for: "@aaa")
+        let bbbSince = try await fetcher.sinceID(for: "@bbb")
+        XCTAssertEqual(aaaSince, "30")
+        XCTAssertEqual(bbbSince, "40")
+
+        MockURLProtocol.reset()
+        var secondRequests: [(query: String, sinceID: String?)] = []
+        MockURLProtocol.setHandler { request in
+            secondRequests.append((Self.queryItems(request)["query"] ?? "", Self.queryItems(request)["since_id"]))
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"meta":{"result_count":0}}"#.utf8))
+        }
+        _ = try await fetcher.fetchCandidates(from: [aaa, ccc], limit: 20)
+        XCTAssertEqual(secondRequests.count, 2)
+        XCTAssertEqual(secondRequests[0].query, "from:ccc -is:retweet")
+        XCTAssertNil(secondRequests[0].sinceID)
+        XCTAssertEqual(secondRequests[1].query, "from:aaa -is:retweet")
+        XCTAssertEqual(secondRequests[1].sinceID, "30")
+        let aaaAfter = try await fetcher.sinceID(for: "@aaa")
+        XCTAssertEqual(aaaAfter, "30")
+    }
+
+    func testBatchedStaleSinceIDHTTP400ClearsCursorsAndRetriesOnce() async throws {
+        let store = InMemoryXFetchStateStore()
+        store.save(
+            XFetchPersistedState(sinceIDs: ["@aaa": "10", "@bbb": "20"]),
+            userID: "user-a"
+        )
+
+        var queries: [(sinceID: String?, status: Int)] = []
+        MockURLProtocol.setHandler { request in
+            let sinceID = Self.queryItems(request)["since_id"]
+            if sinceID != nil {
+                queries.append((sinceID, 400))
+                return .init(status: 400, headers: [:], body: Data("since_id too old".utf8))
+            }
+            queries.append((sinceID, 200))
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.membershipFirstPayload)
+        }
+
+        let fetcher = makeFetcher(stateStore: store)
+        let sources = [
+            FeedSource(kind: .x, identifier: "@aaa"),
+            FeedSource(kind: .x, identifier: "@bbb"),
+        ]
+        let result = try await fetcher.fetchCandidates(from: sources, limit: 20)
+        XCTAssertEqual(queries.map(\.sinceID), ["10", nil])
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 2)
+        XCTAssertEqual(Set(result.candidates.map(\.title)), Set(["aaa 30", "bbb 40"]))
+        let aaa = try await fetcher.sinceID(for: "@aaa")
+        let bbb = try await fetcher.sinceID(for: "@bbb")
+        XCTAssertEqual(aaa, "30")
+        XCTAssertEqual(bbb, "40")
+    }
+
+    func testRefreshCapsAtFourBatchesAndRotatesAcrossRefreshes() async throws {
+        let sources = (1...200).map { index in
+            FeedSource(kind: .x, identifier: "@handle\(String(format: "%03d", index))")
+        }
+        var seenQueries: [String] = []
+        MockURLProtocol.setHandler { request in
+            let query = Self.queryItems(request)["query"] ?? ""
+            seenQueries.append(query)
+            XCTAssertLessThanOrEqual(query.count, XFetchLimits.maxQueryLength)
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"meta":{"result_count":0}}"#.utf8))
+        }
+
+        let packed = try XQueryBuilder.packedBatches(from: sources.map(\.identifier))
+        XCTAssertGreaterThan(packed.count, XFetchLimits.maxBatchesPerRefresh)
+
+        let fetcher = makeFetcher()
+        _ = try await fetcher.fetchCandidates(from: sources, limit: 20)
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 4)
+        let firstRound = seenQueries
+        XCTAssertEqual(firstRound.count, 4)
+        let cursorAfterFirst = await fetcher.rotationCursorValue()
+        XCTAssertEqual(cursorAfterFirst, 4)
+
+        MockURLProtocol.reset()
+        seenQueries = []
+        MockURLProtocol.setHandler { request in
+            seenQueries.append(Self.queryItems(request)["query"] ?? "")
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"meta":{"result_count":0}}"#.utf8))
+        }
+        _ = try await fetcher.fetchCandidates(from: sources, limit: 20)
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 4)
+        XCTAssertNotEqual(seenQueries, firstRound)
+        XCTAssertTrue(Set(seenQueries).isDisjoint(with: Set(firstRound)))
+    }
+
+    func testRotationCursorWrapsWhenSourceListShrinks() async throws {
+        let many = (1...200).map { FeedSource(kind: .x, identifier: "@handle\(String(format: "%03d", $0))") }
+        MockURLProtocol.setHandler { _ in
+            .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"meta":{"result_count":0}}"#.utf8))
+        }
+
+        let store = InMemoryXFetchStateStore()
+        let fetcher = makeFetcher(stateStore: store)
+        _ = try await fetcher.fetchCandidates(from: many, limit: 20)
+        let cursor = await fetcher.rotationCursorValue()
+        XCTAssertEqual(cursor, 4)
+        _ = try await fetcher.fetchCandidates(from: many, limit: 20)
+
+        let shrunk = Array(many.prefix(3))
+        MockURLProtocol.reset()
+        MockURLProtocol.setHandler { request in
+            let query = Self.queryItems(request)["query"] ?? ""
+            XCTAssertTrue(query.contains("from:handle001") || query.contains("from:handle002") || query.contains("from:handle003"))
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"meta":{"result_count":0}}"#.utf8))
+        }
+        let result = try await fetcher.fetchCandidates(from: shrunk, limit: 20)
+        XCTAssertTrue(result.errors.isEmpty)
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 1)
+        let wrapped = await fetcher.rotationCursorValue()
+        XCTAssertEqual(wrapped, 0)
+
+        let relaunched = makeFetcher(stateStore: store)
+        let relaunchedCursor = await relaunched.rotationCursorValue()
+        XCTAssertEqual(relaunchedCursor, 0)
+    }
+
     func testRedirectDelegateRefusesFollowOnRequests() {
         let delegate = XRedirectDenyingDelegate()
         let session = XHTTPSession.make()
@@ -1438,6 +1711,64 @@ final class XSourceFetcherTests: XCTestCase {
             ]
           },
           "meta": {"newest_id": "802", "result_count": 2}
+        }
+        """.utf8
+    )
+
+    private static let mixedAuthorPayload = Data(
+        """
+        {
+          "data": [
+            {"id": "201", "text": "Hello from OpenAI", "created_at": "2026-12-25T12:00:00.000Z", "author_id": "42"},
+            {"id": "202", "text": "Hello from Apple", "created_at": "2026-12-25T12:01:00.000Z", "author_id": "43"},
+            {"id": "203", "text": "Notes on swift concurrency", "created_at": "2026-12-25T12:02:00.000Z", "author_id": "44"}
+          ],
+          "includes": {
+            "users": [
+              {"id": "42", "username": "OpenAI", "name": "OpenAI"},
+              {"id": "43", "username": "Apple", "name": "Apple"},
+              {"id": "44", "username": "writer", "name": "Writer"}
+            ]
+          },
+          "meta": {"newest_id": "203", "result_count": 3}
+        }
+        """.utf8
+    )
+
+    private static let numericWatermarkPayload = Data(
+        """
+        {
+          "data": [
+            {"id": "11", "text": "Older aaa", "created_at": "2026-12-25T12:00:00.000Z", "author_id": "1"},
+            {"id": "12", "text": "Newer bbb", "created_at": "2026-12-25T12:01:00.000Z", "author_id": "2"},
+            {"id": "9", "text": "Already seen ccc", "created_at": "2026-12-25T12:02:00.000Z", "author_id": "3"}
+          ],
+          "includes": {
+            "users": [
+              {"id": "1", "username": "aaa", "name": "A"},
+              {"id": "2", "username": "bbb", "name": "B"},
+              {"id": "3", "username": "ccc", "name": "C"}
+            ]
+          },
+          "meta": {"newest_id": "12", "result_count": 3}
+        }
+        """.utf8
+    )
+
+    private static let membershipFirstPayload = Data(
+        """
+        {
+          "data": [
+            {"id": "30", "text": "aaa 30", "created_at": "2026-12-25T12:00:00.000Z", "author_id": "1"},
+            {"id": "40", "text": "bbb 40", "created_at": "2026-12-25T12:01:00.000Z", "author_id": "2"}
+          ],
+          "includes": {
+            "users": [
+              {"id": "1", "username": "aaa", "name": "A"},
+              {"id": "2", "username": "bbb", "name": "B"}
+            ]
+          },
+          "meta": {"newest_id": "40", "result_count": 2}
         }
         """.utf8
     )
