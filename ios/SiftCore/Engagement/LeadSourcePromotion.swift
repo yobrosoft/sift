@@ -9,7 +9,7 @@ public enum LeadSourcePromotion: Sendable {
     public static let reservedManualSlots = 5
 
     public static var maxGeneratedSources: Int {
-        max(0, FeedSource.maxSavedCount - reservedManualSlots)
+        max(0, FeedSource.maxActiveCount - reservedManualSlots)
     }
 
     public static func feedSourceDraft(
@@ -77,7 +77,7 @@ public enum LeadSourcePromotion: Sendable {
         currentSourceCount: Int,
         generatedSourceCount: Int
     ) -> Bool {
-        currentSourceCount < FeedSource.maxSavedCount - reservedManualSlots
+        currentSourceCount < FeedSource.maxActiveCount - reservedManualSlots
             && generatedSourceCount < maxGeneratedSources
     }
 

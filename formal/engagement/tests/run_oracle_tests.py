@@ -221,6 +221,64 @@ def check_merge_properties(oracle: Oracle) -> None:
     expect(all(f"https://old.example/{i}" not in kept for i in range(10)), f"older items survived eviction: {evict}")
 
 
+def check_source_scheduler_properties(oracle: Oracle) -> None:
+    for budget, expected in ((100, (60, 25, 15)), (24, (14, 6, 4)), (0, (0, 0, 0)), (1, (0, 0, 1))):
+        got = oracle.call({"op": "source_slots", "budget": budget})
+        expect(got["ok"] is True, f"source_slots failed: {got}")
+        expect((got["affinity"], got["stalest"], got["exploration"]) == expected,
+               f"slot split mismatch for {budget}: {got}")
+        expect(got["affinity"] + got["stalest"] + got["exploration"] == budget,
+               f"slots must sum to budget {budget}: {got}")
+
+    sources = []
+    for i in range(40):
+        sources.append({
+            "id": f"s{i:02d}",
+            "enabled": i % 11 != 0,
+            "archived": i % 13 == 0,
+            "origin": "generated" if i % 2 == 0 else "manual",
+            "affinity": (i * 17) % 1000,
+            "last_fetched_at": None if i % 5 == 0 else 1_000 + i,
+            "fetch_count": i % 7,
+        })
+    for budget in (0, 1, 4, 24, 100):
+        got = oracle.call({"op": "schedule_sources", "budget": budget, "sources": sources})
+        expect(got["ok"] is True, f"schedule_sources failed: {got}")
+        scheduled = got["scheduled"]
+        expect(got["length"] == len(scheduled), f"length mismatch: {got}")
+        expect(got["length"] <= budget, f"scheduled more than budget {budget}: {got}")
+        expect(got["length"] == min(budget, got["eligible"]), f"must fill min(budget, eligible): {got}")
+        expect(len(scheduled) == len(set(scheduled)), f"duplicate scheduled ids: {got}")
+        expect(got["unique"] is True, f"oracle unique flag false: {got}")
+        by_id = {row["id"]: row for row in sources}
+        for sid in scheduled:
+            row = by_id[sid]
+            expect(row["enabled"] is True, f"disabled source scheduled: {sid}")
+            expect(row["archived"] is False, f"archived source scheduled: {sid}")
+
+    decayed = oracle.call({"op": "decay_source_affinity", "affinity": 25_000, "elapsed_s": 10 * 86_400})
+    expect(decayed["affinity"] == 0, f"decay must stop at floor: {decayed}")
+
+    maintained = oracle.call({
+        "op": "maintain_sources",
+        "now": 2_000_000,
+        "active_cap": 1,
+        "sources": [
+            {"id": "manual", "enabled": True, "archived": False, "origin": "manual",
+             "affinity": 1, "last_fetched_at": 1, "last_engaged_at": 1, "fetch_count": 0},
+            {"id": "gen-low", "enabled": True, "archived": False, "origin": "generated",
+             "affinity": 5, "last_fetched_at": 1, "last_engaged_at": 1, "fetch_count": 0},
+            {"id": "gen-high", "enabled": True, "archived": False, "origin": "generated",
+             "affinity": 50, "last_fetched_at": 1, "last_engaged_at": 1, "fetch_count": 0},
+        ],
+    })
+    expect(maintained["ok"] is True, f"maintain_sources failed: {maintained}")
+    expect(maintained["manual_archived"] is False, f"manual source archived: {maintained}")
+    by_id = {row["id"]: row for row in maintained["sources"]}
+    expect(by_id["manual"]["archived"] is False, f"manual archived by cap: {maintained}")
+    expect(by_id["gen-low"]["archived"] is True, f"lowest generated should archive under cap: {maintained}")
+
+
 def main() -> int:
     if not ORACLE.is_file() or not os.access(ORACLE, os.X_OK):
         print(f"missing oracle binary: {ORACLE}", file=sys.stderr)
@@ -232,6 +290,7 @@ def main() -> int:
         check_dismiss_properties(oracle)
         check_budget_properties(oracle)
         check_merge_properties(oracle)
+        check_source_scheduler_properties(oracle)
     finally:
         oracle.close()
     print(f"engagement oracle tests passed ({golden} golden cases + property checks)")

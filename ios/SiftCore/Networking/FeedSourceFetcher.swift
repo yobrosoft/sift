@@ -68,7 +68,7 @@ public struct FeedSourceFetcher: FeedSourceFetching, Sendable {
         limit: Int = SourceFetchLimits.defaultLimit
     ) async throws -> FeedSourceFetchResult {
         let clamped = SourceFetchLimits.clampedLimit(limit)
-        let enabled = Array(sources.enumerated().filter { $0.element.isEnabled })
+        let enabled = Array(sources.enumerated().filter { $0.element.isSchedulable })
 
         var ordered: [(Int, Result<[CandidatePost], SourceFetchFailure>)] = []
         ordered.reserveCapacity(enabled.count)

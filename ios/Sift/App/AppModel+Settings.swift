@@ -7,7 +7,7 @@ import FoundationNetworking
 @MainActor
 extension AppModel {
     var enabledSourceCount: Int {
-        feedSources.filter(\.isEnabled).count
+        feedSources.filter(\.isSchedulable).count
     }
 
     var sourceCountLabel: String {

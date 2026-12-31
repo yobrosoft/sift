@@ -265,6 +265,7 @@ extension AppModel {
             auth: auth,
             userID: userID
         )
+        markFetchedSources(fetchableSources)
 
         var existingKeys = Set(
             (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
@@ -475,6 +476,7 @@ extension AppModel {
             auth: auth,
             userID: userID
         )
+        markFetchedSources(fetchableSources)
 
         var existingKeys = Set(
             (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }

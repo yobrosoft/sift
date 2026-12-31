@@ -37,7 +37,14 @@ public enum SourceKind: String, Codable, CaseIterable, Equatable, Hashable, Send
 
 public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
     public static let maxIdentifierLength = 200
-    public static let maxSavedCount = 100
+    /// Active (non-archived) sources that participate in refresh scheduling.
+    public static let maxActiveCount = 100
+    /// Archived generated sources retained for later revival / inspection.
+    public static let maxArchivedCount = 1_000
+    /// Total saved sources across active + archived tiers (1,000+ pool).
+    public static let maxSavedCount = maxActiveCount + maxArchivedCount
+    public static let defaultManualAffinity = 500_000
+    public static let defaultGeneratedAffinity = 200_000
 
     public var id: UUID
     public var kind: SourceKind
@@ -45,25 +52,50 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var isEnabled: Bool
     /// Missing values decode as `.manual` so existing saved sources stay compatible.
     public var origin: SourceOrigin
+    /// Integer affinity in `[0, SourceMaintenance.affinityMax]`.
+    public var affinityScore: Int
+    public var lastFetchedAt: Date?
+    public var lastEngagedAt: Date?
+    public var fetchCount: Int
+    public var isArchived: Bool
 
     public init(
         id: UUID = UUID(),
         kind: SourceKind,
         identifier: String,
         isEnabled: Bool = true,
-        origin: SourceOrigin = .manual
+        origin: SourceOrigin = .manual,
+        affinityScore: Int? = nil,
+        lastFetchedAt: Date? = nil,
+        lastEngagedAt: Date? = nil,
+        fetchCount: Int = 0,
+        isArchived: Bool = false
     ) {
         self.id = id
         self.kind = kind
         self.identifier = identifier
         self.isEnabled = isEnabled
         self.origin = origin
+        self.affinityScore = SourceMaintenance.clampAffinity(
+            affinityScore ?? Self.defaultAffinity(for: origin)
+        )
+        self.lastFetchedAt = lastFetchedAt
+        self.lastEngagedAt = lastEngagedAt
+        self.fetchCount = max(0, fetchCount)
+        self.isArchived = isArchived
     }
 
     public var isGenerated: Bool { origin == .generated }
+    public var isSchedulable: Bool { isEnabled && !isArchived }
+    public var scheduleID: String { id.uuidString.lowercased() }
+
+    public static func defaultAffinity(for origin: SourceOrigin) -> Int {
+        origin == .generated ? defaultGeneratedAffinity : defaultManualAffinity
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, kind, identifier, isEnabled, origin
+        case affinityScore, lastFetchedAt, lastEngagedAt, fetchCount, isArchived
     }
 
     public init(from decoder: Decoder) throws {
@@ -78,6 +110,15 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         } else {
             origin = .manual
         }
+        if let stored = try container.decodeIfPresent(Int.self, forKey: .affinityScore) {
+            affinityScore = SourceMaintenance.clampAffinity(stored)
+        } else {
+            affinityScore = Self.defaultAffinity(for: origin)
+        }
+        lastFetchedAt = try container.decodeIfPresent(Date.self, forKey: .lastFetchedAt)
+        lastEngagedAt = try container.decodeIfPresent(Date.self, forKey: .lastEngagedAt)
+        fetchCount = max(0, try container.decodeIfPresent(Int.self, forKey: .fetchCount) ?? 0)
+        isArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -87,6 +128,11 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         try container.encode(identifier, forKey: .identifier)
         try container.encode(isEnabled, forKey: .isEnabled)
         try container.encode(origin, forKey: .origin)
+        try container.encode(affinityScore, forKey: .affinityScore)
+        try container.encodeIfPresent(lastFetchedAt, forKey: .lastFetchedAt)
+        try container.encodeIfPresent(lastEngagedAt, forKey: .lastEngagedAt)
+        try container.encode(fetchCount, forKey: .fetchCount)
+        try container.encode(isArchived, forKey: .isArchived)
     }
 
     /// Trims, collapses whitespace, and normalizes a leading `@` for display.
@@ -153,7 +199,7 @@ public enum FeedSourceError: Error, Equatable, LocalizedError, Sendable {
         case .duplicate:
             return "That source is already added."
         case .limitReached:
-            return "You can save up to \(FeedSource.maxSavedCount) sources."
+            return "You can save up to \(FeedSource.maxSavedCount) sources (\(FeedSource.maxActiveCount) active)."
         case .notFound:
             return "That source is no longer saved."
         case .notSignedIn:

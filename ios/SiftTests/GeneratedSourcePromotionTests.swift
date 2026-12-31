@@ -416,7 +416,7 @@ final class GeneratedSourcePromotionTests: XCTestCase {
 
     func testGeneratedPromotionStopsBeforeCrowdingOutManualSources() async throws {
         let model = try await makeSignedInModel(leadFetcher: RecordingExpansionLeadFetcher())
-        let fillCount = FeedSource.maxSavedCount - LeadSourcePromotion.reservedManualSlots
+        let fillCount = FeedSource.maxActiveCount - LeadSourcePromotion.reservedManualSlots
         for index in 0..<fillCount {
             _ = try model.addSource(kind: .hackernews, identifier: "topic-\(index)")
         }

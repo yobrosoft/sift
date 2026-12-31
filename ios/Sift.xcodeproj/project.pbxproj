@@ -104,6 +104,8 @@
 		B92A00000000000000000003 /* PageLeadFetchCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageLeadFetchCoordinatorTests.swift; sourceTree = "<group>"; };
 		A10700000000000000000001 /* LeadSourcePromotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadSourcePromotion.swift; sourceTree = "<group>"; };
 		A10700000000000000000003 /* GeneratedSourcePromotionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneratedSourcePromotionTests.swift; sourceTree = "<group>"; };
+		A10800000000000000000001 /* SourceScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceScheduler.swift; sourceTree = "<group>"; };
+		A10800000000000000000003 /* SourceSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceSchedulerTests.swift; sourceTree = "<group>"; };
 		E41B00000000000000000006 /* DeterministicDecisionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeterministicDecisionEngine.swift; sourceTree = "<group>"; };
 		E41B00000000000000000007 /* EngagementTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngagementTimelineTests.swift; sourceTree = "<group>"; };
 		A55E00000000000000000001 /* XBearerTokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XBearerTokenStore.swift; sourceTree = "<group>"; };
@@ -185,6 +187,8 @@
 		B92A00000000000000000004 /* PageLeadFetchCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92A00000000000000000003 /* PageLeadFetchCoordinatorTests.swift */; };
 		A10700000000000000000002 /* LeadSourcePromotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10700000000000000000001 /* LeadSourcePromotion.swift */; };
 		A10700000000000000000004 /* GeneratedSourcePromotionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10700000000000000000003 /* GeneratedSourcePromotionTests.swift */; };
+		A10800000000000000000002 /* SourceScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10800000000000000000001 /* SourceScheduler.swift */; };
+		A10800000000000000000004 /* SourceSchedulerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10800000000000000000003 /* SourceSchedulerTests.swift */; };
 		E41B00000000000000000016 /* DeterministicDecisionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000006 /* DeterministicDecisionEngine.swift */; };
 		E41B00000000000000000017 /* EngagementTimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000007 /* EngagementTimelineTests.swift */; };
 		A55E00000000000000000011 /* XBearerTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A55E00000000000000000001 /* XBearerTokenStore.swift */; };
@@ -331,6 +335,7 @@
 			isa = PBXGroup;
 			children = (
 				A10700000000000000000001 /* LeadSourcePromotion.swift */,
+				A10800000000000000000001 /* SourceScheduler.swift */,
 			);
 			path = Engagement;
 			sourceTree = "<group>";
@@ -463,6 +468,7 @@
 				A55E00000000000000000007 /* ExpansionLeadFetcherTests.swift */,
 				B92A00000000000000000003 /* PageLeadFetchCoordinatorTests.swift */,
 				A10700000000000000000003 /* GeneratedSourcePromotionTests.swift */,
+				A10800000000000000000003 /* SourceSchedulerTests.swift */,
 			);
 			path = SiftTests;
 			sourceTree = "<group>";
@@ -538,6 +544,7 @@
 				A55E00000000000000000012 /* XQueryBuilder.swift in Sources */,
 				A55E00000000000000000013 /* XSourceFetcher.swift in Sources */,
 				A10700000000000000000002 /* LeadSourcePromotion.swift in Sources */,
+				A10800000000000000000002 /* SourceScheduler.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -613,6 +620,7 @@
 				A55E00000000000000000017 /* ExpansionLeadFetcherTests.swift in Sources */,
 				B92A00000000000000000004 /* PageLeadFetchCoordinatorTests.swift in Sources */,
 				A10700000000000000000004 /* GeneratedSourcePromotionTests.swift in Sources */,
+				A10800000000000000000004 /* SourceSchedulerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
