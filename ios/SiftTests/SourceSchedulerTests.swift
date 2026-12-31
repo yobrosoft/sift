@@ -318,6 +318,52 @@ final class SourceSchedulerTests: XCTestCase {
         XCTAssertEqual(revived.origin, .manual)
     }
 
+    func testReaddingYouTubeAliasRevivesArchivedHandleOrChannelRow() throws {
+        let channelID = "UCBJycsmduvYEL83R_U4JriQ"
+        let aliases = ["@mkbhd": channelID]
+        let store = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
+        )
+
+        let archivedHandle = FeedSource(
+            kind: .youtube,
+            identifier: "@mkbhd",
+            origin: .generated,
+            isArchived: true
+        )
+        try store.saveFeedSources([archivedHandle], forUserID: "joel")
+        let revivedFromChannel = try store.addSource(
+            kind: .youtube,
+            identifier: channelID,
+            forUserID: "joel",
+            youtubeAliases: aliases
+        )
+        XCTAssertEqual(revivedFromChannel.id, archivedHandle.id)
+        XCTAssertEqual(revivedFromChannel.identifier, "@mkbhd")
+        XCTAssertFalse(revivedFromChannel.isArchived)
+        XCTAssertEqual(store.feedSources(forUserID: "joel").count, 1)
+
+        let archivedChannel = FeedSource(
+            kind: .youtube,
+            identifier: channelID,
+            origin: .generated,
+            isArchived: true
+        )
+        try store.saveFeedSources([archivedChannel], forUserID: "joel")
+        let revivedFromHandle = try store.addSource(
+            kind: .youtube,
+            identifier: "@mkbhd",
+            forUserID: "joel",
+            youtubeAliases: aliases
+        )
+        XCTAssertEqual(revivedFromHandle.id, archivedChannel.id)
+        XCTAssertEqual(revivedFromHandle.identifier, channelID)
+        XCTAssertFalse(revivedFromHandle.isArchived)
+        XCTAssertEqual(store.feedSources(forUserID: "joel").count, 1)
+    }
+
     func testGeneratedRevivalRespectsReservedManualSlots() throws {
         let store = SettingsStore(
             persistence: InMemorySettingsPersistence(),

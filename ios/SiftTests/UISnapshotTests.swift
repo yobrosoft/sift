@@ -162,10 +162,21 @@ final class UISnapshotTests: XCTestCase {
             FeedSource(kind: .hackernews, identifier: "Top", isEnabled: true, origin: .manual),
             FeedSource(kind: .x, identifier: "@stale", isEnabled: false, origin: .generated, isArchived: true),
         ]
+        let archivedSize = CGSize(width: 393, height: 1_280)
         try writeSnapshot(
             named: "settings-sources-archived.png",
             directory: directory,
-            size: CGSize(width: 393, height: 1_280),
+            size: archivedSize,
+            root: NavigationStack {
+                SourcesView()
+            }
+            .environment(archivedModel)
+        )
+        try writeSnapshot(
+            named: "settings-sources-archived-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            size: archivedSize,
             root: NavigationStack {
                 SourcesView()
             }

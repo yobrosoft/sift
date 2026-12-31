@@ -190,12 +190,9 @@ struct SourcesView: View {
             PlatformBadge(platform: source.kind.platform)
             Text(source.identifier)
                 .lineLimit(1)
-                .layoutPriority(-1)
+                .layoutPriority(1)
             if source.isGenerated {
                 generatedBadge
-            }
-            if source.isArchived {
-                archivedBadge
             }
             Spacer(minLength: 8)
             Toggle("Enabled", isOn: enabledBinding(for: source))
@@ -203,21 +200,6 @@ struct SourcesView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(sourceAccessibilityLabel(source))
-    }
-
-    private var archivedBadge: some View {
-        Text("Archived")
-            .font(.caption2.weight(.semibold))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(Color.secondary.opacity(0.16))
-            )
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
     }
 
     private var generatedBadge: some View {

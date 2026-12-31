@@ -249,6 +249,8 @@ final class RichPostTests: XCTestCase {
         XCTAssertEqual(Post.formattedHandle("@ada"), "@ada")
         XCTAssertEqual(Post.formattedHandle("  @ada  "), "@ada")
         XCTAssertEqual(Post.formattedHandle("   "), "")
+        XCTAssertEqual(Post.formattedHandle("UCBJycsmduvYEL83R_U4JriQ"), "")
+        XCTAssertEqual(Post.formattedHandle("@UCBJycsmduvYEL83R_U4JriQ"), "")
     }
 
     func testPrimaryAndSecondaryTextAvoidDuplicatingBodyAndSummary() {

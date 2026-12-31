@@ -576,8 +576,14 @@ public final class SettingsStore: @unchecked Sendable {
             throw FeedSourceError.limitReached
         }
         let key = FeedSource.normalizedIdentifier(for: display)
-        if let existingIndex = sources.firstIndex(where: {
-            $0.kind == kind && FeedSource.normalizedIdentifier(for: $0.identifier) == key
+        if let existingIndex = sources.firstIndex(where: { existing in
+            guard existing.kind == kind else { return false }
+            if FeedSource.normalizedIdentifier(for: existing.identifier) == key {
+                return true
+            }
+            guard kind == .youtube else { return false }
+            return !LeadSourcePromotion.youtubeAliasKeys(for: existing.identifier, aliases: youtubeAliases)
+                .isDisjoint(with: LeadSourcePromotion.youtubeAliasKeys(for: display, aliases: youtubeAliases))
         }) {
             guard sources[existingIndex].isArchived else {
                 throw FeedSourceError.duplicate
@@ -588,30 +594,6 @@ public final class SettingsStore: @unchecked Sendable {
                 origin: origin,
                 forUserID: trimmedUserID
             )
-        }
-        if kind == .youtube {
-            let probeKeys = LeadSourcePromotion.youtubeAliasKeys(for: display, aliases: youtubeAliases)
-            if sources.contains(where: { existing in
-                existing.kind == .youtube
-                    && !existing.isArchived
-                    && !LeadSourcePromotion.youtubeAliasKeys(for: existing.identifier, aliases: youtubeAliases)
-                        .isDisjoint(with: probeKeys)
-            }) {
-                throw FeedSourceError.duplicate
-            }
-            if let archivedIndex = sources.firstIndex(where: { existing in
-                existing.kind == .youtube
-                    && existing.isArchived
-                    && !LeadSourcePromotion.youtubeAliasKeys(for: existing.identifier, aliases: youtubeAliases)
-                        .isDisjoint(with: probeKeys)
-            }) {
-                return try reviveArchivedSource(
-                    at: archivedIndex,
-                    sources: sources,
-                    origin: origin,
-                    forUserID: trimmedUserID
-                )
-            }
         }
         if origin == .generated {
             let activeCount = sources.filter { !$0.isArchived }.count

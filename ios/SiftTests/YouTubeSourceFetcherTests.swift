@@ -105,6 +105,43 @@ final class YouTubeSourceFetcherTests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.recordedRequests.count, 2)
     }
 
+    func testFetchedWatchPostHidesChannelIDAndStillCreditsYouTubeSource() async throws {
+        MockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.url?.path, "/feeds/videos.xml")
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/atom+xml"],
+                body: Data(Self.sampleFeed.utf8)
+            )
+        }
+
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: channelID)
+        let candidates = try await fetcher.fetchCandidates(for: source, limit: 1)
+        XCTAssertEqual(candidates.count, 1)
+        let post = candidates[0].curatedPost(summary: "A useful video.")
+        XCTAssertEqual(post.url.absoluteString, "https://www.youtube.com/watch?v=abc123")
+        XCTAssertEqual(post.youtubeChannelID, channelID)
+        XCTAssertFalse(post.formattedAuthorHandle.contains("UC"))
+        XCTAssertFalse(post.sourceLine.contains("UC"))
+        XCTAssertFalse(post.sourceLine.contains("@UC"))
+        XCTAssertEqual(post.formattedAuthorHandle, "")
+        XCTAssertEqual(post.sourceLine, "MKBHD")
+        XCTAssertTrue(
+            SourceAffinity.matches(
+                source,
+                post: post,
+                youtubeAliases: ["@mkbhd": channelID]
+            )
+        )
+        XCTAssertTrue(
+            SourceAffinity.matches(
+                FeedSource(kind: .youtube, identifier: "@mkbhd"),
+                post: post,
+                youtubeAliases: ["@mkbhd": channelID]
+            )
+        )
+    }
+
     func testPlainTopicIdentifiersAreRejectedWithoutNetworking() async {
         MockURLProtocol.setHandler { _ in
             XCTFail("plain YouTube topics must not make a network request")
