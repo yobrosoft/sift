@@ -236,6 +236,12 @@ extension AppModel {
             return
         }
 
+        let refreshCuratedAt = wallClockNow()
+        let resetToken = feedResetGeneration
+        let progressBox = OnDeviceRefreshProgressBox(
+            progress: OnDeviceRefreshProgress(existingKeys: currentCanonicalKeys())
+        )
+
         let fetchResult: FeedSourceFetchResult
         do {
             fetchResult = try await resolvedFeedSourceFetcher().fetchCandidates(
@@ -246,40 +252,92 @@ extension AppModel {
             finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
             return
         } catch {
-            guard isCurrentRefreshLock(lockToken, session: session) else { return }
+            guard isCurrentOnDeviceRefresh(
+                lockToken: lockToken,
+                session: session,
+                auth: auth,
+                userID: userID,
+                resetToken: resetToken
+            ) else { return }
             bannerError = error.localizedDescription
             refreshStatus = nil
             releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
             return
         }
 
-        guard isCurrentRefreshLock(lockToken, session: session) else { return }
-        guard auth == authGeneration, userID == feedSourcesUserID else { return }
+        guard isCurrentOnDeviceRefresh(
+            lockToken: lockToken,
+            session: session,
+            auth: auth,
+            userID: userID,
+            resetToken: resetToken
+        ) else { return }
         if Task.isCancelled {
             finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
             return
         }
+
         applyXFetchOutcome(
             requestedSources: fetchableSources,
             result: fetchResult,
             auth: auth,
             userID: userID
         )
-        markFetchedSources(Self.successfullyFetchedSources(fetchableSources, result: fetchResult))
-
-        var existingKeys = Set(
-            (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
-        )
-        existingKeys.formUnion(dismissedCanonicalURLs)
-        let unseenCandidates = DecisionPromptBuilder.boundedCandidates(
-            fetchResult.candidates,
-            excludingCanonicalKeys: existingKeys
+        markFetchedSources(
+            Self.successfullyFetchedSources(fetchableSources, result: fetchResult),
+            validatorsBySourceID: fetchResult.validatorsBySourceID
         )
 
-        if unseenCandidates.isEmpty {
-            pendingPosts = excludingDismissedPosts(
-                PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+        let ranked = FeedCandidateRanker.modelInputCandidates(
+            FeedSourceFetcher.deduplicated(fetchResult.candidates),
+            sources: fetchableSources,
+            excludingCanonicalKeys: progressBox.progress.existingKeys
+        )
+
+        do {
+            try await decideAndMergeProgressively(
+                ranked,
+                progressBox: progressBox,
+                curatedAt: refreshCuratedAt,
+                lockToken: lockToken,
+                session: session,
+                auth: auth,
+                userID: userID,
+                resetToken: resetToken,
+                destination: .visibleFeed
             )
+        } catch is CancellationError {
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
+            return
+        } catch {
+            guard isCurrentOnDeviceRefresh(
+                lockToken: lockToken,
+                session: session,
+                auth: auth,
+                userID: userID,
+                resetToken: resetToken
+            ) else { return }
+            bannerError = error.localizedDescription
+            refreshStatus = nil
+            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+            return
+        }
+
+        guard isCurrentOnDeviceRefresh(
+            lockToken: lockToken,
+            session: session,
+            auth: auth,
+            userID: userID,
+            resetToken: resetToken
+        ) else { return }
+
+        pendingPosts = excludingDismissedPosts(
+            PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+        )
+        feedGeneration += 1
+        isLoadingMore = false
+
+        if progressBox.progress.newPosts.isEmpty {
             if fetchResult.candidates.isEmpty, !fetchResult.errors.isEmpty {
                 bannerError = Self.onDeviceFetchFailureMessage(fetchResult.errors)
                 refreshStatus = xSourceNotice
@@ -296,61 +354,7 @@ extension AppModel {
             return
         }
 
-        let instructionText = currentCurationInstructions()
-        let decisions: [CandidateDecision]
-        do {
-            decisions = try await decisionEngine.decide(
-                candidates: unseenCandidates,
-                instructions: instructionText
-            )
-        } catch is CancellationError {
-            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
-            return
-        } catch {
-            guard isCurrentRefreshLock(lockToken, session: session) else { return }
-            bannerError = error.localizedDescription
-            refreshStatus = nil
-            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
-            return
-        }
-
-        guard isCurrentRefreshLock(lockToken, session: session) else { return }
-        if Task.isCancelled {
-            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
-            return
-        }
-
-        let curatedAt = Date()
-        var mergedKeys = existingKeys
-        var newPosts: [Post] = []
-        for decision in decisions where decision.keep {
-            let post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
-            let key = LocalPostID.canonicalKey(for: post.url)
-            if mergedKeys.contains(key) {
-                continue
-            }
-            mergedKeys.insert(key)
-            if isPostDismissed(post) {
-                continue
-            }
-            newPosts.append(post)
-        }
-        newPosts = LocalPostMerge.sortedForFeed(newPosts)
-
-        if !newPosts.isEmpty {
-            localPosts = Array((newPosts + localPosts).prefix(DecisionEngineLimits.maxLocalPosts))
-            persistLocalPosts()
-            posts = excludingDismissedPosts(LocalPostMerge.merge(backend: posts, local: newPosts))
-            feedState = .loaded
-            awaitingFirstCuration = false
-        }
-        pendingPosts = excludingDismissedPosts(
-            PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
-        )
-        feedGeneration += 1
-        isLoadingMore = false
-
-        let visibleNewCount = newPosts.filter { post in
+        let visibleNewCount = progressBox.progress.newPosts.filter { post in
             visiblePosts.contains(where: { $0.id == post.id })
         }.count
         let baseStatus: String
@@ -377,6 +381,10 @@ extension AppModel {
         _ sources: [FeedSource],
         result: FeedSourceFetchResult
     ) -> [FeedSource] {
+        if !result.fetchedSourceIDs.isEmpty {
+            let fetched = Set(result.fetchedSourceIDs)
+            return sources.filter { fetched.contains($0.id) }
+        }
         let failed = Set(result.errors.map(\.sourceID))
         return sources.filter { !failed.contains($0.id) }
     }
@@ -468,6 +476,12 @@ extension AppModel {
             return
         }
 
+        let refreshCuratedAt = wallClockNow()
+        let resetToken = feedResetGeneration
+        let progressBox = OnDeviceRefreshProgressBox(
+            progress: OnDeviceRefreshProgress(existingKeys: currentCanonicalKeys())
+        )
+
         let fetchResult: FeedSourceFetchResult
         do {
             fetchResult = try await resolvedFeedSourceFetcher().fetchCandidates(
@@ -478,57 +492,39 @@ extension AppModel {
             return
         }
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        guard resetToken == feedResetGeneration, isSignedIn else { return }
+
         applyXFetchOutcome(
             requestedSources: fetchableSources,
             result: fetchResult,
             auth: auth,
             userID: userID
         )
-        markFetchedSources(Self.successfullyFetchedSources(fetchableSources, result: fetchResult))
-
-        var existingKeys = Set(
-            (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
+        markFetchedSources(
+            Self.successfullyFetchedSources(fetchableSources, result: fetchResult),
+            validatorsBySourceID: fetchResult.validatorsBySourceID
         )
-        existingKeys.formUnion(dismissedCanonicalURLs)
-        let unseenCandidates = DecisionPromptBuilder.boundedCandidates(
-            fetchResult.candidates,
-            excludingCanonicalKeys: existingKeys
-        )
-        guard !unseenCandidates.isEmpty else { return }
 
-        let decisions: [CandidateDecision]
+        let ranked = FeedCandidateRanker.modelInputCandidates(
+            FeedSourceFetcher.deduplicated(fetchResult.candidates),
+            sources: fetchableSources,
+            excludingCanonicalKeys: progressBox.progress.existingKeys
+        )
         do {
-            decisions = try await decisionEngine.decide(
-                candidates: unseenCandidates,
-                instructions: currentCurationInstructions()
+            try await decideAndMergeProgressively(
+                ranked,
+                progressBox: progressBox,
+                curatedAt: refreshCuratedAt,
+                lockToken: nil,
+                session: session,
+                auth: auth,
+                userID: userID,
+                resetToken: resetToken,
+                destination: .pendingQueue
             )
         } catch {
             return
         }
-        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-
-        let curatedAt = Date()
-        var mergedKeys = existingKeys
-        var newPosts: [Post] = []
-        for decision in decisions where decision.keep {
-            let post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
-            let key = LocalPostID.canonicalKey(for: post.url)
-            if mergedKeys.contains(key) {
-                continue
-            }
-            mergedKeys.insert(key)
-            if isPostDismissed(post) {
-                continue
-            }
-            newPosts.append(post)
-        }
-        guard !newPosts.isEmpty else { return }
-        pendingPosts = PendingFeedQueue.enqueue(
-            incoming: excludingDismissedPosts(newPosts),
-            visible: posts,
-            existingPending: pendingPosts
-        )
-        pendingPosts = excludingDismissedPosts(pendingPosts)
     }
 
     private static func statusWithPartialFetchNote(
@@ -763,5 +759,143 @@ extension AppModel {
     func cancelRefreshPollingAndClearLock() {
         releaseRefreshLock()
         refreshStatus = nil
+    }
+
+    private func currentCanonicalKeys() -> Set<String> {
+        var keys = Set(
+            (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
+        )
+        keys.formUnion(dismissedCanonicalURLs)
+        return keys
+    }
+
+    private func isCurrentOnDeviceRefresh(
+        lockToken: Int?,
+        session: Int,
+        auth: Int,
+        userID: String?,
+        resetToken: Int
+    ) -> Bool {
+        guard isSignedIn,
+              session == settingsGeneration,
+              auth == authGeneration,
+              userID == feedSourcesUserID,
+              resetToken == feedResetGeneration
+        else { return false }
+        if let lockToken, !isCurrentRefreshLock(lockToken, session: session) {
+            return false
+        }
+        return true
+    }
+
+    /// Evaluates the globally ranked slice in small chunks and merges each kept
+    /// decision as soon as that chunk finishes.
+    private func decideAndMergeProgressively(
+        _ ranked: [CandidatePost],
+        progressBox: OnDeviceRefreshProgressBox,
+        curatedAt: Date,
+        lockToken: Int?,
+        session: Int,
+        auth: Int,
+        userID: String?,
+        resetToken: Int,
+        destination: OnDeviceMergeDestination
+    ) async throws {
+        let capped = Array(ranked.prefix(DecisionEngineLimits.maxModelInputCandidates))
+        let chunkSize = max(1, DecisionEngineLimits.progressiveDecisionChunkSize)
+        var index = 0
+        while index < capped.count {
+            try Task.checkCancellation()
+            guard isCurrentOnDeviceRefresh(
+                lockToken: lockToken,
+                session: session,
+                auth: auth,
+                userID: userID,
+                resetToken: resetToken
+            ) else { return }
+
+            let end = min(index + chunkSize, capped.count)
+            let chunk = Array(capped[index..<end])
+            index = end
+
+            let decisions = try await decisionEngine.decide(
+                candidates: chunk,
+                instructions: currentCurationInstructions()
+            )
+            guard isCurrentOnDeviceRefresh(
+                lockToken: lockToken,
+                session: session,
+                auth: auth,
+                userID: userID,
+                resetToken: resetToken
+            ) else { return }
+            if Task.isCancelled { throw CancellationError() }
+
+            mergeDecidedPosts(
+                decisions,
+                progressBox: progressBox,
+                curatedAt: curatedAt,
+                destination: destination
+            )
+        }
+    }
+
+    private func mergeDecidedPosts(
+        _ decisions: [CandidateDecision],
+        progressBox: OnDeviceRefreshProgressBox,
+        curatedAt: Date,
+        destination: OnDeviceMergeDestination
+    ) {
+        var newPosts: [Post] = []
+        for decision in decisions where decision.keep {
+            let post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
+            let key = LocalPostID.canonicalKey(for: post.url)
+            if progressBox.progress.existingKeys.contains(key) { continue }
+            progressBox.progress.existingKeys.insert(key)
+            if isPostDismissed(post) { continue }
+            newPosts.append(post)
+        }
+        newPosts = LocalPostMerge.sortedForFeed(newPosts)
+        guard !newPosts.isEmpty else { return }
+
+        progressBox.progress.newPosts.append(contentsOf: newPosts)
+        localPosts = Array((newPosts + localPosts).prefix(DecisionEngineLimits.maxLocalPosts))
+        persistLocalPosts()
+        switch destination {
+        case .visibleFeed:
+            posts = excludingDismissedPosts(LocalPostMerge.merge(backend: posts, local: newPosts))
+            pendingPosts = excludingDismissedPosts(
+                PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
+            )
+            feedState = .loaded
+            awaitingFirstCuration = false
+        case .pendingQueue:
+            pendingPosts = PendingFeedQueue.enqueue(
+                incoming: excludingDismissedPosts(newPosts),
+                visible: posts,
+                existingPending: pendingPosts
+            )
+            pendingPosts = excludingDismissedPosts(pendingPosts)
+        }
+        feedGeneration += 1
+        isLoadingMore = false
+    }
+}
+
+private enum OnDeviceMergeDestination {
+    case visibleFeed
+    case pendingQueue
+}
+
+private struct OnDeviceRefreshProgress {
+    var existingKeys: Set<String>
+    var newPosts: [Post] = []
+}
+
+private final class OnDeviceRefreshProgressBox: @unchecked Sendable {
+    var progress: OnDeviceRefreshProgress
+
+    init(progress: OnDeviceRefreshProgress) {
+        self.progress = progress
     }
 }

@@ -1094,6 +1094,7 @@ actor MockDecisionEngine: PostDecisionEngine {
     private var storedDecisions: [CandidateDecision]
     private(set) var decideCount = 0
     private(set) var lastInstructions: String?
+    private(set) var lastCandidates: [CandidatePost] = []
     private var storedError: Error?
 
     init(decisions: [CandidateDecision]) {
@@ -1111,10 +1112,11 @@ actor MockDecisionEngine: PostDecisionEngine {
     func decide(candidates: [CandidatePost], instructions: String) async throws -> [CandidateDecision] {
         decideCount += 1
         lastInstructions = instructions
-        _ = candidates
+        lastCandidates = candidates
         if let storedError {
             throw storedError
         }
-        return storedDecisions
+        let keys = Set(candidates.map { LocalPostID.canonicalKey(for: $0.url) })
+        return storedDecisions.filter { keys.contains(LocalPostID.canonicalKey(for: $0.candidate.url)) }
     }
 }

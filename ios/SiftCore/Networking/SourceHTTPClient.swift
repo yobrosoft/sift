@@ -48,6 +48,46 @@ enum SourceHTTPClient {
         maxBytes: Int,
         extraHeaders: [String: String] = [:]
     ) async throws -> Data {
+        let fetch = try await perform(
+            session: session,
+            url: url,
+            accept: accept,
+            maxBytes: maxBytes,
+            extraHeaders: extraHeaders,
+            validators: .empty,
+            allowNotModified: false
+        )
+        return fetch.data
+    }
+
+    /// Conditional GET for RSS, Atom, and YouTube feeds. HTTP 304 is a clean success.
+    static func getConditional(
+        session: URLSession,
+        url: URL,
+        accept: String,
+        maxBytes: Int,
+        validators: SourceHTTPValidators
+    ) async throws -> SourceHTTPFetch {
+        try await perform(
+            session: session,
+            url: url,
+            accept: accept,
+            maxBytes: maxBytes,
+            extraHeaders: [:],
+            validators: validators,
+            allowNotModified: true
+        )
+    }
+
+    private static func perform(
+        session: URLSession,
+        url: URL,
+        accept: String,
+        maxBytes: Int,
+        extraHeaders: [String: String],
+        validators: SourceHTTPValidators,
+        allowNotModified: Bool
+    ) async throws -> SourceHTTPFetch {
         try Task.checkCancellation()
         guard WebURL.httpURL(from: url) != nil else {
             throw SourceFetchError.invalidURL
@@ -62,15 +102,26 @@ enum SourceHTTPClient {
         for (field, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: field)
         }
+        validators.apply(to: &request)
 
-        let data: Data
+        let fetch: SourceHTTPFetch
         #if canImport(FoundationNetworking)
-        data = try await getBuffered(session: session, request: request, maxBytes: maxBytes)
+        fetch = try await getBuffered(
+            session: session,
+            request: request,
+            maxBytes: maxBytes,
+            allowNotModified: allowNotModified
+        )
         #else
-        data = try await getStreaming(session: session, request: request, maxBytes: maxBytes)
+        fetch = try await getStreaming(
+            session: session,
+            request: request,
+            maxBytes: maxBytes,
+            allowNotModified: allowNotModified
+        )
         #endif
         try Task.checkCancellation()
-        return data
+        return fetch
     }
 
     static func isCancellation(_ error: Error) -> Bool {
@@ -84,9 +135,16 @@ enum SourceHTTPClient {
         return nsError.domain == NSURLErrorDomain && nsError.code == URLError.cancelled.rawValue
     }
 
-    fileprivate static func validate(response: URLResponse, maxBytes: Int) throws -> HTTPURLResponse {
+    fileprivate static func validate(
+        response: URLResponse,
+        maxBytes: Int,
+        allowNotModified: Bool
+    ) throws -> HTTPURLResponse {
         guard let http = response as? HTTPURLResponse else {
             throw SourceFetchError.nonHTTPResponse
+        }
+        if allowNotModified, http.statusCode == 304 {
+            return http
         }
         guard (200..<300).contains(http.statusCode) else {
             throw SourceFetchError.httpStatus(http.statusCode)
@@ -110,8 +168,9 @@ enum SourceHTTPClient {
     private static func getBuffered(
         session: URLSession,
         request: URLRequest,
-        maxBytes: Int
-    ) async throws -> Data {
+        maxBytes: Int,
+        allowNotModified: Bool
+    ) async throws -> SourceHTTPFetch {
         let data: Data
         let response: URLResponse
         do {
@@ -119,27 +178,46 @@ enum SourceHTTPClient {
         } catch {
             try mapTransport(error)
         }
-        _ = try validate(response: response, maxBytes: maxBytes)
+        let http = try validate(
+            response: response,
+            maxBytes: maxBytes,
+            allowNotModified: allowNotModified
+        )
+        if http.statusCode == 304 {
+            return SourceHTTPFetch(
+                data: Data(),
+                statusCode: 304,
+                validators: SourceHTTPValidators.from(response: http)
+            )
+        }
         if data.count > maxBytes {
             throw SourceFetchError.oversizedResponse
         }
-        return data
+        return SourceHTTPFetch(
+            data: data,
+            statusCode: http.statusCode,
+            validators: SourceHTTPValidators.from(response: http)
+        )
     }
     #else
     private static func getStreaming(
         session: URLSession,
         request: URLRequest,
-        maxBytes: Int
-    ) async throws -> Data {
+        maxBytes: Int,
+        allowNotModified: Bool
+    ) async throws -> SourceHTTPFetch {
         try Task.checkCancellation()
 
-        let delegate = SourceHTTPStreamDelegate(maxBytes: maxBytes)
+        let delegate = SourceHTTPStreamDelegate(
+            maxBytes: maxBytes,
+            allowNotModified: allowNotModified
+        )
         let task = session.dataTask(with: request)
         task.delegate = delegate
         delegate.bind(task: task)
 
         do {
-            let (data, _) = try await withTaskCancellationHandler {
+            let (data, http) = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     delegate.attach(continuation)
                     if Task.isCancelled {
@@ -151,7 +229,18 @@ enum SourceHTTPClient {
             } onCancel: {
                 delegate.cancel()
             }
-            return data
+            if http.statusCode == 304 {
+                return SourceHTTPFetch(
+                    data: Data(),
+                    statusCode: 304,
+                    validators: SourceHTTPValidators.from(response: http)
+                )
+            }
+            return SourceHTTPFetch(
+                data: data,
+                statusCode: http.statusCode,
+                validators: SourceHTTPValidators.from(response: http)
+            )
         } catch let error as SourceFetchError {
             throw error
         } catch {
@@ -176,8 +265,11 @@ final class SourceHTTPStreamDelegate: NSObject, URLSessionDataDelegate, @uncheck
     private var cancelled = false
     private var task: URLSessionDataTask?
 
-    init(maxBytes: Int) {
+    private let allowNotModified: Bool
+
+    init(maxBytes: Int, allowNotModified: Bool = false) {
         self.maxBytes = maxBytes
+        self.allowNotModified = allowNotModified
         self.accumulator = SourceHTTPChunkAccumulator(maxBytes: maxBytes)
         super.init()
     }
@@ -228,16 +320,21 @@ final class SourceHTTPStreamDelegate: NSObject, URLSessionDataDelegate, @uncheck
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
         do {
-            let http = try SourceHTTPClient.validate(response: response, maxBytes: maxBytes)
-            if SourceHTTPChunkAccumulator.contentLengthExceedsLimit(
+            let http = try SourceHTTPClient.validate(
+                response: response,
+                maxBytes: maxBytes,
+                allowNotModified: allowNotModified
+            )
+            if http.statusCode != 304,
+               SourceHTTPChunkAccumulator.contentLengthExceedsLimit(
                 response.expectedContentLength,
                 maxBytes: maxBytes
-            ) {
+               ) {
                 throw SourceFetchError.oversizedResponse
             }
             lock.lock()
             httpResponse = http
-            if response.expectedContentLength > 0 {
+            if http.statusCode != 304, response.expectedContentLength > 0 {
                 accumulator.reserveCapacity(Int(response.expectedContentLength))
             }
             lock.unlock()
@@ -254,6 +351,10 @@ final class SourceHTTPStreamDelegate: NSObject, URLSessionDataDelegate, @uncheck
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
         if completed || cancelled || pendingError != nil {
+            lock.unlock()
+            return
+        }
+        if httpResponse?.statusCode == 304 {
             lock.unlock()
             return
         }
@@ -297,11 +398,11 @@ final class SourceHTTPStreamDelegate: NSObject, URLSessionDataDelegate, @uncheck
             finish(.failure(SourceFetchError.nonHTTPResponse))
             return
         }
-        if body.count > maxBytes {
+        if httpResponse.statusCode != 304, body.count > maxBytes {
             finish(.failure(SourceFetchError.oversizedResponse))
             return
         }
-        finish(.success((body, httpResponse)))
+        finish(.success((httpResponse.statusCode == 304 ? Data() : body, httpResponse)))
     }
 
     private func finish(_ result: Result<(Data, HTTPURLResponse), Error>) {

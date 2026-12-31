@@ -184,11 +184,39 @@ extension AppModel {
         return selected
     }
 
-    func markFetchedSources(_ sources: [FeedSource], at date: Date? = nil) {
+    func markFetchedSources(
+        _ sources: [FeedSource],
+        at date: Date? = nil,
+        validatorsBySourceID: [UUID: SourceHTTPValidators] = [:]
+    ) {
         guard let userID = feedSourcesUserID else { return }
         let ids = Set(sources.map(\.id))
-        try? settingsStore.markSourcesFetched(ids: ids, at: date ?? wallClockNow(), forUserID: userID)
+        try? settingsStore.applySuccessfulFetches(
+            ids: ids,
+            validatorsBySourceID: validatorsBySourceID,
+            at: date ?? wallClockNow(),
+            forUserID: userID
+        )
         feedSources = settingsStore.feedSources(forUserID: userID)
+    }
+
+    func clearPersistedHTTPValidators() {
+        if let userID = feedSourcesUserID ?? lastKnownUserID {
+            try? settingsStore.clearSourceHTTPValidators(forUserID: userID)
+            var snapshot = settingsStore.engagementSnapshot(forUserID: userID)
+            var ledger = LeadLedger(
+                leads: snapshot.leads,
+                dismissedIDs: Set(snapshot.dismissedLeadIDs),
+                youtubeChannelAliases: snapshot.youtubeChannelAliases
+            )
+            ledger.clearHTTPValidators()
+            snapshot.leads = ledger.leads
+            try? settingsStore.saveEngagementSnapshot(snapshot, forUserID: userID)
+        }
+        for index in feedSources.indices {
+            feedSources[index].clearHTTPValidators()
+        }
+        leadLedger.clearHTTPValidators()
     }
 
     func resolvedFeedSourceFetcher() -> any FeedSourceFetching {
@@ -342,6 +370,14 @@ struct XBatchingFeedSourceFetcher: FeedSourceFetching, Sendable {
         from sources: [FeedSource],
         limit: Int
     ) async throws -> FeedSourceFetchResult {
+        try await fetchCandidates(from: sources, limit: limit, onBatch: nil)
+    }
+
+    func fetchCandidates(
+        from sources: [FeedSource],
+        limit: Int,
+        onBatch: (@Sendable (FeedSourceFetchResult) async -> Void)?
+    ) async throws -> FeedSourceFetchResult {
         let enabled = sources.filter(\.isSchedulable)
         let xSources = enabled.filter { $0.kind == .x }
         let otherSources = enabled.filter { $0.kind != .x }
@@ -350,7 +386,11 @@ struct XBatchingFeedSourceFetcher: FeedSourceFetching, Sendable {
             guard !otherSources.isEmpty else {
                 return FeedSourceFetchResult(candidates: [], errors: [])
             }
-            return try await inner.fetchCandidates(from: otherSources, limit: limit)
+            return try await inner.fetchCandidates(
+                from: otherSources,
+                limit: limit,
+                onBatch: onBatch
+            )
         }()
 
         let xResult: FeedSourceFetchResult
@@ -358,6 +398,13 @@ struct XBatchingFeedSourceFetcher: FeedSourceFetching, Sendable {
             xResult = FeedSourceFetchResult(candidates: [], errors: [])
         } else {
             xResult = try await xFetcher.fetchCandidates(from: xSources, limit: limit)
+            if let onBatch, !xSources.isEmpty {
+                var xBatch = xResult
+                xBatch.fetchedSourceIDs = xSources.compactMap { source in
+                    xResult.errors.contains(where: { $0.sourceID == source.id }) ? nil : source.id
+                }
+                await onBatch(xBatch)
+            }
         }
         let otherResult = try await otherTask
 
@@ -373,6 +420,7 @@ struct XBatchingFeedSourceFetcher: FeedSourceFetching, Sendable {
 
         var candidates: [CandidatePost] = []
         var errors: [SourceFetchFailure] = []
+        var fetchedIDs: [UUID] = otherResult.fetchedSourceIDs
         for source in enabled {
             if let failure = errorsBySource[source.id] {
                 errors.append(failure)
@@ -380,11 +428,16 @@ struct XBatchingFeedSourceFetcher: FeedSourceFetching, Sendable {
             if let grouped = candidatesBySource[source.id] {
                 candidates.append(contentsOf: grouped)
             }
+            if source.kind == .x, errorsBySource[source.id] == nil {
+                fetchedIDs.append(source.id)
+            }
         }
 
         return FeedSourceFetchResult(
             candidates: Self.deduplicated(candidates),
-            errors: errors
+            errors: errors,
+            validatorsBySourceID: otherResult.validatorsBySourceID,
+            fetchedSourceIDs: fetchedIDs
         )
     }
 

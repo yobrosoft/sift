@@ -18,12 +18,36 @@ public struct YouTubeChannelIdentity: Equatable, Sendable {
     }
 }
 
+public struct ExpansionLeadFetchResult: Equatable, Sendable {
+    public var candidates: [CandidatePost]
+    public var validators: SourceHTTPValidators
+    public var notModified: Bool
+
+    public init(
+        candidates: [CandidatePost],
+        validators: SourceHTTPValidators = .empty,
+        notModified: Bool = false
+    ) {
+        self.candidates = candidates
+        self.validators = validators
+        self.notModified = notModified
+    }
+}
+
 public protocol ExpansionLeadFetching: Sendable {
     func fetchCandidates(for lead: ExpansionLead, limit: Int) async throws -> [CandidatePost]
+    func fetchLead(for lead: ExpansionLead, limit: Int) async throws -> ExpansionLeadFetchResult
     func fetchHTML(from url: URL) async throws -> String
     func canonicalYouTubeChannelID(for identifier: String) async throws -> String?
     func cachedYouTubeIdentity(for url: URL) -> YouTubeChannelIdentity?
     func resolveYouTubeIdentity(for url: URL) async throws -> YouTubeChannelIdentity
+}
+
+extension ExpansionLeadFetching {
+    public func fetchLead(for lead: ExpansionLead, limit: Int) async throws -> ExpansionLeadFetchResult {
+        let candidates = try await fetchCandidates(for: lead, limit: limit)
+        return ExpansionLeadFetchResult(candidates: candidates)
+    }
 }
 
 extension ExpansionLeadFetching {
@@ -149,18 +173,22 @@ public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
     }
 
     public func fetchCandidates(for lead: ExpansionLead, limit: Int) async throws -> [CandidatePost] {
-        guard lead.isActive else { return [] }
+        try await fetchLead(for: lead, limit: limit).candidates
+    }
+
+    public func fetchLead(for lead: ExpansionLead, limit: Int) async throws -> ExpansionLeadFetchResult {
+        guard lead.isActive else { return ExpansionLeadFetchResult(candidates: []) }
         let clamped = SourceFetchLimits.clampedLimit(limit)
         switch lead.kind {
         case .githubRepo:
-            return try await fetchGitHub(lead: lead, limit: clamped)
+            return ExpansionLeadFetchResult(candidates: try await fetchGitHub(lead: lead, limit: clamped))
         case .rssFeed:
             return try await fetchRSS(lead: lead, limit: clamped)
         case .youtubeChannel:
             return try await fetchYouTube(lead: lead, limit: clamped)
         case .xAuthor:
             // X author leads are fetched through saved `.x` sources after promotion.
-            return []
+            return ExpansionLeadFetchResult(candidates: [])
         }
     }
 
@@ -232,22 +260,42 @@ public struct ExpansionLeadFetcher: ExpansionLeadFetching, Sendable {
         }
     }
 
-    private func fetchRSS(lead: ExpansionLead, limit: Int) async throws -> [CandidatePost] {
+    private func fetchRSS(lead: ExpansionLead, limit: Int) async throws -> ExpansionLeadFetchResult {
         guard let url = WebURL.httpURL(from: lead.value) else {
             throw SourceFetchError.invalidURL
         }
-        let data = try await SourceHTTPClient.get(
+        let existing = lead.httpValidators
+        let fetch = try await SourceHTTPClient.getConditional(
             session: session,
             url: url,
             accept: "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-            maxBytes: SourceFetchLimits.maxXMLBytes
+            maxBytes: SourceFetchLimits.maxXMLBytes,
+            validators: existing
         )
-        return try RSSFeedParser.parse(data, sourceID: nil, limit: limit, feedURL: url)
+        if fetch.notModified {
+            return ExpansionLeadFetchResult(
+                candidates: [],
+                validators: existing.mergingNotModified(fetch.validators),
+                notModified: true
+            )
+        }
+        let candidates = try RSSFeedParser.parse(fetch.data, sourceID: nil, limit: limit, feedURL: url)
+        return ExpansionLeadFetchResult(
+            candidates: candidates,
+            validators: SourceHTTPValidators.replacingAfterSuccess(fetch.validators),
+            notModified: false
+        )
     }
 
-    private func fetchYouTube(lead: ExpansionLead, limit: Int) async throws -> [CandidatePost] {
-        let source = FeedSource(kind: .youtube, identifier: lead.value)
-        return try await youtube.fetchCandidates(for: source, limit: limit)
+    private func fetchYouTube(lead: ExpansionLead, limit: Int) async throws -> ExpansionLeadFetchResult {
+        var source = FeedSource(kind: .youtube, identifier: lead.value)
+        source.applyHTTPValidators(lead.httpValidators)
+        let payload = try await youtube.fetchPayload(for: source, limit: limit)
+        return ExpansionLeadFetchResult(
+            candidates: payload.candidates,
+            validators: payload.validators,
+            notModified: payload.notModified
+        )
     }
 
     private func githubAPIURL(path: String) throws -> URL {

@@ -173,10 +173,12 @@ extension AppModel {
         flushPendingPersistence()
         authGeneration += 1
         feedGeneration += 1
+        feedResetGeneration += 1
         isSignedIn = false
         sessionMessage = message
         signInError = nil
         clearXCredentialsAndState(forUserID: signedOutUserID)
+        clearPersistedHTTPValidators()
         lastKnownUserID = nil
         resetLoadedContent()
         feedState = .idle

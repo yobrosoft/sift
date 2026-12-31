@@ -119,6 +119,9 @@ final class AppModel {
     /// checks cannot enqueue a previous user's posts.
     var authGeneration = 0
     var feedGeneration = 0
+    /// Bumped only on clear/reset/sign-out. Progressive refresh merges must not
+    /// invalidate in-flight background lead fetches.
+    var feedResetGeneration = 0
     var feedSourcesUserID: String?
     var refreshPollGeneration = 0
     var refreshLockGeneration = 0
@@ -281,9 +284,11 @@ final class AppModel {
         cancelOnDeviceRefresh(clearStatus: true)
         cancelRefreshPollingAndClearLock()
         stopBackgroundRefreshLoop()
+        clearPersistedHTTPValidators()
         // Wiping loaded feed state must drop any in-flight page write. Callers
         // that immediately reload capture the bumped token in `loadFeed(reset:)`.
         feedGeneration += 1
+        feedResetGeneration += 1
         backgroundCheckInFlight = false
         lastBackgroundCheckElapsed = nil
         clearFeedSources()

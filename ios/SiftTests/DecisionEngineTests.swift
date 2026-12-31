@@ -249,11 +249,17 @@ final class DecisionEngineTests: XCTestCase {
         }
 
         let bounded = DecisionPromptBuilder.boundedCandidates(candidates)
-        XCTAssertEqual(bounded.count, DecisionEngineLimits.maxCandidatesPerRefresh)
-        XCTAssertEqual(bounded.prefix(4).map(\.title), ["HN 0", "YT 0", "HN 1", "YT 1"])
+        XCTAssertEqual(bounded.count, DecisionEngineLimits.maxModelInputCandidates)
+        XCTAssertEqual(
+            bounded.prefix(FeedDiversityLimits.maxCandidatesPerSource).map(\.title),
+            ["HN 0", "HN 1", "HN 2", "HN 3"]
+        )
         XCTAssertTrue(bounded.contains(where: { $0.title.hasPrefix("YT") }))
-        XCTAssertEqual(bounded.filter { $0.sourceID == hn }.count, 8)
-        XCTAssertEqual(bounded.filter { $0.sourceID == yt }.count, 8)
+        XCTAssertEqual(
+            bounded.filter { $0.sourceID == hn }.count,
+            DecisionEngineLimits.maxModelInputCandidates - FeedDiversityLimits.maxCandidatesPerSource
+        )
+        XCTAssertEqual(bounded.filter { $0.sourceID == yt }.count, FeedDiversityLimits.maxCandidatesPerSource)
     }
 
     func testPartialCandidateFailureKeepsSuccessfulDecisions() async throws {

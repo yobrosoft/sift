@@ -95,13 +95,47 @@ public struct SourceFetchFailure: Error, Equatable, Sendable {
 public struct FeedSourceFetchResult: Equatable, Sendable {
     public var candidates: [CandidatePost]
     public var errors: [SourceFetchFailure]
+    /// Updated validators keyed by source ID after a successful RSS/Atom/YouTube fetch.
+    public var validatorsBySourceID: [UUID: SourceHTTPValidators]
+    public var fetchedSourceIDs: [UUID]
 
-    public init(candidates: [CandidatePost], errors: [SourceFetchFailure]) {
+    public init(
+        candidates: [CandidatePost],
+        errors: [SourceFetchFailure],
+        validatorsBySourceID: [UUID: SourceHTTPValidators] = [:],
+        fetchedSourceIDs: [UUID] = []
+    ) {
         self.candidates = candidates
         self.errors = errors
+        self.validatorsBySourceID = validatorsBySourceID
+        self.fetchedSourceIDs = fetchedSourceIDs
+    }
+}
+
+public struct SourceCandidateFetch: Equatable, Sendable {
+    public var candidates: [CandidatePost]
+    public var validators: SourceHTTPValidators
+    public var notModified: Bool
+
+    public init(
+        candidates: [CandidatePost],
+        validators: SourceHTTPValidators = .empty,
+        notModified: Bool = false
+    ) {
+        self.candidates = candidates
+        self.validators = validators
+        self.notModified = notModified
     }
 }
 
 public protocol SourceFetching: Sendable {
     func fetchCandidates(for source: FeedSource, limit: Int) async throws -> [CandidatePost]
+    func fetchPayload(for source: FeedSource, limit: Int) async throws -> SourceCandidateFetch
+}
+
+extension SourceFetching {
+    public func fetchPayload(for source: FeedSource, limit: Int) async throws -> SourceCandidateFetch {
+        let candidates = try await fetchCandidates(for: source, limit: limit)
+        return SourceCandidateFetch(candidates: candidates)
+    }
 }

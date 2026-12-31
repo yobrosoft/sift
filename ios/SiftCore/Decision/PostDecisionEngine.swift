@@ -35,6 +35,10 @@ public protocol PostDecisionEngine: Sendable {
 
 public enum DecisionEngineLimits {
     public static let maxCandidatesPerRefresh = 16
+    /// Hard cap on unseen candidates handed to on-device Apple Intelligence.
+    public static let maxModelInputCandidates = maxCandidatesPerRefresh
+    /// Decision chunks merged as Apple Intelligence finishes each slice.
+    public static let progressiveDecisionChunkSize = 1
     public static let maxInstructionsLength = 800
     public static let maxTitleLength = 180
     public static let maxBodyLength = 360
@@ -57,12 +61,15 @@ public enum DecisionPromptBuilder {
 
     public static func boundedCandidates(
         _ candidates: [CandidatePost],
-        excludingCanonicalKeys existingKeys: Set<String> = []
+        excludingCanonicalKeys existingKeys: Set<String> = [],
+        sources: [FeedSource] = []
     ) -> [CandidatePost] {
-        let unseen = candidates.filter { candidate in
-            !existingKeys.contains(LocalPostID.canonicalKey(for: candidate.url))
-        }
-        return Array(interleavedBySource(unseen).prefix(DecisionEngineLimits.maxCandidatesPerRefresh))
+        FeedCandidateRanker.modelInputCandidates(
+            candidates,
+            sources: sources,
+            excludingCanonicalKeys: existingKeys,
+            limit: DecisionEngineLimits.maxModelInputCandidates
+        )
     }
 
     public static func interleavedBySource(_ candidates: [CandidatePost]) -> [CandidatePost] {

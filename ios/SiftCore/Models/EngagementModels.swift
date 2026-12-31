@@ -96,6 +96,8 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
     public var dismissed: Bool
     public var dormant: Bool
     public var metered: Bool
+    public var etag: String?
+    public var lastModified: String?
 
     public init(
         id: String,
@@ -109,7 +111,9 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         dismissed: Bool = false,
         provenancePostIDs: [String] = [],
         metered: Bool = false,
-        dormant: Bool = false
+        dormant: Bool = false,
+        etag: String? = nil,
+        lastModified: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -124,6 +128,17 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         self.dismissed = dismissed
         self.dormant = dormant
         self.metered = metered
+        self.etag = SourceHTTPValidators.sanitized(etag)
+        self.lastModified = SourceHTTPValidators.sanitized(lastModified)
+    }
+
+    public var httpValidators: SourceHTTPValidators {
+        SourceHTTPValidators(etag: etag, lastModified: lastModified)
+    }
+
+    public mutating func applyHTTPValidators(_ validators: SourceHTTPValidators) {
+        etag = validators.etag
+        lastModified = validators.lastModified
     }
 
     /// First provenance post ID, kept for call sites that still read a single value.
@@ -193,6 +208,7 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
     enum CodingKeys: String, CodingKey {
         case id, kind, value, provenancePostID, provenancePostIDs, provenanceLabel
         case weight, lastEngagedAt, lastFetchedAt, dismissed, dormant, metered
+        case etag, lastModified
     }
 
     public init(from decoder: Decoder) throws {
@@ -210,6 +226,10 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         dismissed = try container.decodeIfPresent(Bool.self, forKey: .dismissed) ?? false
         dormant = try container.decodeIfPresent(Bool.self, forKey: .dormant) ?? false
         metered = try container.decodeIfPresent(Bool.self, forKey: .metered) ?? false
+        etag = SourceHTTPValidators.sanitized(try container.decodeIfPresent(String.self, forKey: .etag))
+        lastModified = SourceHTTPValidators.sanitized(
+            try container.decodeIfPresent(String.self, forKey: .lastModified)
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -226,6 +246,8 @@ public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendabl
         try container.encode(dismissed, forKey: .dismissed)
         try container.encode(dormant, forKey: .dormant)
         try container.encode(metered, forKey: .metered)
+        try container.encodeIfPresent(etag, forKey: .etag)
+        try container.encodeIfPresent(lastModified, forKey: .lastModified)
     }
 
     public static func boundedProvenance(_ ids: [String]) -> [String] {
@@ -424,6 +446,12 @@ public struct LeadLedger: Equatable, Sendable {
             if existing.lastFetchedAt == nil {
                 existing.lastFetchedAt = incoming.lastFetchedAt
             }
+            if existing.etag == nil {
+                existing.etag = incoming.etag
+            }
+            if existing.lastModified == nil {
+                existing.lastModified = incoming.lastModified
+            }
             leads[index] = existing
             leads = Self.bounded(leads)
             return existing
@@ -549,6 +577,18 @@ public struct LeadLedger: Equatable, Sendable {
     public mutating func markFetched(id: String, at date: Date) {
         guard let index = leads.firstIndex(where: { $0.id == id }) else { return }
         leads[index].lastFetchedAt = date
+    }
+
+    public mutating func applyHTTPValidators(id: String, validators: SourceHTTPValidators) {
+        guard let index = leads.firstIndex(where: { $0.id == id }) else { return }
+        leads[index].applyHTTPValidators(validators)
+    }
+
+    public mutating func clearHTTPValidators() {
+        for index in leads.indices {
+            leads[index].etag = nil
+            leads[index].lastModified = nil
+        }
     }
 
     public func shouldFetch(_ lead: ExpansionLead, now: Date = Date()) -> Bool {
