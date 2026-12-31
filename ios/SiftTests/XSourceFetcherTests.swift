@@ -1075,7 +1075,7 @@ final class XSourceFetcherTests: XCTestCase {
             FeedSource(kind: .x, identifier: "@bbb"),
         ]
         let result = try await fetcher.fetchCandidates(from: sources, limit: 20)
-        XCTAssertEqual(queries.map(\.sinceID), ["10", "20"])
+        XCTAssertEqual(queries.map(\.sinceID), ["10", nil])
         XCTAssertEqual(MockURLProtocol.recordedRequests.count, 2)
         XCTAssertEqual(Set(result.candidates.map(\.title)), Set(["aaa 30", "bbb 40"]))
         let aaa = try await fetcher.sinceID(for: "@aaa")
@@ -1240,11 +1240,48 @@ final class XSourceFetcherTests: XCTestCase {
             FeedSource(kind: .x, identifier: "@bbb"),
         ]
         _ = try await fetcher.fetchCandidates(from: sources, limit: 20)
-        XCTAssertEqual(seenSinceIDs, ["10", "20"])
+        XCTAssertEqual(seenSinceIDs, ["10", nil])
         let aaa = try await fetcher.sinceID(for: "@aaa")
         let bbb = try await fetcher.sinceID(for: "@bbb")
         XCTAssertEqual(aaa, "30")
         XCTAssertEqual(bbb, "20")
+    }
+
+    func testStaleSinceIDRetryOmitsSinceIDWhenMultipleWatermarksAreStale() async throws {
+        let store = InMemoryXFetchStateStore()
+        store.save(
+            XFetchPersistedState(sinceIDs: ["@aaa": "10", "@bbb": "20", "@ccc": "30"]),
+            userID: "user-a"
+        )
+
+        var seenSinceIDs: [String?] = []
+        MockURLProtocol.setHandler { request in
+            let sinceID = Self.queryItems(request)["since_id"]
+            seenSinceIDs.append(sinceID)
+            if sinceID != nil {
+                return .init(status: 400, headers: [:], body: Data("since_id too old".utf8))
+            }
+            return .init(status: 200, headers: ["Content-Type": "application/json"], body: Self.multiStaleRetryPayload)
+        }
+
+        let fetcher = makeFetcher(stateStore: store)
+        let sources = [
+            FeedSource(kind: .x, identifier: "@aaa"),
+            FeedSource(kind: .x, identifier: "@bbb"),
+            FeedSource(kind: .x, identifier: "@ccc"),
+        ]
+        let result = try await fetcher.fetchCandidates(from: sources, limit: 20)
+        XCTAssertEqual(seenSinceIDs, ["10", nil])
+        XCTAssertEqual(MockURLProtocol.recordedRequests.count, 2)
+        XCTAssertTrue(result.errors.isEmpty)
+        XCTAssertEqual(Set(result.candidates.map(\.title)), Set(["aaa 11", "ccc 40"]))
+        XCTAssertFalse(result.candidates.map(\.title).contains("bbb 15"))
+        let aaa = try await fetcher.sinceID(for: "@aaa")
+        let bbb = try await fetcher.sinceID(for: "@bbb")
+        let ccc = try await fetcher.sinceID(for: "@ccc")
+        XCTAssertEqual(aaa, "40")
+        XCTAssertEqual(bbb, "40")
+        XCTAssertEqual(ccc, "40")
     }
 
     func testQuietBatchMembersAdvanceToNewestIDWhenResponseIsNotTruncated() async throws {
@@ -1947,6 +1984,26 @@ final class XSourceFetcherTests: XCTestCase {
             ]
           },
           "meta": {"newest_id": "30", "result_count": 100}
+        }
+        """.utf8
+    )
+
+    private static let multiStaleRetryPayload = Data(
+        """
+        {
+          "data": [
+            {"id": "11", "text": "aaa 11", "created_at": "2026-12-25T12:00:00.000Z", "author_id": "1"},
+            {"id": "15", "text": "bbb 15", "created_at": "2026-12-25T12:01:00.000Z", "author_id": "2"},
+            {"id": "40", "text": "ccc 40", "created_at": "2026-12-25T12:02:00.000Z", "author_id": "3"}
+          ],
+          "includes": {
+            "users": [
+              {"id": "1", "username": "aaa", "name": "A"},
+              {"id": "2", "username": "bbb", "name": "B"},
+              {"id": "3", "username": "ccc", "name": "C"}
+            ]
+          },
+          "meta": {"newest_id": "40", "result_count": 3}
         }
         """.utf8
     )

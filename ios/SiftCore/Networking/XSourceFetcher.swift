@@ -358,7 +358,8 @@ public actor XSourceFetcher: SourceFetching {
         } else {
             maxResults = XFetchLimits.maxMaxResults
         }
-        let sinceID = lowestSinceID(in: batch)
+        // The single stale-`since_id` retry omits `since_id` so a second stale watermark cannot 400 again.
+        let sinceID = allowSinceIDRetry ? lowestSinceID(in: batch) : nil
 
         do {
             let payload = try await performSearch(
@@ -373,7 +374,7 @@ public actor XSourceFetcher: SourceFetching {
                 curatedAt: curatedAt,
                 limit: maxResults
             )
-            return XFetchedBatch(posts: posts, payload: payload, maxResults: maxResults)
+            return XFetchedBatch(posts: posts, payload: payload, maxResults: maxResults, sinceIDSent: sinceID)
         } catch let error as XSourceFetchError {
             if allowSinceIDRetry, case .httpStatus(400) = error, let sinceID {
                 for item in batch.sources where watermark(for: item.source.identifier).map({ Self.compareNumericID($0, sinceID) == .orderedSame }) == true {
@@ -415,12 +416,12 @@ public actor XSourceFetcher: SourceFetching {
             }
         }
 
-        let batchSinceID = lowestSinceID(in: batch)
+        let batchSinceID = fetched.sinceIDSent
         for item in batch.sources {
             let existing = watermark(for: item.source.identifier)
             let attributed = assigned[item.source.id] ?? []
             let fresh: [Post]
-            if let existing, let batchSinceID, Self.isOlderID(batchSinceID, than: existing) {
+            if let existing, batchSinceID == nil || Self.isOlderID(batchSinceID ?? existing, than: existing) {
                 fresh = attributed.filter { post in
                     Self.isNumericID(post.id) && Self.isNewerID(post.id, than: existing)
                 }
@@ -1122,6 +1123,7 @@ private struct XFetchedBatch: Sendable {
     var posts: [Post]
     var payload: XRecentSearchResponse
     var maxResults: Int
+    var sinceIDSent: String?
 }
 
 private struct XRefreshOutcome: Sendable {
