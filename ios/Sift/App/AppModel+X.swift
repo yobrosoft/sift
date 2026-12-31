@@ -88,7 +88,7 @@ struct GenerationGatedXFetchStateStore: XFetchStateStoring {
 @MainActor
 extension AppModel {
     var hasEnabledXSources: Bool {
-        feedSources.contains { $0.isEnabled && $0.kind == .x }
+        feedSources.contains { $0.isSchedulable && $0.kind == .x }
     }
 
     func reloadXCredentialState() {
@@ -161,21 +161,34 @@ extension AppModel {
     }
 
     func sourcesForOnDeviceFetch(trigger: XRefreshTrigger) -> [FeedSource] {
-        let enabled = feedSources.filter(\.isEnabled)
-        var selected = enabled.filter { $0.kind == .hackernews || $0.kind == .youtube }
-        let xSources = enabled.filter { $0.kind == .x }
+        let now = wallClockNow()
+        if let userID = feedSourcesUserID {
+            if let maintained = try? settingsStore.maintainFeedSources(forUserID: userID, now: now) {
+                feedSources = maintained
+            }
+        }
+        let scheduled = SourceScheduler.scheduleRefresh(sources: feedSources)
+        var selected = scheduled.filter { $0.kind == .hackernews || $0.kind == .youtube }
+        let xSources = scheduled.filter { $0.kind == .x }
         guard !xSources.isEmpty else { return selected }
         guard xBearerTokenConfigured else { return selected }
         let lastRefresh = feedSourcesUserID.flatMap { settingsStore.lastXRefreshAt(forUserID: $0) }
         guard xRefreshCadence.allowsFetch(
             manual: trigger == .manual,
             lastRefreshAt: lastRefresh,
-            now: wallClockNow()
+            now: now
         ) else {
             return selected
         }
         selected.append(contentsOf: xSources)
         return selected
+    }
+
+    func markFetchedSources(_ sources: [FeedSource], at date: Date? = nil) {
+        guard let userID = feedSourcesUserID else { return }
+        let ids = Set(sources.map(\.id))
+        try? settingsStore.markSourcesFetched(ids: ids, at: date ?? wallClockNow(), forUserID: userID)
+        feedSources = settingsStore.feedSources(forUserID: userID)
     }
 
     func resolvedFeedSourceFetcher() -> any FeedSourceFetching {
@@ -329,7 +342,7 @@ struct XBatchingFeedSourceFetcher: FeedSourceFetching, Sendable {
         from sources: [FeedSource],
         limit: Int
     ) async throws -> FeedSourceFetchResult {
-        let enabled = sources.filter(\.isEnabled)
+        let enabled = sources.filter(\.isSchedulable)
         let xSources = enabled.filter { $0.kind == .x }
         let otherSources = enabled.filter { $0.kind != .x }
 

@@ -7,7 +7,7 @@ import FoundationNetworking
 @MainActor
 extension AppModel {
     var enabledSourceCount: Int {
-        feedSources.filter(\.isEnabled).count
+        feedSources.filter(\.isSchedulable).count
     }
 
     var sourceCountLabel: String {
@@ -30,7 +30,12 @@ extension AppModel {
         if isDuplicateSource(kind: kind, identifier: identifier) {
             throw FeedSourceError.duplicate
         }
-        let source = try settingsStore.addSource(kind: kind, identifier: identifier, forUserID: userID)
+        let source = try settingsStore.addSource(
+            kind: kind,
+            identifier: identifier,
+            forUserID: userID,
+            youtubeAliases: youtubeAliasMap()
+        )
         feedSources = settingsStore.feedSources(forUserID: userID)
         reviveLeadForManualSource(source)
         refreshXSourceNoticeForCurrentConfiguration()

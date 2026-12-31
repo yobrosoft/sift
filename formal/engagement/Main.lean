@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Engagement.Model
+import Engagement.Scheduler
 
 open Lean
 open Engagement
@@ -107,6 +108,66 @@ def parseItems (j : Json) (key : String) : Except String (List FeedItem) := do
 def parseStrList (j : Json) (key : String) : Except String (List String) := do
   let arr ← (← j.getObjVal? key).getArr?
   arr.toList.mapM fun v => v.getStr?
+
+def optBool (j : Json) (key : String) (fallback : Bool) : Bool :=
+  match j.getObjVal? key with
+  | .ok v => v.getBool?.toOption.getD fallback
+  | .error _ => fallback
+
+def optOrigin (j : Json) : SourceOrigin :=
+  match j.getObjVal? "origin" with
+  | .ok v =>
+    match v.getStr? with
+    | .ok "generated" => .generated
+    | _ => .manual
+  | .error _ => .manual
+
+def optTimestamp (j : Json) (key : String) : Option Int :=
+  match j.getObjVal? key with
+  | .error _ => none
+  | .ok v =>
+    match v.getInt? with
+    | .ok n => some n
+    | .error _ => none
+
+def parseSource (j : Json) : Except String Source := do
+  let id ← jsonStr j "id"
+  pure {
+    id := id
+    enabled := optBool j "enabled" true
+    archived := optBool j "archived" false
+    origin := optOrigin j
+    affinity := clampAffinity (optNat j "affinity" 0)
+    lastFetchedAt := optTimestamp j "last_fetched_at"
+    lastEngagedAt := optTimestamp j "last_engaged_at"
+    lastDecayedAt := optTimestamp j "last_decayed_at"
+    fetchCount := optNat j "fetch_count" 0
+  }
+
+def parseSources (j : Json) : Except String (List Source) := do
+  let arr ← (← j.getObjVal? "sources").getArr?
+  arr.toList.mapM parseSource
+
+def originJson : SourceOrigin → Json
+  | .manual => Json.str "manual"
+  | .generated => Json.str "generated"
+
+def timestampJson : Option Int → Json
+  | none => Json.null
+  | some n => toJson n
+
+def sourceJson (source : Source) : Json :=
+  Json.mkObj [
+    ("id", Json.str source.id),
+    ("enabled", Json.bool source.enabled),
+    ("archived", Json.bool source.archived),
+    ("origin", originJson source.origin),
+    ("affinity", toJson source.affinity),
+    ("last_fetched_at", timestampJson source.lastFetchedAt),
+    ("last_engaged_at", timestampJson source.lastEngagedAt),
+    ("last_decayed_at", timestampJson source.lastDecayedAt),
+    ("fetch_count", toJson source.fetchCount)
+  ]
 
 def parsePassiveEvent (j : Json) : Except String PassiveEvent := do
   let kind ← jsonStr j "kind"
@@ -272,6 +333,54 @@ def handle (st : OracleState) (j : Json) : OracleState × Json :=
         ])
       | _, _ =>
         (st, errObj "merge_pending requires visible and pending arrays")
+    | "source_slots" =>
+      let budget := optNat j "budget" DEFAULT_NONX_BUDGET
+      (st, okObj [
+        ("affinity", toJson (affinitySlots budget)),
+        ("stalest", toJson (stalestSlots budget)),
+        ("exploration", toJson (explorationSlots budget)),
+        ("budget", toJson budget)
+      ])
+    | "schedule_sources" =>
+      match parseSources j with
+      | .ok sources =>
+        let budget := optNat j "budget" DEFAULT_NONX_BUDGET
+        let scheduled := schedule budget sources
+        let eligible := uniqueEligible sources
+        (st, okObj [
+          ("scheduled", Json.arr (scheduled.map (fun source => Json.str source.id)).toArray),
+          ("length", toJson scheduled.length),
+          ("budget", toJson budget),
+          ("eligible", toJson eligible.length),
+          ("unique", Json.bool (nodupIds scheduled))
+        ])
+      | .error e =>
+        (st, errObj e)
+    | "decay_source_affinity" =>
+      match jsonNat j "affinity", jsonNat j "elapsed_s" with
+      | .ok affinity, .ok elapsed =>
+        let decayed := decayAffinityDefault affinity elapsed
+        (st, okObj [
+          ("affinity", toJson decayed),
+          ("floor", toJson AFFINITY_FLOOR),
+          ("max", toJson AFFINITY_MAX)
+        ])
+      | _, _ =>
+        (st, errObj "decay_source_affinity requires affinity, elapsed_s")
+    | "maintain_sources" =>
+      match parseSources j, jsonInt j "now" with
+      | .ok sources, .ok now =>
+        let cap := optNat j "active_cap" DEFAULT_ACTIVE_CAP
+        let maintained := maintain now cap sources
+        (st, okObj [
+          ("sources", Json.arr (maintained.map sourceJson).toArray),
+          ("length", toJson maintained.length),
+          ("active_cap", toJson cap),
+          ("manual_archived", Json.bool (maintained.any fun source =>
+            source.origin == .manual && source.archived))
+        ])
+      | _, _ =>
+        (st, errObj "maintain_sources requires sources, now")
     | other =>
       (st, errObj s!"unknown op: {other}")
 

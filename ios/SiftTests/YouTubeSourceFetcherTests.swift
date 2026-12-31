@@ -50,6 +50,8 @@ final class YouTubeSourceFetcherTests: XCTestCase {
         XCTAssertEqual(posts[0].title, "First video")
         XCTAssertEqual(posts[0].url.absoluteString, "https://www.youtube.com/watch?v=abc123")
         XCTAssertEqual(posts[0].author, "MKBHD")
+        XCTAssertEqual(posts[0].authorHandle, "")
+        XCTAssertEqual(posts[0].youtubeChannelID, channelID)
         XCTAssertEqual(posts[0].thumbnailURL?.absoluteString, "https://i.ytimg.com/vi/abc123/hqdefault.jpg")
         XCTAssertEqual(posts[0].body, "A short description of the video.")
         XCTAssertEqual(posts[0].publishedAt, RFC3339.parse("2026-12-25T12:00:00Z"))
@@ -101,6 +103,43 @@ final class YouTubeSourceFetcherTests: XCTestCase {
         let posts = try await fetcher.fetchCandidates(for: source, limit: 10)
         XCTAssertEqual(posts.map(\.title), ["First video", "Second video"])
         XCTAssertEqual(MockURLProtocol.recordedRequests.count, 2)
+    }
+
+    func testFetchedWatchPostHidesChannelIDAndStillCreditsYouTubeSource() async throws {
+        MockURLProtocol.setHandler { request in
+            XCTAssertEqual(request.url?.path, "/feeds/videos.xml")
+            return .init(
+                status: 200,
+                headers: ["Content-Type": "application/atom+xml"],
+                body: Data(Self.sampleFeed.utf8)
+            )
+        }
+
+        let source = FeedSource(id: sourceID, kind: .youtube, identifier: channelID)
+        let candidates = try await fetcher.fetchCandidates(for: source, limit: 1)
+        XCTAssertEqual(candidates.count, 1)
+        let post = candidates[0].curatedPost(summary: "A useful video.")
+        XCTAssertEqual(post.url.absoluteString, "https://www.youtube.com/watch?v=abc123")
+        XCTAssertEqual(post.youtubeChannelID, channelID)
+        XCTAssertFalse(post.formattedAuthorHandle.contains("UC"))
+        XCTAssertFalse(post.sourceLine.contains("UC"))
+        XCTAssertFalse(post.sourceLine.contains("@UC"))
+        XCTAssertEqual(post.formattedAuthorHandle, "")
+        XCTAssertEqual(post.sourceLine, "MKBHD")
+        XCTAssertTrue(
+            SourceAffinity.matches(
+                source,
+                post: post,
+                youtubeAliases: ["@mkbhd": channelID]
+            )
+        )
+        XCTAssertTrue(
+            SourceAffinity.matches(
+                FeedSource(kind: .youtube, identifier: "@mkbhd"),
+                post: post,
+                youtubeAliases: ["@mkbhd": channelID]
+            )
+        )
     }
 
     func testPlainTopicIdentifiersAreRejectedWithoutNetworking() async {

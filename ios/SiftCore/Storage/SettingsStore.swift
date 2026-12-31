@@ -563,7 +563,8 @@ public final class SettingsStore: @unchecked Sendable {
         kind: SourceKind,
         identifier: String,
         forUserID userID: String,
-        origin: SourceOrigin = .manual
+        origin: SourceOrigin = .manual,
+        youtubeAliases: [String: String] = [:]
     ) throws -> FeedSource {
         let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedUserID.isEmpty else {
@@ -575,13 +576,158 @@ public final class SettingsStore: @unchecked Sendable {
             throw FeedSourceError.limitReached
         }
         let key = FeedSource.normalizedIdentifier(for: display)
-        if sources.contains(where: { $0.kind == kind && FeedSource.normalizedIdentifier(for: $0.identifier) == key }) {
-            throw FeedSourceError.duplicate
+        if let existingIndex = sources.firstIndex(where: { existing in
+            guard existing.kind == kind else { return false }
+            if FeedSource.normalizedIdentifier(for: existing.identifier) == key {
+                return true
+            }
+            guard kind == .youtube else { return false }
+            return !LeadSourcePromotion.youtubeAliasKeys(for: existing.identifier, aliases: youtubeAliases)
+                .isDisjoint(with: LeadSourcePromotion.youtubeAliasKeys(for: display, aliases: youtubeAliases))
+        }) {
+            guard sources[existingIndex].isArchived else {
+                throw FeedSourceError.duplicate
+            }
+            return try reviveArchivedSource(
+                at: existingIndex,
+                sources: sources,
+                origin: origin,
+                forUserID: trimmedUserID
+            )
         }
-        let source = FeedSource(kind: kind, identifier: display, isEnabled: true, origin: origin)
+        if origin == .generated {
+            let activeCount = sources.filter { !$0.isArchived }.count
+            let generatedActive = sources.filter { $0.origin == .generated && !$0.isArchived }.count
+            guard LeadSourcePromotion.canPromote(
+                currentSourceCount: activeCount,
+                generatedSourceCount: generatedActive
+            ) else {
+                throw FeedSourceError.limitReached
+            }
+        } else {
+            sources = SourceArchiver.makeRoomForActive(sources)
+            if sources.filter({ !$0.isArchived }).count >= FeedSource.maxActiveCount {
+                throw FeedSourceError.limitReached
+            }
+        }
+        let now = Date()
+        let source = FeedSource(
+            kind: kind,
+            identifier: display,
+            isEnabled: true,
+            origin: origin,
+            lastEngagedAt: now,
+            lastDecayedAt: now
+        )
         sources.append(source)
         try saveFeedSources(sources, forUserID: trimmedUserID)
         return source
+    }
+
+    @discardableResult
+    public func maintainFeedSources(forUserID userID: String, now: Date = Date()) throws -> [FeedSource] {
+        let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUserID.isEmpty else { return [] }
+        let current = feedSources(forUserID: trimmedUserID)
+        let maintained = SourceArchiver.maintain(current, now: now)
+        if maintained != current {
+            try saveFeedSources(maintained, forUserID: trimmedUserID)
+        }
+        return maintained
+    }
+
+    public func markSourcesFetched(
+        ids: Set<UUID>,
+        at date: Date,
+        forUserID userID: String
+    ) throws {
+        let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUserID.isEmpty, !ids.isEmpty else { return }
+        var sources = feedSources(forUserID: trimmedUserID)
+        var changed = false
+        for index in sources.indices where ids.contains(sources[index].id) {
+            sources[index].lastFetchedAt = date
+            sources[index].fetchCount += 1
+            changed = true
+        }
+        if changed {
+            try saveFeedSources(sources, forUserID: trimmedUserID)
+        }
+    }
+
+    public func applySourceEngagement(
+        matching post: Post,
+        positive: Bool,
+        at date: Date,
+        forUserID userID: String,
+        youtubeAliases: [String: String] = [:]
+    ) throws {
+        let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUserID.isEmpty else { return }
+        var sources = feedSources(forUserID: trimmedUserID)
+        var changed = false
+        for index in sources.indices where SourceAffinity.matches(
+            sources[index],
+            post: post,
+            youtubeAliases: youtubeAliases
+        ) {
+            if positive {
+                sources[index].affinityScore = SourceMaintenance.boostAffinity(sources[index].affinityScore)
+                sources[index].lastEngagedAt = date
+                sources[index].lastDecayedAt = date
+                if sources[index].isArchived, sources[index].origin == .generated {
+                    let activeCount = sources.filter { !$0.isArchived }.count
+                    let generatedActive = sources.filter { $0.origin == .generated && !$0.isArchived }.count
+                    if LeadSourcePromotion.canPromote(
+                        currentSourceCount: activeCount,
+                        generatedSourceCount: generatedActive
+                    ) {
+                        sources[index].isArchived = false
+                        sources[index].isEnabled = true
+                    }
+                }
+            } else {
+                sources[index].affinityScore = SourceMaintenance.penalizeAffinity(sources[index].affinityScore)
+            }
+            changed = true
+        }
+        if changed {
+            let maintained = SourceArchiver.enforceActiveCap(sources)
+            try saveFeedSources(maintained, forUserID: trimmedUserID)
+        }
+    }
+
+    private func reviveArchivedSource(
+        at index: Int,
+        sources: [FeedSource],
+        origin: SourceOrigin,
+        forUserID userID: String
+    ) throws -> FeedSource {
+        var next = sources
+        if origin == .generated || next[index].origin == .generated {
+            let activeCount = next.filter { !$0.isArchived }.count
+            let generatedActive = next.filter { $0.origin == .generated && !$0.isArchived }.count
+            guard LeadSourcePromotion.canPromote(
+                currentSourceCount: activeCount,
+                generatedSourceCount: generatedActive
+            ) else {
+                throw FeedSourceError.limitReached
+            }
+        } else {
+            next = SourceArchiver.makeRoomForActive(next)
+            if next.filter({ !$0.isArchived }).count >= FeedSource.maxActiveCount {
+                throw FeedSourceError.limitReached
+            }
+        }
+        let now = Date()
+        next[index].isArchived = false
+        next[index].isEnabled = true
+        next[index].origin = origin == .manual ? .manual : next[index].origin
+        next[index].affinityScore = FeedSource.defaultAffinity(for: next[index].origin)
+        next[index].lastEngagedAt = now
+        next[index].lastDecayedAt = now
+        try saveFeedSources(next, forUserID: userID)
+        return next[index]
     }
 
     public func toggleSource(id: UUID, forUserID userID: String) throws {
@@ -594,6 +740,22 @@ public final class SettingsStore: @unchecked Sendable {
             throw FeedSourceError.notFound
         }
         sources[index].isEnabled.toggle()
+        if sources[index].isEnabled, sources[index].isArchived {
+            sources = SourceArchiver.makeRoomForActive(sources)
+            guard let refreshed = sources.firstIndex(where: { $0.id == id }) else {
+                throw FeedSourceError.notFound
+            }
+            if sources.filter({ !$0.isArchived }).count >= FeedSource.maxActiveCount,
+               sources[refreshed].origin == .generated {
+                sources[refreshed].isEnabled = false
+                try saveFeedSources(sources, forUserID: trimmedUserID)
+                throw FeedSourceError.limitReached
+            } else {
+                sources[refreshed].isArchived = false
+                sources[refreshed].lastEngagedAt = Date()
+                sources[refreshed].lastDecayedAt = sources[refreshed].lastEngagedAt
+            }
+        }
         try saveFeedSources(sources, forUserID: trimmedUserID)
     }
 

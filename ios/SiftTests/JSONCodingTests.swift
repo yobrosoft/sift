@@ -32,6 +32,7 @@ final class JSONCodingTests: XCTestCase {
         XCTAssertEqual(page.posts[0].title, "A talk")
         XCTAssertEqual(page.posts[0].thumbnailURL?.absoluteString, "https://img.example/thumb.jpg")
         XCTAssertEqual(page.posts[0].authorHandle, "@ada")
+        XCTAssertNil(page.posts[0].youtubeChannelID)
     }
 
     func testFeedPageTreatsNullCursorAndOmittedOptionalsAsEmpty() throws {

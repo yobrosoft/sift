@@ -215,10 +215,10 @@ final class FeedSourceTests: XCTestCase {
 
     func testSavedSourceCountIsCapped() throws {
         let store = SettingsStore(persistence: InMemorySettingsPersistence(), storageDirectory: makeTestSnapshotDirectory(), debounceInterval: 0)
-        for index in 0..<FeedSource.maxSavedCount {
+        for index in 0..<FeedSource.maxActiveCount {
             _ = try store.addSource(kind: .x, identifier: "topic-\(index)", forUserID: userA)
         }
-        XCTAssertEqual(store.feedSources(forUserID: userA).count, FeedSource.maxSavedCount)
+        XCTAssertEqual(store.feedSources(forUserID: userA).count, FeedSource.maxActiveCount)
         XCTAssertThrowsError(try store.addSource(kind: .hackernews, identifier: "overflow", forUserID: userA)) { error in
             XCTAssertEqual(error as? FeedSourceError, .limitReached)
         }

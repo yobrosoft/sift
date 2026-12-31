@@ -177,6 +177,14 @@ extension AppModel {
 
         if kind == .dismiss {
             muteLeads(from: post)
+        try? settingsStore.applySourceEngagement(
+            matching: post,
+            positive: false,
+            at: Date(),
+            forUserID: userID,
+            youtubeAliases: youtubeAliasMap()
+        )
+            feedSources = settingsStore.feedSources(forUserID: userID)
             let session = settingsGeneration
             let auth = authGeneration
             leadTaskBox.add { [weak self] in
@@ -191,6 +199,14 @@ extension AppModel {
         }
 
         persistEngagement()
+        try? settingsStore.applySourceEngagement(
+            matching: post,
+            positive: kind.isPositive,
+            at: Date(),
+            forUserID: userID,
+            youtubeAliases: youtubeAliasMap()
+        )
+        feedSources = settingsStore.feedSources(forUserID: userID)
         guard kind.isPositive else { return }
 
         let session = settingsGeneration
@@ -401,7 +417,7 @@ extension AppModel {
             from: leadLedger,
             now: now,
             preset: schedulerPreset,
-            coreIDs: feedSources.filter(\.isEnabled).map(\.id.uuidString)
+            coreIDs: feedSources.filter(\.isSchedulable).map(\.id.uuidString)
         )
     }
 
@@ -441,9 +457,10 @@ extension AppModel {
     }
 
     private func promoteEligibleLeads(userID: String, preferring upserted: [ExpansionLead]) {
-        let generatedCount = feedSources.filter(\.isGenerated).count
+        let activeSources = feedSources.filter { !$0.isArchived }
+        let generatedCount = activeSources.filter(\.isGenerated).count
         guard LeadSourcePromotion.canPromote(
-            currentSourceCount: feedSources.count,
+            currentSourceCount: activeSources.count,
             generatedSourceCount: generatedCount
         ) else { return }
 
@@ -555,7 +572,7 @@ extension AppModel {
         let aliases = youtubeAliasMap()
         let probe = FeedSource(kind: kind, identifier: identifier)
         return feedSources.contains { existing in
-            guard existing.kind == kind else { return false }
+            guard existing.kind == kind, !existing.isArchived else { return false }
             if FeedSource.normalizedIdentifier(for: existing.identifier)
                 == FeedSource.normalizedIdentifier(for: identifier) {
                 return true

@@ -82,6 +82,8 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var url: URL
     public var authorName: String
     public var authorHandle: String
+    /// Resolved YouTube `UC…` channel ID used for source matching. Not shown in the feed UI.
+    public var youtubeChannelID: String?
     public var title: String?
     public var summary: String
     public var body: String?
@@ -104,6 +106,7 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         url: URL,
         authorName: String,
         authorHandle: String,
+        youtubeChannelID: String? = nil,
         title: String? = nil,
         summary: String,
         body: String? = nil,
@@ -122,6 +125,7 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.url = url
         self.authorName = authorName
         self.authorHandle = authorHandle
+        self.youtubeChannelID = youtubeChannelID.flatMap(YouTubeSourceFetcher.validatedChannelID)
         self.title = title
         self.summary = summary
         self.body = Self.normalizedBody(body)
@@ -142,6 +146,7 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         case url
         case authorName = "author_name"
         case authorHandle = "author_handle"
+        case youtubeChannelID = "youtube_channel_id"
         case title
         case summary
         case body
@@ -163,6 +168,8 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
         url = try container.decode(URL.self, forKey: .url)
         authorName = try container.decode(String.self, forKey: .authorName)
         authorHandle = try container.decode(String.self, forKey: .authorHandle)
+        youtubeChannelID = try container.decodeIfPresent(String.self, forKey: .youtubeChannelID)
+            .flatMap(YouTubeSourceFetcher.validatedChannelID)
         title = try container.decodeIfPresent(String.self, forKey: .title).flatMap { $0.isEmpty ? nil : $0 }
         summary = try container.decode(String.self, forKey: .summary)
         body = Self.normalizedBody(try container.decodeIfPresent(String.self, forKey: .body))
@@ -276,6 +283,10 @@ public struct Post: Codable, Equatable, Hashable, Identifiable, Sendable {
     public static func formattedHandle(_ handle: String) -> String {
         let trimmed = handle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
+        let channelCandidate = trimmed.hasPrefix("@") ? String(trimmed.dropFirst()) : trimmed
+        if YouTubeSourceFetcher.validatedChannelID(channelCandidate) != nil {
+            return ""
+        }
         return trimmed.hasPrefix("@") ? trimmed : "@\(trimmed)"
     }
 

@@ -56,20 +56,43 @@ struct SourcesView: View {
                     .listRowBackground(Color.clear)
                 }
             } else {
-                Section {
-                    ForEach(model.feedSources) { source in
-                        sourceRow(source)
-                    }
-                    .onDelete { offsets in
-                        let ids = offsets.compactMap { index in
-                            model.feedSources.indices.contains(index) ? model.feedSources[index].id : nil
+                let activeSources = model.feedSources.filter { !$0.isArchived }
+                let archivedSources = model.feedSources.filter(\.isArchived)
+                if !activeSources.isEmpty {
+                    Section {
+                        ForEach(activeSources) { source in
+                            sourceRow(source)
                         }
-                        for id in ids {
-                            model.deleteSource(id: id)
+                        .onDelete { offsets in
+                            let ids = offsets.compactMap { index in
+                                activeSources.indices.contains(index) ? activeSources[index].id : nil
+                            }
+                            for id in ids {
+                                model.deleteSource(id: id)
+                            }
                         }
+                    } header: {
+                        Text("Saved")
                     }
-                } header: {
-                    Text("Saved")
+                }
+                if !archivedSources.isEmpty {
+                    Section {
+                        ForEach(archivedSources) { source in
+                            sourceRow(source)
+                        }
+                        .onDelete { offsets in
+                            let ids = offsets.compactMap { index in
+                                archivedSources.indices.contains(index) ? archivedSources[index].id : nil
+                            }
+                            for id in ids {
+                                model.deleteSource(id: id)
+                            }
+                        }
+                    } header: {
+                        Text("Archived")
+                    } footer: {
+                        Text("Low-engagement generated sources are archived automatically. Turn a source back on to restore it to Saved.")
+                    }
                 }
             }
         }
@@ -167,7 +190,7 @@ struct SourcesView: View {
             PlatformBadge(platform: source.kind.platform)
             Text(source.identifier)
                 .lineLimit(1)
-                .layoutPriority(-1)
+                .layoutPriority(1)
             if source.isGenerated {
                 generatedBadge
             }
@@ -202,6 +225,9 @@ struct SourcesView: View {
         var parts = [source.kind.displayName, source.identifier]
         if source.isGenerated {
             parts.append("Generated")
+        }
+        if source.isArchived {
+            parts.append("Archived")
         }
         parts.append(source.isEnabled ? "Enabled" : "Disabled")
         return parts.joined(separator: ", ")

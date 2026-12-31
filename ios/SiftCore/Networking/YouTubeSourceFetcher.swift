@@ -87,7 +87,7 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
             accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
             maxBytes: SourceFetchLimits.maxXMLBytes
         )
-        return try Self.parseFeed(data, sourceID: sourceID, limit: limit)
+        return try Self.parseFeed(data, sourceID: sourceID, channelID: channelID, limit: limit)
     }
 
     static func validatedChannelID(_ raw: String) -> String? {
@@ -158,8 +158,8 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
         return nil
     }
 
-    static func parseFeed(_ data: Data, sourceID: UUID, limit: Int) throws -> [CandidatePost] {
-        let parserDelegate = YouTubeAtomParser(limit: limit, sourceID: sourceID)
+    static func parseFeed(_ data: Data, sourceID: UUID, channelID: String, limit: Int) throws -> [CandidatePost] {
+        let parserDelegate = YouTubeAtomParser(limit: limit, sourceID: sourceID, channelID: channelID)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.delegate = parserDelegate
@@ -174,6 +174,7 @@ public struct YouTubeSourceFetcher: SourceFetching, @unchecked Sendable {
 private final class YouTubeAtomParser: NSObject, XMLParserDelegate {
     private let limit: Int
     private let sourceID: UUID
+    private let channelID: String
     private(set) var candidates: [CandidatePost] = []
     private(set) var parseFailed = false
 
@@ -189,9 +190,10 @@ private final class YouTubeAtomParser: NSObject, XMLParserDelegate {
     private var thumbnailRaw: String?
     private var descriptionRaw: String?
 
-    init(limit: Int, sourceID: UUID) {
+    init(limit: Int, sourceID: UUID, channelID: String) {
         self.limit = limit
         self.sourceID = sourceID
+        self.channelID = channelID
     }
 
     func parser(
@@ -298,6 +300,7 @@ private final class YouTubeAtomParser: NSObject, XMLParserDelegate {
                 title: trimmedTitle,
                 url: url,
                 author: (author?.isEmpty == false) ? author : nil,
+                youtubeChannelID: channelID,
                 body: HTMLText.plainExcerpt(from: descriptionRaw, limit: SourceFetchLimits.excerptLength),
                 thumbnailURL: thumbnailURL,
                 publishedAt: publishedAt,

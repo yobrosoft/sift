@@ -155,7 +155,7 @@ final class MockURLProtocol: URLProtocol {
             Self.recordDeliveredBytes(body.count)
         }
         return
-        #endif
+        #else
 
         var offset = 0
         while offset < body.count {
@@ -166,6 +166,7 @@ final class MockURLProtocol: URLProtocol {
             Self.recordDeliveredBytes(chunk.count)
             offset = end
         }
+        #endif
     }
 
     private static func recordDeliveredBytes(_ count: Int) {
