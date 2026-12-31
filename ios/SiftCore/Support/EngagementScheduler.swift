@@ -233,6 +233,8 @@ public enum LeadProvenance: Sendable {
             return "From an RSS feed you opened"
         case .youtubeChannel:
             return "From a YouTube channel you watched"
+        case .xAuthor:
+            return "From an X author you engaged with"
         }
     }
 

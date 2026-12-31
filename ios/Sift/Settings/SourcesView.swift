@@ -167,11 +167,44 @@ struct SourcesView: View {
             PlatformBadge(platform: source.kind.platform)
             Text(source.identifier)
                 .lineLimit(1)
+                .layoutPriority(-1)
+            if source.isGenerated {
+                generatedBadge
+            }
             Spacer(minLength: 8)
             Toggle("Enabled", isOn: enabledBinding(for: source))
                 .labelsHidden()
         }
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(sourceAccessibilityLabel(source))
+    }
+
+    private var generatedBadge: some View {
+        Text("Generated")
+            .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.accentColor.opacity(0.20))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+            )
+            .foregroundStyle(Color.accentColor)
+            .accessibilityHidden(true)
+    }
+
+    private func sourceAccessibilityLabel(_ source: FeedSource) -> String {
+        var parts = [source.kind.displayName, source.identifier]
+        if source.isGenerated {
+            parts.append("Generated")
+        }
+        parts.append(source.isEnabled ? "Enabled" : "Disabled")
+        return parts.joined(separator: ", ")
     }
 
     private func enabledBinding(for source: FeedSource) -> Binding<Bool> {

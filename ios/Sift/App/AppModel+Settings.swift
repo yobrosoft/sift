@@ -58,6 +58,7 @@ extension AppModel {
             feedSources = settingsStore.feedSources(forUserID: userID)
             if let removed {
                 invalidateYouTubeHandleCache(for: removed)
+                recordGeneratedSourceRemoval(removed)
             }
             refreshXSourceNoticeForCurrentConfiguration()
         } catch {

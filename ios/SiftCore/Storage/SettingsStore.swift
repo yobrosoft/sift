@@ -559,7 +559,12 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     @discardableResult
-    public func addSource(kind: SourceKind, identifier: String, forUserID userID: String) throws -> FeedSource {
+    public func addSource(
+        kind: SourceKind,
+        identifier: String,
+        forUserID userID: String,
+        origin: SourceOrigin = .manual
+    ) throws -> FeedSource {
         let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedUserID.isEmpty else {
             throw FeedSourceError.notSignedIn
@@ -573,7 +578,7 @@ public final class SettingsStore: @unchecked Sendable {
         if sources.contains(where: { $0.kind == kind && FeedSource.normalizedIdentifier(for: $0.identifier) == key }) {
             throw FeedSourceError.duplicate
         }
-        let source = FeedSource(kind: kind, identifier: display, isEnabled: true)
+        let source = FeedSource(kind: kind, identifier: display, isEnabled: true, origin: origin)
         sources.append(source)
         try saveFeedSources(sources, forUserID: trimmedUserID)
         return source

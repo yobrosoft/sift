@@ -71,6 +71,7 @@ public enum LeadKind: String, Codable, CaseIterable, Sendable, Hashable {
     case githubRepo
     case rssFeed
     case youtubeChannel
+    case xAuthor
 }
 
 public struct ExpansionLead: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -613,6 +614,7 @@ public struct LeadLedger: Equatable, Sendable {
     private static func kind(from id: String) -> LeadKind {
         if id.hasPrefix("github:") { return .githubRepo }
         if id.hasPrefix("youtube:") { return .youtubeChannel }
+        if id.hasPrefix("x:") { return .xAuthor }
         return .rssFeed
     }
 }

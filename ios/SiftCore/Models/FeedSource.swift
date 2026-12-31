@@ -1,5 +1,10 @@
 import Foundation
 
+public enum SourceOrigin: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+    case manual
+    case generated
+}
+
 public enum SourceKind: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case x
     case hackernews
@@ -38,17 +43,50 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var kind: SourceKind
     public var identifier: String
     public var isEnabled: Bool
+    /// Missing values decode as `.manual` so existing saved sources stay compatible.
+    public var origin: SourceOrigin
 
     public init(
         id: UUID = UUID(),
         kind: SourceKind,
         identifier: String,
-        isEnabled: Bool = true
+        isEnabled: Bool = true,
+        origin: SourceOrigin = .manual
     ) {
         self.id = id
         self.kind = kind
         self.identifier = identifier
         self.isEnabled = isEnabled
+        self.origin = origin
+    }
+
+    public var isGenerated: Bool { origin == .generated }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, identifier, isEnabled, origin
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        kind = try container.decode(SourceKind.self, forKey: .kind)
+        identifier = try container.decode(String.self, forKey: .identifier)
+        isEnabled = try container.decode(Bool.self, forKey: .isEnabled)
+        if let raw = try container.decodeIfPresent(String.self, forKey: .origin),
+           let parsed = SourceOrigin(rawValue: raw) {
+            origin = parsed
+        } else {
+            origin = .manual
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(identifier, forKey: .identifier)
+        try container.encode(isEnabled, forKey: .isEnabled)
+        try container.encode(origin, forKey: .origin)
     }
 
     /// Trims, collapses whitespace, and normalizes a leading `@` for display.

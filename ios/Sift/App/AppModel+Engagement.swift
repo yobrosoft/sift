@@ -269,6 +269,7 @@ extension AppModel {
         linkYouTubeAliases(pageLeads)
 
         let extracted = extractedLeads(from: post, pageLeads: pageLeads, weight: weight)
+        let knownIDs = Set(leadLedger.leads.map(\.id))
         var upserted: [ExpansionLead] = []
         for lead in extracted {
             // Automated rediscovery must never revive a hard-muted lead.
@@ -280,13 +281,12 @@ extension AppModel {
             }
         }
         leadLedger.markDormantLeads()
+        promoteEligibleLeads(userID: userID)
         syncLeadsIntoSnapshot()
         persistEngagement()
 
         await fetchAndEnqueue(
-            leads: scheduledLeads().filter { due in
-                upserted.contains(where: { $0.id == due.id })
-            },
+            leads: trickleLeads(upserted: upserted, knownIDs: knownIDs),
             session: session,
             auth: auth,
             userID: userID
@@ -403,6 +403,87 @@ extension AppModel {
             preset: schedulerPreset,
             coreIDs: feedSources.filter(\.isEnabled).map(\.id.uuidString)
         )
+        .filter { isTrickleFetchable($0) }
+    }
+
+    /// Newly created due leads jump the queue so they are not stuck behind older leads.
+    private func trickleLeads(
+        upserted: [ExpansionLead],
+        knownIDs: Set<String>,
+        now: Date = Date()
+    ) -> [ExpansionLead] {
+        let cap = EngagementLimits.maxLeadsPerFetchCycle
+        guard cap > 0 else { return [] }
+
+        var selected: [ExpansionLead] = []
+        var seen = Set<String>()
+        for lead in upserted {
+            guard selected.count < cap else { break }
+            let canonicalID = leadLedger.canonicalLeadID(for: lead)
+            guard !knownIDs.contains(lead.id), !knownIDs.contains(canonicalID) else { continue }
+            guard isTrickleFetchable(lead) else { continue }
+            guard leadLedger.shouldFetch(lead, now: now), lead.isSchedulable(now: now) else { continue }
+            guard seen.insert(canonicalID).inserted else { continue }
+            selected.append(lead)
+        }
+
+        if selected.count < cap {
+            for due in scheduledLeads(now: now) {
+                guard selected.count < cap else { break }
+                guard upserted.contains(where: { $0.id == due.id || leadLedger.canonicalLeadID(for: $0) == due.id }) else {
+                    continue
+                }
+                let canonicalID = leadLedger.canonicalLeadID(for: due)
+                guard seen.insert(canonicalID).inserted else { continue }
+                selected.append(due)
+            }
+        }
+        return selected
+    }
+
+    private func isTrickleFetchable(_ lead: ExpansionLead) -> Bool {
+        switch lead.kind {
+        case .githubRepo, .rssFeed, .youtubeChannel:
+            return true
+        case .xAuthor:
+            return false
+        }
+    }
+
+    private func promoteEligibleLeads(userID: String) {
+        let candidates = Array(leadLedger.activeLeads.prefix(EngagementLimits.maxLeads))
+        for lead in candidates {
+            guard LeadSourcePromotion.shouldPromote(lead) else { continue }
+            guard !leadLedger.isDismissed(lead.id),
+                  !leadLedger.isDismissed(leadLedger.canonicalLeadID(for: lead))
+            else { continue }
+            guard !LeadSourcePromotion.isAlreadySaved(lead, in: feedSources) else { continue }
+            guard let draft = LeadSourcePromotion.feedSourceDraft(from: lead) else { continue }
+            do {
+                _ = try settingsStore.addSource(
+                    kind: draft.kind,
+                    identifier: draft.identifier,
+                    forUserID: userID,
+                    origin: .generated
+                )
+                feedSources = settingsStore.feedSources(forUserID: userID)
+            } catch {
+                continue
+            }
+        }
+    }
+
+    /// Manual removal of a generated source hard-mutes the matching lead so it is not auto-added again.
+    func recordGeneratedSourceRemoval(_ source: FeedSource) {
+        guard source.origin == .generated else { return }
+        if let leadID = LeadSourcePromotion.leadID(for: source) {
+            leadLedger.dismiss(id: leadID)
+        }
+        let matching = leadLedger.leads.filter { LeadSourcePromotion.matches(source, lead: $0) }
+        for lead in matching.prefix(EngagementLimits.maxLeads) {
+            leadLedger.dismiss(id: lead.id, seed: lead)
+        }
+        persistEngagement()
     }
 
     private func fetchAndEnqueue(
