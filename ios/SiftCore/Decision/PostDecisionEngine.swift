@@ -37,6 +37,8 @@ public enum DecisionEngineLimits {
     public static let maxCandidatesPerRefresh = 16
     /// Hard cap on unseen candidates handed to on-device Apple Intelligence.
     public static let maxModelInputCandidates = maxCandidatesPerRefresh
+    /// Decision chunks merged as Apple Intelligence finishes each slice.
+    public static let progressiveDecisionChunkSize = 1
     public static let maxInstructionsLength = 800
     public static let maxTitleLength = 180
     public static let maxBodyLength = 360

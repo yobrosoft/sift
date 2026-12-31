@@ -840,6 +840,7 @@ actor XWiringDecisionEngine: PostDecisionEngine {
         if storedDecisions.isEmpty {
             return candidates.map { CandidateDecision(candidate: $0, keep: false, summary: "") }
         }
-        return storedDecisions
+        let keys = Set(candidates.map { LocalPostID.canonicalKey(for: $0.url) })
+        return storedDecisions.filter { keys.contains(LocalPostID.canonicalKey(for: $0.candidate.url)) }
     }
 }

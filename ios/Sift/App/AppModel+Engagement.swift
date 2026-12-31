@@ -591,9 +591,9 @@ extension AppModel {
     ) async {
         for lead in leads {
             if Task.isCancelled { return }
-            let feedToken = feedGeneration
+            let resetToken = feedResetGeneration
             guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-            guard feedToken == feedGeneration, isSignedIn else { return }
+            guard resetToken == feedResetGeneration, isSignedIn else { return }
             guard leadLedger.shouldFetch(lead) else { continue }
             if lead.kind == .youtubeChannel,
                let handle = LeadExtractor.normalizedYouTubeChannel(lead.value),
@@ -622,7 +622,7 @@ extension AppModel {
                 continue
             }
             guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-            guard feedToken == feedGeneration, isSignedIn else { return }
+            guard resetToken == feedResetGeneration, isSignedIn else { return }
             guard !leadLedger.isDismissed(lead.id) else { continue }
             if lead.kind == .rssFeed || lead.kind == .youtubeChannel {
                 leadLedger.applyHTTPValidators(id: lead.id, validators: leadFetch.validators)
@@ -650,7 +650,7 @@ extension AppModel {
                 continue
             }
             guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-            guard feedToken == feedGeneration, isSignedIn else { return }
+            guard resetToken == feedResetGeneration, isSignedIn else { return }
             guard !leadLedger.isDismissed(lead.id) else { continue }
             guard !kept.isEmpty else { continue }
             pendingPosts = PendingFeedQueue.enqueue(

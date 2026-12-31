@@ -236,32 +236,17 @@ extension AppModel {
             return
         }
 
+        let refreshCuratedAt = wallClockNow()
+        let resetToken = feedResetGeneration
         let progressBox = OnDeviceRefreshProgressBox(
-            progress: OnDeviceRefreshProgress(
-                existingKeys: currentCanonicalKeys(),
-                remainingModelInputs: DecisionEngineLimits.maxModelInputCandidates,
-                requestedSourceCount: fetchableSources.count
-            ),
-            feedToken: feedGeneration
+            progress: OnDeviceRefreshProgress(existingKeys: currentCanonicalKeys())
         )
 
         let fetchResult: FeedSourceFetchResult
         do {
             fetchResult = try await resolvedFeedSourceFetcher().fetchCandidates(
                 from: fetchableSources,
-                limit: SourceFetchLimits.defaultLimit,
-                onBatch: { [weak self] batch in
-                    await self?.applyProgressiveOnDeviceBatch(
-                        batch,
-                        requestedSources: fetchableSources,
-                        progressBox: progressBox,
-                        lockToken: lockToken,
-                        session: session,
-                        auth: auth,
-                        userID: userID,
-                        destination: .visibleFeed
-                    )
-                }
+                limit: SourceFetchLimits.defaultLimit
             )
         } catch is CancellationError {
             finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
@@ -271,7 +256,8 @@ extension AppModel {
                 lockToken: lockToken,
                 session: session,
                 auth: auth,
-                userID: userID
+                userID: userID,
+                resetToken: resetToken
             ) else { return }
             bannerError = error.localizedDescription
             refreshStatus = nil
@@ -283,59 +269,13 @@ extension AppModel {
             lockToken: lockToken,
             session: session,
             auth: auth,
-            userID: userID
+            userID: userID,
+            resetToken: resetToken
         ) else { return }
         if Task.isCancelled {
             finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
             return
         }
-        if let decisionError = progressBox.progress.decisionError {
-            if decisionError is CancellationError {
-                finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
-                return
-            }
-            bannerError = decisionError.localizedDescription
-            refreshStatus = nil
-            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
-            return
-        }
-
-        if progressBox.progress.remainingModelInputs > 0, !progressBox.progress.deferredCandidates.isEmpty {
-            do {
-                try await decideAndMergeOnDeviceCandidates(
-                    progressBox.progress.deferredCandidates,
-                    requestedSources: fetchableSources,
-                    progressBox: progressBox,
-                    lockToken: lockToken,
-                    session: session,
-                    auth: auth,
-                    userID: userID,
-                    destination: .visibleFeed,
-                    backfill: true
-                )
-            } catch is CancellationError {
-                finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
-                return
-            } catch {
-                guard isCurrentOnDeviceRefresh(
-                    lockToken: lockToken,
-                    session: session,
-                    auth: auth,
-                    userID: userID
-                ) else { return }
-                bannerError = error.localizedDescription
-                refreshStatus = nil
-                releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
-                return
-            }
-        }
-
-        guard isCurrentOnDeviceRefresh(
-            lockToken: lockToken,
-            session: session,
-            auth: auth,
-            userID: userID
-        ) else { return }
 
         applyXFetchOutcome(
             requestedSources: fetchableSources,
@@ -343,21 +283,62 @@ extension AppModel {
             auth: auth,
             userID: userID
         )
-        markUnmarkedFetchedSources(
-            fetchableSources,
-            result: fetchResult,
-            progressBox: progressBox
+        markFetchedSources(
+            Self.successfullyFetchedSources(fetchableSources, result: fetchResult),
+            validatorsBySourceID: fetchResult.validatorsBySourceID
         )
+
+        let ranked = FeedCandidateRanker.modelInputCandidates(
+            FeedSourceFetcher.deduplicated(fetchResult.candidates),
+            sources: fetchableSources,
+            excludingCanonicalKeys: progressBox.progress.existingKeys
+        )
+
+        do {
+            try await decideAndMergeProgressively(
+                ranked,
+                progressBox: progressBox,
+                curatedAt: refreshCuratedAt,
+                lockToken: lockToken,
+                session: session,
+                auth: auth,
+                userID: userID,
+                resetToken: resetToken,
+                destination: .visibleFeed
+            )
+        } catch is CancellationError {
+            finishCancelledOnDeviceRefresh(lockToken: lockToken, session: session)
+            return
+        } catch {
+            guard isCurrentOnDeviceRefresh(
+                lockToken: lockToken,
+                session: session,
+                auth: auth,
+                userID: userID,
+                resetToken: resetToken
+            ) else { return }
+            bannerError = error.localizedDescription
+            refreshStatus = nil
+            releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+            return
+        }
+
+        guard isCurrentOnDeviceRefresh(
+            lockToken: lockToken,
+            session: session,
+            auth: auth,
+            userID: userID,
+            resetToken: resetToken
+        ) else { return }
 
         pendingPosts = excludingDismissedPosts(
             PendingFeedQueue.reconcile(pending: pendingPosts, visible: posts)
         )
         feedGeneration += 1
-        progressBox.feedToken = feedGeneration
         isLoadingMore = false
 
         if progressBox.progress.newPosts.isEmpty {
-            if fetchResult.candidates.isEmpty, !fetchResult.errors.isEmpty, progressBox.progress.seenCandidateCount == 0 {
+            if fetchResult.candidates.isEmpty, !fetchResult.errors.isEmpty {
                 bannerError = Self.onDeviceFetchFailureMessage(fetchResult.errors)
                 refreshStatus = xSourceNotice
             } else {
@@ -495,74 +476,55 @@ extension AppModel {
             return
         }
 
+        let refreshCuratedAt = wallClockNow()
+        let resetToken = feedResetGeneration
         let progressBox = OnDeviceRefreshProgressBox(
-            progress: OnDeviceRefreshProgress(
-                existingKeys: currentCanonicalKeys(),
-                remainingModelInputs: DecisionEngineLimits.maxModelInputCandidates,
-                requestedSourceCount: fetchableSources.count
-            ),
-            feedToken: feedGeneration
+            progress: OnDeviceRefreshProgress(existingKeys: currentCanonicalKeys())
         )
 
         let fetchResult: FeedSourceFetchResult
         do {
             fetchResult = try await resolvedFeedSourceFetcher().fetchCandidates(
                 from: fetchableSources,
-                limit: SourceFetchLimits.defaultLimit,
-                onBatch: { [weak self] batch in
-                    await self?.applyProgressiveOnDeviceBatch(
-                        batch,
-                        requestedSources: fetchableSources,
-                        progressBox: progressBox,
-                        lockToken: nil,
-                        session: session,
-                        auth: auth,
-                        userID: userID,
-                        destination: .pendingQueue
-                    )
-                }
+                limit: SourceFetchLimits.defaultLimit
             )
         } catch {
             return
         }
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-        guard isSignedIn else { return }
-        if progressBox.feedToken != feedGeneration {
-            progressBox.feedToken = feedGeneration
-        }
-        if progressBox.progress.remainingModelInputs > 0, !progressBox.progress.deferredCandidates.isEmpty {
-            do {
-                try await decideAndMergeOnDeviceCandidates(
-                    progressBox.progress.deferredCandidates,
-                    requestedSources: fetchableSources,
-                    progressBox: progressBox,
-                    lockToken: nil,
-                    session: session,
-                    auth: auth,
-                    userID: userID,
-                    destination: .pendingQueue,
-                    backfill: true
-                )
-            } catch {
-                return
-            }
-        }
-        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
-        guard isSignedIn else { return }
-        if progressBox.feedToken != feedGeneration {
-            progressBox.feedToken = feedGeneration
-        }
+        guard resetToken == feedResetGeneration, isSignedIn else { return }
+
         applyXFetchOutcome(
             requestedSources: fetchableSources,
             result: fetchResult,
             auth: auth,
             userID: userID
         )
-        markUnmarkedFetchedSources(
-            fetchableSources,
-            result: fetchResult,
-            progressBox: progressBox
+        markFetchedSources(
+            Self.successfullyFetchedSources(fetchableSources, result: fetchResult),
+            validatorsBySourceID: fetchResult.validatorsBySourceID
         )
+
+        let ranked = FeedCandidateRanker.modelInputCandidates(
+            FeedSourceFetcher.deduplicated(fetchResult.candidates),
+            sources: fetchableSources,
+            excludingCanonicalKeys: progressBox.progress.existingKeys
+        )
+        do {
+            try await decideAndMergeProgressively(
+                ranked,
+                progressBox: progressBox,
+                curatedAt: refreshCuratedAt,
+                lockToken: nil,
+                session: session,
+                auth: auth,
+                userID: userID,
+                resetToken: resetToken,
+                destination: .pendingQueue
+            )
+        } catch {
+            return
+        }
     }
 
     private static func statusWithPartialFetchNote(
@@ -811,12 +773,14 @@ extension AppModel {
         lockToken: Int?,
         session: Int,
         auth: Int,
-        userID: String?
+        userID: String?,
+        resetToken: Int
     ) -> Bool {
         guard isSignedIn,
               session == settingsGeneration,
               auth == authGeneration,
-              userID == feedSourcesUserID
+              userID == feedSourcesUserID,
+              resetToken == feedResetGeneration
         else { return false }
         if let lockToken, !isCurrentRefreshLock(lockToken, session: session) {
             return false
@@ -824,123 +788,64 @@ extension AppModel {
         return true
     }
 
-    private func applyProgressiveOnDeviceBatch(
-        _ batch: FeedSourceFetchResult,
-        requestedSources: [FeedSource],
+    /// Evaluates the globally ranked slice in small chunks and merges each kept
+    /// decision as soon as that chunk finishes.
+    private func decideAndMergeProgressively(
+        _ ranked: [CandidatePost],
         progressBox: OnDeviceRefreshProgressBox,
+        curatedAt: Date,
         lockToken: Int?,
         session: Int,
         auth: Int,
         userID: String?,
+        resetToken: Int,
         destination: OnDeviceMergeDestination
-    ) async {
-        guard isCurrentOnDeviceRefresh(
-            lockToken: lockToken,
-            session: session,
-            auth: auth,
-            userID: userID
-        ) else { return }
-        if Task.isCancelled { return }
-        if progressBox.feedToken != feedGeneration {
-            progressBox.feedToken = feedGeneration
-        }
-
-        let fetched = Self.successfullyFetchedSources(requestedSources, result: batch)
-        let unmarked = fetched.filter { !progressBox.progress.markedSourceIDs.contains($0.id) }
-        if !unmarked.isEmpty || !batch.validatorsBySourceID.isEmpty {
-            markFetchedSources(unmarked, validatorsBySourceID: batch.validatorsBySourceID)
-            progressBox.progress.markedSourceIDs.formUnion(unmarked.map(\.id))
-        }
-        progressBox.progress.completedSourceCount += max(
-            batch.fetchedSourceIDs.count + batch.errors.count,
-            unmarked.count + batch.errors.count
-        )
-        progressBox.progress.errors.append(contentsOf: batch.errors)
-
-        var fresh: [CandidatePost] = []
-        for candidate in FeedSourceFetcher.deduplicated(batch.candidates) {
-            let key = LocalPostID.canonicalKey(for: candidate.url)
-            if progressBox.progress.existingKeys.contains(key) { continue }
-            if !progressBox.progress.seenCandidateKeys.insert(key).inserted { continue }
-            fresh.append(candidate)
-        }
-        progressBox.progress.seenCandidateCount += fresh.count
-        guard !fresh.isEmpty else { return }
-
-        let remainingSources = max(
-            0,
-            progressBox.progress.requestedSourceCount - progressBox.progress.completedSourceCount
-        )
-        let allowBackfill = remainingSources == 0
-        do {
-            try await decideAndMergeOnDeviceCandidates(
-                fresh,
-                requestedSources: requestedSources,
-                progressBox: progressBox,
+    ) async throws {
+        let capped = Array(ranked.prefix(DecisionEngineLimits.maxModelInputCandidates))
+        let chunkSize = max(1, DecisionEngineLimits.progressiveDecisionChunkSize)
+        var index = 0
+        while index < capped.count {
+            try Task.checkCancellation()
+            guard isCurrentOnDeviceRefresh(
                 lockToken: lockToken,
                 session: session,
                 auth: auth,
                 userID: userID,
-                destination: destination,
-                backfill: allowBackfill
+                resetToken: resetToken
+            ) else { return }
+
+            let end = min(index + chunkSize, capped.count)
+            let chunk = Array(capped[index..<end])
+            index = end
+
+            let decisions = try await decisionEngine.decide(
+                candidates: chunk,
+                instructions: currentCurationInstructions()
             )
-        } catch {
-            progressBox.progress.decisionError = error
+            guard isCurrentOnDeviceRefresh(
+                lockToken: lockToken,
+                session: session,
+                auth: auth,
+                userID: userID,
+                resetToken: resetToken
+            ) else { return }
+            if Task.isCancelled { throw CancellationError() }
+
+            mergeDecidedPosts(
+                decisions,
+                progressBox: progressBox,
+                curatedAt: curatedAt,
+                destination: destination
+            )
         }
     }
 
-    private func decideAndMergeOnDeviceCandidates(
-        _ candidates: [CandidatePost],
-        requestedSources: [FeedSource],
+    private func mergeDecidedPosts(
+        _ decisions: [CandidateDecision],
         progressBox: OnDeviceRefreshProgressBox,
-        lockToken: Int?,
-        session: Int,
-        auth: Int,
-        userID: String?,
-        destination: OnDeviceMergeDestination,
-        backfill: Bool
-    ) async throws {
-        guard progressBox.progress.remainingModelInputs > 0 else {
-            progressBox.progress.deferredCandidates.append(contentsOf: candidates)
-            return
-        }
-        let slice = FeedCandidateRanker.modelInputCandidates(
-            candidates,
-            sources: requestedSources,
-            excludingCanonicalKeys: progressBox.progress.existingKeys,
-            limit: progressBox.progress.remainingModelInputs,
-            backfill: backfill
-        )
-        let selectedKeys = Set(slice.map { LocalPostID.canonicalKey(for: $0.url) })
-        for candidate in candidates {
-            let key = LocalPostID.canonicalKey(for: candidate.url)
-            if !selectedKeys.contains(key) {
-                progressBox.progress.deferredCandidates.append(candidate)
-            }
-        }
-        guard !slice.isEmpty else { return }
-
-        let decisions = try await decisionEngine.decide(
-            candidates: slice,
-            instructions: currentCurationInstructions()
-        )
-        guard isCurrentOnDeviceRefresh(
-            lockToken: lockToken,
-            session: session,
-            auth: auth,
-            userID: userID
-        ) else { return }
-        if Task.isCancelled { throw CancellationError() }
-        if progressBox.feedToken != feedGeneration {
-            progressBox.feedToken = feedGeneration
-        }
-
-        progressBox.progress.remainingModelInputs = max(
-            0,
-            progressBox.progress.remainingModelInputs - slice.count
-        )
-
-        let curatedAt = Date()
+        curatedAt: Date,
+        destination: OnDeviceMergeDestination
+    ) {
         var newPosts: [Post] = []
         for decision in decisions where decision.keep {
             let post = decision.candidate.curatedPost(summary: decision.summary, curatedAt: curatedAt)
@@ -973,20 +878,7 @@ extension AppModel {
             pendingPosts = excludingDismissedPosts(pendingPosts)
         }
         feedGeneration += 1
-        progressBox.feedToken = feedGeneration
         isLoadingMore = false
-    }
-
-    private func markUnmarkedFetchedSources(
-        _ sources: [FeedSource],
-        result: FeedSourceFetchResult,
-        progressBox: OnDeviceRefreshProgressBox
-    ) {
-        let fetched = Self.successfullyFetchedSources(sources, result: result)
-        let unmarked = fetched.filter { !progressBox.progress.markedSourceIDs.contains($0.id) }
-        guard !unmarked.isEmpty || !result.validatorsBySourceID.isEmpty else { return }
-        markFetchedSources(unmarked, validatorsBySourceID: result.validatorsBySourceID)
-        progressBox.progress.markedSourceIDs.formUnion(unmarked.map(\.id))
     }
 }
 
@@ -997,24 +889,13 @@ private enum OnDeviceMergeDestination {
 
 private struct OnDeviceRefreshProgress {
     var existingKeys: Set<String>
-    var remainingModelInputs: Int
-    var requestedSourceCount: Int
-    var completedSourceCount = 0
-    var seenCandidateKeys: Set<String> = []
-    var seenCandidateCount = 0
-    var deferredCandidates: [CandidatePost] = []
     var newPosts: [Post] = []
-    var errors: [SourceFetchFailure] = []
-    var markedSourceIDs: Set<UUID> = []
-    var decisionError: Error?
 }
 
 private final class OnDeviceRefreshProgressBox: @unchecked Sendable {
     var progress: OnDeviceRefreshProgress
-    var feedToken: Int
 
-    init(progress: OnDeviceRefreshProgress, feedToken: Int) {
+    init(progress: OnDeviceRefreshProgress) {
         self.progress = progress
-        self.feedToken = feedToken
     }
 }

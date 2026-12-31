@@ -169,4 +169,48 @@ final class FeedCandidateRankerTests: XCTestCase {
             DecisionEngineLimits.maxModelInputCandidates
         )
     }
+
+    func testPlatformCapHoldsAcrossThreeYouTubeSourcesWhenOtherPlatformsHaveCandidates() {
+        let ytA = UUID()
+        let ytB = UUID()
+        let ytC = UUID()
+        let hnA = UUID()
+        let hnB = UUID()
+        var candidates: [CandidatePost] = []
+        for (source, prefix) in [(ytA, "A"), (ytB, "B"), (ytC, "C")] {
+            for index in 0..<4 {
+                candidates.append(
+                    CandidatePost(
+                        platform: .youtube,
+                        title: "YT \(prefix)\(index)",
+                        url: URL(string: "https://example.com/yt-\(prefix)-\(index)")!,
+                        sourceID: source
+                    )
+                )
+            }
+        }
+        for (source, prefix) in [(hnA, "A"), (hnB, "B")] {
+            for index in 0..<4 {
+                candidates.append(
+                    CandidatePost(
+                        platform: .hackernews,
+                        title: "HN \(prefix)\(index)",
+                        url: URL(string: "https://example.com/hn-\(prefix)-\(index)")!,
+                        sourceID: source
+                    )
+                )
+            }
+        }
+
+        let slice = FeedCandidateRanker.modelInputCandidates(
+            candidates,
+            limit: DecisionEngineLimits.maxModelInputCandidates
+        )
+        XCTAssertEqual(slice.filter { $0.platform == .youtube }.count, FeedDiversityLimits.maxCandidatesPerPlatform)
+        XCTAssertLessThanOrEqual(
+            slice.filter { $0.platform == .youtube }.count,
+            FeedDiversityLimits.maxCandidatesPerPlatform
+        )
+        XCTAssertEqual(slice.filter { $0.platform == .hackernews }.count, 8)
+    }
 }
