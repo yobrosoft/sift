@@ -160,7 +160,7 @@ extension AppModel {
             refreshRequestInFlight = false
             refreshStatus = "Refreshing…"
             if unlockRefreshLockIfNewPostsArrived(in: posts) {
-                await fetchLeadsDuringManualRefresh(session: session)
+                scheduleLeadFetchDuringManualRefresh(session: session)
                 return true
             }
             if reloadFeed {
@@ -170,7 +170,7 @@ extension AppModel {
             if isRefreshLocked {
                 startRefreshPolling(session: session, lockToken: lockToken)
             }
-            await fetchLeadsDuringManualRefresh(session: session)
+            scheduleLeadFetchDuringManualRefresh(session: session)
             return true
         } catch let error as SiftAPIError {
             guard isCurrentRefreshLock(lockToken, session: session) else { return false }
@@ -231,8 +231,8 @@ extension AppModel {
             } else {
                 refreshStatus = "Add or enable a Hacker News or YouTube source in Settings → Sources."
             }
-            await fetchLeadsDuringManualRefresh(session: session)
             releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+            scheduleLeadFetchDuringManualRefresh(session: session)
             return
         }
 
@@ -290,8 +290,8 @@ extension AppModel {
                 )
                 surfaceOnDeviceFetchNotice(result: fetchResult, requestedSources: fetchableSources)
             }
-            await fetchLeadsDuringManualRefresh(session: session)
             releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+            scheduleLeadFetchDuringManualRefresh(session: session)
             return
         }
 
@@ -366,8 +366,8 @@ extension AppModel {
             xNotice: xSourceNotice
         )
         surfaceOnDeviceFetchNotice(result: fetchResult, requestedSources: fetchableSources)
-        await fetchLeadsDuringManualRefresh(session: session)
         releaseRefreshLockIfCurrent(lockToken: lockToken, session: session)
+        scheduleLeadFetchDuringManualRefresh(session: session)
     }
 
     /// Fetches due expansion leads during a user-initiated refresh, using the same
@@ -379,6 +379,18 @@ extension AppModel {
         guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
         if Task.isCancelled { return }
         await bufferExpansionLeadPostsInBackground(session: session, auth: auth, userID: userID)
+    }
+
+    /// Runs lead expansion off the refresh lock so pull-to-refresh is not held
+    /// through lead network fetches. Cancelled on sign-out/reset via `leadTaskBox`.
+    func scheduleLeadFetchDuringManualRefresh(session: Int) {
+        guard isSignedIn else { return }
+        let auth = authGeneration
+        let userID = feedSourcesUserID
+        guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
+        leadTaskBox.add { [weak self] in
+            await self?.fetchLeadsDuringManualRefresh(session: session)
+        }
     }
 
     private func finishCancelledOnDeviceRefresh(lockToken: Int, session: Int) {

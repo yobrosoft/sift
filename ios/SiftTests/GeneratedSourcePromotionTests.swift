@@ -116,8 +116,13 @@ final class GeneratedSourcePromotionTests: XCTestCase {
         XCTAssertFalse(model.feedSources.contains(where: { $0.identifier == "@openai" }))
 
         model.recordEngagementForTesting(Self.xPost(id: "x-1", handle: "@OpenAI"), kind: .boost)
-        await waitUntil { model.engagementEventsForTesting.count == 2 }
-        try await Task.sleep(for: .milliseconds(40))
+        await waitUntil {
+            model.engagementEventsForTesting.count == 2 && model.leadTaskBox.pendingCount == 0
+        }
+        XCTAssertEqual(
+            model.expansionLeadsForTesting.first(where: { $0.id == "x:openai" })?.provenancePostIDs,
+            ["x-1"]
+        )
         XCTAssertFalse(model.feedSources.contains(where: { $0.kind == .x && $0.identifier == "@openai" }))
 
         model.recordEngagementForTesting(Self.xPost(id: "x-2", handle: "OpenAI"), kind: .dwell)
@@ -275,17 +280,162 @@ final class GeneratedSourcePromotionTests: XCTestCase {
 
         model.recordEngagementForTesting(Self.xPost(id: "x-c", handle: "@sama"), kind: .openedLink)
         model.recordEngagementForTesting(Self.xPost(id: "x-d", handle: "@sama"), kind: .boost)
-        await waitUntil { model.engagementEventsForTesting.count >= 4 }
-        try await Task.sleep(for: .milliseconds(50))
+        await waitUntil {
+            model.engagementEventsForTesting.count >= 4 && model.leadTaskBox.pendingCount == 0
+        }
         XCTAssertFalse(model.feedSources.contains(where: { $0.identifier == "@sama" }))
 
         let manual = try model.addSource(kind: .x, identifier: "@sama")
         XCTAssertEqual(manual.origin, .manual)
         XCTAssertEqual(model.feedSources.first(where: { $0.identifier == "@sama" })?.origin, .manual)
+        XCTAssertFalse(model.leadLedger.isDismissed("x:sama"))
+    }
+
+    func testXAuthorLeadsDoNotStarveFetchableDueLeads() {
+        var ledger = LeadLedger()
+        let now = Date(timeIntervalSince1970: 1_798_200_000)
+        for index in 0..<EngagementLimits.maxLeadsPerFetchCycle {
+            ledger.upsert(
+                ExpansionLead(
+                    id: "x:author\(index)",
+                    kind: .xAuthor,
+                    value: "author\(index)",
+                    provenancePostID: "x-\(index)",
+                    provenanceLabel: "From an X author you engaged with",
+                    weight: 1.0,
+                    lastEngagedAt: now
+                )
+            )
+        }
+        ledger.upsert(
+            ExpansionLead(
+                id: "github:yobrosoft/sift",
+                kind: .githubRepo,
+                value: "yobrosoft/sift",
+                provenancePostID: "gh-1",
+                provenanceLabel: "From a GitHub link you opened",
+                weight: 0.40,
+                lastEngagedAt: now
+            )
+        )
+        ledger.upsert(
+            ExpansionLead(
+                id: "rss:https://blog.example.com/feed.xml",
+                kind: .rssFeed,
+                value: "https://blog.example.com/feed.xml",
+                provenancePostID: "rss-1",
+                provenanceLabel: "From an RSS feed you opened",
+                weight: 0.35,
+                lastEngagedAt: now
+            )
+        )
+        ledger.upsert(
+            ExpansionLead(
+                id: "youtube:@mkbhd",
+                kind: .youtubeChannel,
+                value: "@mkbhd",
+                provenancePostID: "yt-1",
+                provenanceLabel: "From a YouTube channel you watched",
+                weight: 0.30,
+                lastEngagedAt: now
+            )
+        )
+
+        let due = LeadFetchScheduler.dueLeads(from: ledger, now: now)
+        XCTAssertFalse(due.contains(where: { $0.kind == .xAuthor }))
+        XCTAssertTrue(due.contains(where: { $0.id == "github:yobrosoft/sift" }))
+        XCTAssertTrue(due.contains(where: { $0.kind == .rssFeed }))
+        XCTAssertTrue(due.contains(where: { $0.kind == .youtubeChannel }))
+        XCTAssertLessThanOrEqual(due.count, EngagementLimits.maxLeadsPerFetchCycle)
+    }
+
+    func testManualYouTubeHandleIsNotDuplicatedAfterAliasLinking() async throws {
+        let channelID = "UCBJycsmduvYEL83R_U4JriQ"
+        let handleStore = InMemoryYouTubeHandleChannelIDStore()
+        handleStore.store(channelID: channelID, forHandle: "@mkbhd")
+        let model = try await makeSignedInModel(
+            leadFetcher: RecordingExpansionLeadFetcher(),
+            youtubeHandleChannelIDStore: handleStore
+        )
+        _ = try model.addSource(kind: .youtube, identifier: "@mkbhd")
+        model.leadLedger.linkYouTube(handle: "@mkbhd", channelID: channelID)
+        model.leadLedger.upsert(
+            ExpansionLead(
+                id: "youtube:\(channelID)",
+                kind: .youtubeChannel,
+                value: channelID,
+                provenancePostID: "yt-1",
+                provenanceLabel: "From a YouTube channel you watched",
+                weight: 0.80,
+                lastEngagedAt: Date(),
+                provenancePostIDs: ["yt-1", "yt-2"]
+            )
+        )
+
+        model.recordEngagementForTesting(Self.xPost(id: "x-other", handle: "@other"), kind: .openedLink)
+        await waitUntil {
+            model.expansionLeadsForTesting.contains(where: { $0.id == "x:other" })
+                && model.leadTaskBox.pendingCount == 0
+        }
+        XCTAssertEqual(model.feedSources.filter { $0.kind == .youtube }.map(\.identifier), ["@mkbhd"])
+        XCTAssertFalse(model.feedSources.contains(where: { $0.identifier == channelID }))
+        XCTAssertThrowsError(try model.addSource(kind: .youtube, identifier: channelID)) { error in
+            XCTAssertEqual(error as? FeedSourceError, .duplicate)
+        }
+    }
+
+    func testRemovingManualSourceSuppressesGeneratedReadditionAndManualReaddClearsDismissal() async throws {
+        let model = try await makeSignedInModel(leadFetcher: RecordingExpansionLeadFetcher())
+        let manual = try model.addSource(kind: .x, identifier: "@openai")
+        XCTAssertEqual(manual.origin, .manual)
+
+        model.recordEngagementForTesting(Self.xPost(id: "x-1", handle: "@openai"), kind: .openedLink)
+        model.recordEngagementForTesting(Self.xPost(id: "x-2", handle: "@openai"), kind: .boost)
+        await waitUntil {
+            Set(model.expansionLeadsForTesting.first(where: { $0.id == "x:openai" })?.provenancePostIDs ?? [])
+                == Set(["x-1", "x-2"])
+                && model.leadTaskBox.pendingCount == 0
+        }
+        XCTAssertEqual(model.feedSources.filter { $0.identifier == "@openai" }.count, 1)
+
+        model.deleteSource(id: manual.id)
+        XCTAssertTrue(model.feedSources.isEmpty)
+        XCTAssertTrue(model.leadLedger.isDismissed("x:openai"))
+
+        model.recordEngagementForTesting(Self.xPost(id: "x-3", handle: "@someoneelse"), kind: .openedLink)
+        await waitUntil {
+            model.expansionLeadsForTesting.contains(where: { $0.id == "x:someoneelse" })
+                && model.leadTaskBox.pendingCount == 0
+        }
+        XCTAssertFalse(model.feedSources.contains(where: { $0.identifier == "@openai" }))
+
+        let restored = try model.addSource(kind: .x, identifier: "@openai")
+        XCTAssertEqual(restored.origin, .manual)
+        XCTAssertFalse(model.leadLedger.isDismissed("x:openai"))
+    }
+
+    func testGeneratedPromotionStopsBeforeCrowdingOutManualSources() async throws {
+        let model = try await makeSignedInModel(leadFetcher: RecordingExpansionLeadFetcher())
+        let fillCount = FeedSource.maxSavedCount - LeadSourcePromotion.reservedManualSlots
+        for index in 0..<fillCount {
+            _ = try model.addSource(kind: .hackernews, identifier: "topic-\(index)")
+        }
+        XCTAssertEqual(model.feedSources.count, fillCount)
+
+        model.recordEngagementForTesting(Self.xPost(id: "x-1", handle: "@openai"), kind: .openedLink)
+        model.recordEngagementForTesting(Self.xPost(id: "x-2", handle: "@openai"), kind: .boost)
+        await waitUntil {
+            Set(model.expansionLeadsForTesting.first(where: { $0.id == "x:openai" })?.provenancePostIDs ?? [])
+                == Set(["x-1", "x-2"])
+                && model.leadTaskBox.pendingCount == 0
+        }
+        XCTAssertFalse(model.feedSources.contains(where: { $0.identifier == "@openai" }))
+        XCTAssertNoThrow(try model.addSource(kind: .x, identifier: "@manual"))
     }
 
     private func makeSignedInModel(
-        leadFetcher: any ExpansionLeadFetching
+        leadFetcher: any ExpansionLeadFetching,
+        youtubeHandleChannelIDStore: any YouTubeHandleChannelIDStoring = InMemoryYouTubeHandleChannelIDStore()
     ) async throws -> AppModel {
         let secrets = InMemorySecretStore()
         let store = SettingsStore(
@@ -298,6 +448,7 @@ final class GeneratedSourcePromotionTests: XCTestCase {
             settingsStore: store,
             secrets: secrets,
             session: MockURLProtocol.makeSession(),
+            youtubeHandleChannelIDStore: youtubeHandleChannelIDStore,
             leadFetcher: leadFetcher,
             leadRelevanceFilter: MockDecisionEngine(decisions: [])
         )

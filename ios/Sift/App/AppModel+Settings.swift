@@ -27,8 +27,12 @@ extension AppModel {
         guard let userID = feedSourcesUserID else {
             throw FeedSourceError.notSignedIn
         }
+        if isDuplicateSource(kind: kind, identifier: identifier) {
+            throw FeedSourceError.duplicate
+        }
         let source = try settingsStore.addSource(kind: kind, identifier: identifier, forUserID: userID)
         feedSources = settingsStore.feedSources(forUserID: userID)
+        reviveLeadForManualSource(source)
         refreshXSourceNoticeForCurrentConfiguration()
         return source
     }
@@ -57,8 +61,8 @@ extension AppModel {
             try settingsStore.deleteSource(id: id, forUserID: userID)
             feedSources = settingsStore.feedSources(forUserID: userID)
             if let removed {
+                recordSourceRemoval(removed)
                 invalidateYouTubeHandleCache(for: removed)
-                recordGeneratedSourceRemoval(removed)
             }
             refreshXSourceNoticeForCurrentConfiguration()
         } catch {
