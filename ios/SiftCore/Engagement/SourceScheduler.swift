@@ -56,17 +56,32 @@ public enum SourceMaintenance: Sendable {
         return max(0, now - lastActivity)
     }
 
-    public static func lastActivitySeconds(lastEngagedAt: Int64?, lastFetchedAt: Int64?) -> Int64? {
-        switch (lastEngagedAt, lastFetchedAt) {
-        case let (engaged?, fetched?):
-            return max(engaged, fetched)
-        case let (engaged?, nil):
-            return engaged
-        case let (nil, fetched?):
-            return fetched
-        case (nil, nil):
-            return nil
+    /// Decay inactivity is driven only by engagement. Fetch timestamps never reset the clock.
+    public static func lastActivitySeconds(lastEngagedAt: Int64?, lastFetchedAt: Int64? = nil) -> Int64? {
+        _ = lastFetchedAt
+        return lastEngagedAt
+    }
+
+    public static func decayAnchorSeconds(lastDecayedAt: Int64?, lastEngagedAt: Int64?) -> Int64? {
+        lastDecayedAt ?? lastEngagedAt
+    }
+
+    public static func decayWindows(
+        now: Int64,
+        lastDecayedAt: Int64?,
+        lastEngagedAt: Int64?,
+        windowSeconds: Int64 = decayWindowSeconds
+    ) -> (windows: Int64, nextDecayedAt: Int64?) {
+        guard windowSeconds > 0, let anchor = decayAnchorSeconds(
+            lastDecayedAt: lastDecayedAt,
+            lastEngagedAt: lastEngagedAt
+        ) else {
+            return (0, lastDecayedAt)
         }
+        let elapsed = elapsedSeconds(now: now, lastActivity: anchor)
+        let windows = elapsed / windowSeconds
+        guard windows > 0 else { return (0, lastDecayedAt ?? anchor) }
+        return (windows, anchor + windows * windowSeconds)
     }
 
     public static func shouldArchiveGenerated(
@@ -126,6 +141,7 @@ public struct SourceScheduleCandidate: Equatable, Sendable {
     public var affinityScore: Int
     public var lastFetchedAt: Int64?
     public var lastEngagedAt: Int64?
+    public var lastDecayedAt: Int64?
     public var fetchCount: Int
 
     public init(
@@ -136,6 +152,7 @@ public struct SourceScheduleCandidate: Equatable, Sendable {
         affinityScore: Int = FeedSource.defaultManualAffinity,
         lastFetchedAt: Int64? = nil,
         lastEngagedAt: Int64? = nil,
+        lastDecayedAt: Int64? = nil,
         fetchCount: Int = 0
     ) {
         self.id = id
@@ -145,6 +162,7 @@ public struct SourceScheduleCandidate: Equatable, Sendable {
         self.affinityScore = SourceMaintenance.clampAffinity(affinityScore)
         self.lastFetchedAt = lastFetchedAt
         self.lastEngagedAt = lastEngagedAt
+        self.lastDecayedAt = lastDecayedAt
         self.fetchCount = max(0, fetchCount)
     }
 
@@ -159,6 +177,7 @@ public struct SourceScheduleCandidate: Equatable, Sendable {
             affinityScore: source.affinityScore,
             lastFetchedAt: SourceMaintenance.unixSeconds(source.lastFetchedAt),
             lastEngagedAt: SourceMaintenance.unixSeconds(source.lastEngagedAt),
+            lastDecayedAt: SourceMaintenance.unixSeconds(source.lastDecayedAt),
             fetchCount: source.fetchCount
         )
     }
@@ -315,20 +334,27 @@ public enum SourceArchiver: Sendable {
         guard next.origin == .generated, !next.isArchived else { return next }
 
         let engaged = SourceMaintenance.unixSeconds(next.lastEngagedAt)
-        let fetched = SourceMaintenance.unixSeconds(next.lastFetchedAt)
-        guard let activity = SourceMaintenance.lastActivitySeconds(
-            lastEngagedAt: engaged,
-            lastFetchedAt: fetched
-        ) else {
-            // Legacy rows without activity timestamps start a fresh grace window.
-            next.lastEngagedAt = SourceMaintenance.date(fromUnixSeconds: nowSeconds)
+        guard engaged != nil else {
+            // Legacy rows without an engagement anchor start a fresh grace window.
+            let stamp = SourceMaintenance.date(fromUnixSeconds: nowSeconds)
+            next.lastEngagedAt = stamp
+            next.lastDecayedAt = stamp
             return next
         }
-        let elapsed = SourceMaintenance.elapsedSeconds(now: nowSeconds, lastActivity: activity)
-        next.affinityScore = SourceMaintenance.decayAffinity(
-            score: next.affinityScore,
-            elapsedSeconds: elapsed
+        let decay = SourceMaintenance.decayWindows(
+            now: nowSeconds,
+            lastDecayedAt: SourceMaintenance.unixSeconds(next.lastDecayedAt),
+            lastEngagedAt: engaged
         )
+        if decay.windows > 0 {
+            next.affinityScore = SourceMaintenance.decayAffinity(
+                score: next.affinityScore,
+                elapsedSeconds: decay.windows * SourceMaintenance.decayWindowSeconds
+            )
+        }
+        if let nextDecayedAt = decay.nextDecayedAt {
+            next.lastDecayedAt = SourceMaintenance.date(fromUnixSeconds: nextDecayedAt)
+        }
         return next
     }
 
@@ -339,8 +365,7 @@ public enum SourceArchiver: Sendable {
             return next
         }
         let activity = SourceMaintenance.lastActivitySeconds(
-            lastEngagedAt: SourceMaintenance.unixSeconds(next.lastEngagedAt),
-            lastFetchedAt: SourceMaintenance.unixSeconds(next.lastFetchedAt)
+            lastEngagedAt: SourceMaintenance.unixSeconds(next.lastEngagedAt)
         )
         let elapsed = SourceMaintenance.elapsedSeconds(now: nowSeconds, lastActivity: activity)
         if SourceMaintenance.shouldArchiveGenerated(
@@ -428,23 +453,31 @@ public enum SourceArchiver: Sendable {
                 return updated
             }
             guard !updated.isArchived else { return updated }
-            guard let activity = SourceMaintenance.lastActivitySeconds(
-                lastEngagedAt: updated.lastEngagedAt,
-                lastFetchedAt: updated.lastFetchedAt
-            ) else {
+            guard let engaged = updated.lastEngagedAt else {
                 updated.lastEngagedAt = now
+                updated.lastDecayedAt = now
                 return updated
             }
-            let elapsed = SourceMaintenance.elapsedSeconds(now: now, lastActivity: activity)
-            updated.affinityScore = SourceMaintenance.decayAffinity(
-                score: updated.affinityScore,
-                elapsedSeconds: elapsed
+            let decay = SourceMaintenance.decayWindows(
+                now: now,
+                lastDecayedAt: updated.lastDecayedAt,
+                lastEngagedAt: engaged
             )
+            if decay.windows > 0 {
+                updated.affinityScore = SourceMaintenance.decayAffinity(
+                    score: updated.affinityScore,
+                    elapsedSeconds: decay.windows * SourceMaintenance.decayWindowSeconds
+                )
+            }
+            if let nextDecayedAt = decay.nextDecayedAt {
+                updated.lastDecayedAt = nextDecayedAt
+            }
+            let inactivity = SourceMaintenance.elapsedSeconds(now: now, lastActivity: engaged)
             if SourceMaintenance.shouldArchiveGenerated(
                 origin: updated.origin,
                 isArchived: updated.isArchived,
                 decayedScore: updated.affinityScore,
-                elapsedSeconds: elapsed
+                elapsedSeconds: inactivity
             ) {
                 updated.isArchived = true
                 updated.isEnabled = false
@@ -499,7 +532,11 @@ public enum SourceArchiver: Sendable {
 }
 
 public enum SourceAffinity: Sendable {
-    public static func matches(_ source: FeedSource, post: Post) -> Bool {
+    public static func matches(
+        _ source: FeedSource,
+        post: Post,
+        youtubeAliases: [String: String] = [:]
+    ) -> Bool {
         switch source.kind {
         case .x:
             guard post.platform == .x else { return false }
@@ -511,16 +548,60 @@ public enum SourceAffinity: Sendable {
             return sourceHandle.lowercased() == handle.lowercased().replacingOccurrences(of: "@", with: "")
         case .youtube:
             guard post.platform == .youtube else { return false }
-            let needle = FeedSource.normalizedIdentifier(for: source.identifier)
-            let haystack = [
-                post.authorHandle,
-                post.authorName,
-                post.url.absoluteString,
-            ].joined(separator: " ").lowercased()
-            return haystack.contains(needle.replacingOccurrences(of: "@", with: ""))
-                || haystack.contains(needle)
+            let sourceKeys = LeadSourcePromotion.youtubeAliasKeys(
+                for: source.identifier,
+                aliases: youtubeAliases
+            )
+            let postKeys = youtubePostKeys(for: post, aliases: youtubeAliases)
+            return !sourceKeys.isEmpty && !sourceKeys.isDisjoint(with: postKeys)
         case .hackernews:
-            return post.platform == .hackernews && source.kind == .hackernews
+            guard post.platform == .hackernews else { return false }
+            return hackerNewsSourceMatches(source.identifier, post: post)
         }
+    }
+
+    public static func youtubePostKeys(
+        for post: Post,
+        aliases: [String: String]
+    ) -> Set<String> {
+        var keys = Set<String>()
+        if let channel = LeadExtractor.youtubeChannel(from: post.url) {
+            keys.formUnion(LeadSourcePromotion.youtubeAliasKeys(for: channel, aliases: aliases))
+        }
+        let handle = post.authorHandle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !handle.isEmpty {
+            keys.formUnion(LeadSourcePromotion.youtubeAliasKeys(for: handle, aliases: aliases))
+        }
+        return keys
+    }
+
+    public static func isFrontPageHackerNewsIdentifier(_ identifier: String) -> Bool {
+        let lowered = FeedSource.normalizedIdentifier(for: identifier)
+        return lowered == "top" || lowered == "frontpage" || lowered == "front page" || lowered == "front_page"
+    }
+
+    public static func hackerNewsSourceMatches(_ identifier: String, post: Post) -> Bool {
+        if isFrontPageHackerNewsIdentifier(identifier) {
+            return true
+        }
+        let normalized = FeedSource.normalizedIdentifier(for: identifier)
+        if normalized.hasPrefix("author:") || normalized.hasPrefix("@") {
+            let username = normalized
+                .replacingOccurrences(of: "author:", with: "")
+                .replacingOccurrences(of: "@", with: "")
+            let handle = post.authorHandle.lowercased().replacingOccurrences(of: "@", with: "")
+            return !username.isEmpty && username == handle
+        }
+        guard !normalized.isEmpty else { return false }
+        let haystack = [post.title, post.summary, post.body, post.url.absoluteString]
+            .compactMap { $0?.lowercased() }
+            .joined(separator: " ")
+        return containsWholeToken(normalized, in: haystack)
+    }
+
+    public static func containsWholeToken(_ token: String, in haystack: String) -> Bool {
+        let escaped = NSRegularExpression.escapedPattern(for: token)
+        let pattern = "(^|[^a-z0-9_])\(escaped)([^a-z0-9_]|$)"
+        return haystack.range(of: pattern, options: .regularExpression) != nil
     }
 }

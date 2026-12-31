@@ -155,6 +155,23 @@ final class UISnapshotTests: XCTestCase {
             .environment(generatedModel)
         )
 
+        let archivedModel = makePreviewModel()
+        archivedModel.feedSourcesUserID = "joel"
+        archivedModel.feedSources = [
+            FeedSource(kind: .x, identifier: "@openai", isEnabled: true, origin: .manual),
+            FeedSource(kind: .hackernews, identifier: "Top", isEnabled: true, origin: .manual),
+            FeedSource(kind: .x, identifier: "@stale", isEnabled: false, origin: .generated, isArchived: true),
+        ]
+        try writeSnapshot(
+            named: "settings-sources-archived.png",
+            directory: directory,
+            size: CGSize(width: 393, height: 1_280),
+            root: NavigationStack {
+                SourcesView()
+            }
+            .environment(archivedModel)
+        )
+
         let noticeModel = makePreviewModel()
         noticeModel.xSourceNotice = XSourceNotice.unauthorized
         noticeModel.bannerError = XSourceNotice.unauthorized

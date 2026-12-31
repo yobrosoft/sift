@@ -56,6 +56,8 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var affinityScore: Int
     public var lastFetchedAt: Date?
     public var lastEngagedAt: Date?
+    /// Last time passive decay windows were applied. Missing values fall back to `lastEngagedAt`.
+    public var lastDecayedAt: Date?
     public var fetchCount: Int
     public var isArchived: Bool
 
@@ -68,6 +70,7 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         affinityScore: Int? = nil,
         lastFetchedAt: Date? = nil,
         lastEngagedAt: Date? = nil,
+        lastDecayedAt: Date? = nil,
         fetchCount: Int = 0,
         isArchived: Bool = false
     ) {
@@ -81,6 +84,7 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         )
         self.lastFetchedAt = lastFetchedAt
         self.lastEngagedAt = lastEngagedAt
+        self.lastDecayedAt = lastDecayedAt
         self.fetchCount = max(0, fetchCount)
         self.isArchived = isArchived
     }
@@ -95,7 +99,7 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, identifier, isEnabled, origin
-        case affinityScore, lastFetchedAt, lastEngagedAt, fetchCount, isArchived
+        case affinityScore, lastFetchedAt, lastEngagedAt, lastDecayedAt, fetchCount, isArchived
     }
 
     public init(from decoder: Decoder) throws {
@@ -117,6 +121,7 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         }
         lastFetchedAt = try container.decodeIfPresent(Date.self, forKey: .lastFetchedAt)
         lastEngagedAt = try container.decodeIfPresent(Date.self, forKey: .lastEngagedAt)
+        lastDecayedAt = try container.decodeIfPresent(Date.self, forKey: .lastDecayedAt)
         fetchCount = max(0, try container.decodeIfPresent(Int.self, forKey: .fetchCount) ?? 0)
         isArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
     }
@@ -131,6 +136,7 @@ public struct FeedSource: Identifiable, Codable, Equatable, Hashable, Sendable {
         try container.encode(affinityScore, forKey: .affinityScore)
         try container.encodeIfPresent(lastFetchedAt, forKey: .lastFetchedAt)
         try container.encodeIfPresent(lastEngagedAt, forKey: .lastEngagedAt)
+        try container.encodeIfPresent(lastDecayedAt, forKey: .lastDecayedAt)
         try container.encode(fetchCount, forKey: .fetchCount)
         try container.encode(isArchived, forKey: .isArchived)
     }

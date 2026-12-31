@@ -177,12 +177,13 @@ extension AppModel {
 
         if kind == .dismiss {
             muteLeads(from: post)
-            try? settingsStore.applySourceEngagement(
-                matching: post,
-                positive: false,
-                at: Date(),
-                forUserID: userID
-            )
+        try? settingsStore.applySourceEngagement(
+            matching: post,
+            positive: false,
+            at: Date(),
+            forUserID: userID,
+            youtubeAliases: youtubeAliasMap()
+        )
             feedSources = settingsStore.feedSources(forUserID: userID)
             let session = settingsGeneration
             let auth = authGeneration
@@ -202,7 +203,8 @@ extension AppModel {
             matching: post,
             positive: kind.isPositive,
             at: Date(),
-            forUserID: userID
+            forUserID: userID,
+            youtubeAliases: youtubeAliasMap()
         )
         feedSources = settingsStore.feedSources(forUserID: userID)
         guard kind.isPositive else { return }

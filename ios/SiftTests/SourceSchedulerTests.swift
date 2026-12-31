@@ -98,6 +98,147 @@ final class SourceSchedulerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(SourceMaintenance.decayAffinity(score: 1, elapsedSeconds: 10_000_000), 0)
     }
 
+    func testMaintainIsIdempotentAtTheSameNowAndIgnoresFetchActivity() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let engaged = now.addingTimeInterval(-8 * 86_400)
+        let generated = FeedSource(
+            kind: .x,
+            identifier: "@gen",
+            origin: .generated,
+            affinityScore: 200_000,
+            lastFetchedAt: now.addingTimeInterval(-1),
+            lastEngagedAt: engaged,
+            lastDecayedAt: engaged
+        )
+        let once = SourceArchiver.maintain([generated], now: now)
+        let twice = SourceArchiver.maintain(once, now: now)
+        XCTAssertEqual(once, twice)
+        XCTAssertEqual(once.first?.affinityScore, 120_000)
+        XCTAssertEqual(once.first?.isArchived, false)
+    }
+
+    func testYouTubeAffinityMatchesAliasKeysAndRejectsPrefixCollisions() {
+        let handleSource = FeedSource(kind: .youtube, identifier: "@mkbhd")
+        let channelSource = FeedSource(kind: .youtube, identifier: "UCBJycsmduvYEL83R_U4JriQ")
+        let shortSource = FeedSource(kind: .youtube, identifier: "@ai")
+        let aliases = ["@mkbhd": "UCBJycsmduvYEL83R_U4JriQ"]
+        let handlePost = Post(
+            id: "yt-1",
+            platform: .youtube,
+            url: URL(string: "https://www.youtube.com/watch?v=abc")!,
+            authorName: "MKBHD",
+            authorHandle: "@mkbhd",
+            summary: "Video",
+            publishedAt: Date(),
+            curatedAt: Date()
+        )
+        let channelPost = Post(
+            id: "yt-2",
+            platform: .youtube,
+            url: URL(string: "https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ")!,
+            authorName: "MKBHD",
+            authorHandle: "",
+            summary: "Video",
+            publishedAt: Date(),
+            curatedAt: Date()
+        )
+        let prefixPost = Post(
+            id: "yt-3",
+            platform: .youtube,
+            url: URL(string: "https://www.youtube.com/@aiexplained")!,
+            authorName: "AI Explained",
+            authorHandle: "@aiexplained",
+            summary: "Video",
+            publishedAt: Date(),
+            curatedAt: Date()
+        )
+        XCTAssertTrue(SourceAffinity.matches(handleSource, post: channelPost, youtubeAliases: aliases))
+        XCTAssertTrue(SourceAffinity.matches(channelSource, post: handlePost, youtubeAliases: aliases))
+        XCTAssertFalse(SourceAffinity.matches(shortSource, post: prefixPost, youtubeAliases: aliases))
+    }
+
+    func testHackerNewsTopicSourceDoesNotMatchEveryStory() {
+        let top = FeedSource(kind: .hackernews, identifier: "Top")
+        let topic = FeedSource(kind: .hackernews, identifier: "swift")
+        let post = Post(
+            id: "hn-1",
+            platform: .hackernews,
+            url: URL(string: "https://example.com/rust")!,
+            authorName: "pg",
+            authorHandle: "pg",
+            title: "A Rust story",
+            summary: "About Rust",
+            publishedAt: Date(),
+            curatedAt: Date()
+        )
+        XCTAssertTrue(SourceAffinity.matches(top, post: post))
+        XCTAssertFalse(SourceAffinity.matches(topic, post: post))
+    }
+
+    func testReaddingArchivedSourceRevivesIt() throws {
+        let store = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
+        )
+        let archived = FeedSource(
+            kind: .x,
+            identifier: "@openai",
+            origin: .generated,
+            isArchived: true
+        )
+        try store.saveFeedSources([archived], forUserID: "joel")
+        let revived = try store.addSource(kind: .x, identifier: "@openai", forUserID: "joel")
+        XCTAssertEqual(revived.id, archived.id)
+        XCTAssertFalse(revived.isArchived)
+        XCTAssertTrue(revived.isEnabled)
+        XCTAssertEqual(revived.origin, .manual)
+    }
+
+    func testGeneratedRevivalRespectsReservedManualSlots() throws {
+        let store = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
+        )
+        var sources: [FeedSource] = []
+        let fill = FeedSource.maxActiveCount - LeadSourcePromotion.reservedManualSlots
+        for index in 0..<fill {
+            sources.append(FeedSource(kind: .hackernews, identifier: "topic-\(index)", origin: .manual))
+        }
+        let archived = FeedSource(kind: .x, identifier: "@gen", origin: .generated, isArchived: true)
+        sources.append(archived)
+        try store.saveFeedSources(sources, forUserID: "joel")
+        let post = Post(
+            id: "x-1",
+            platform: .x,
+            url: URL(string: "https://x.com/gen/status/1")!,
+            authorName: "Gen",
+            authorHandle: "gen",
+            summary: "Hello",
+            publishedAt: Date(),
+            curatedAt: Date()
+        )
+        try store.applySourceEngagement(matching: post, positive: true, at: Date(), forUserID: "joel")
+        let loaded = store.feedSources(forUserID: "joel").first(where: { $0.id == archived.id })
+        XCTAssertEqual(loaded?.isArchived, true)
+        XCTAssertGreaterThan(loaded?.affinityScore ?? 0, FeedSource.defaultGeneratedAffinity)
+    }
+
+    @MainActor
+    func testSuccessfulFetchFilterDropsFailedSources() {
+        let ok = FeedSource(kind: .hackernews, identifier: "Top")
+        let bad = FeedSource(kind: .youtube, identifier: "@broken")
+        let result = FeedSourceFetchResult(
+            candidates: [],
+            errors: [
+                SourceFetchFailure(sourceID: bad.id, kind: .youtube, identifier: "@broken", error: .httpStatus(500)),
+            ]
+        )
+        let succeeded = AppModel.successfullyFetchedSources([ok, bad], result: result)
+        XCTAssertEqual(succeeded.map(\.id), [ok.id])
+    }
+
     func testGeneratedSourcesArchiveAfterGraceAndManualSourcesNeverArchive() {
         let now = Date(timeIntervalSince1970: 2_000_000)
         let stale = now.addingTimeInterval(-8 * 86_400)
@@ -185,6 +326,7 @@ final class SourceSchedulerTests: XCTestCase {
         XCTAssertNil(decoded.lastEngagedAt)
         XCTAssertEqual(decoded.fetchCount, 0)
         XCTAssertFalse(decoded.isArchived)
+        XCTAssertNil(decoded.lastDecayedAt)
     }
 
     func testLastFetchedAtUpdatesAfterMarkFetched() throws {
@@ -230,6 +372,8 @@ final class SourceSchedulerTests: XCTestCase {
                 let candidates = rows.map(Self.candidate(from:))
                 let scheduled = SourceScheduler.schedule(candidates, budget: budget)
                 let eligible = SourceScheduler.eligible(candidates)
+                let expect = record?["expect"] as? [String: Any]
+                XCTAssertEqual(scheduled.map(\.id), expect?["scheduled"] as? [String])
                 XCTAssertEqual(scheduled.count, min(budget, eligible.count))
                 XCTAssertEqual(Set(scheduled.map(\.id)).count, scheduled.count)
             case "decay_source_affinity":
@@ -249,6 +393,18 @@ final class SourceSchedulerTests: XCTestCase {
                     now: Int64(now),
                     activeCap: cap
                 )
+                let expect = record?["expect"] as? [String: Any]
+                if let expectedSources = expect?["sources"] as? [[String: Any]] {
+                    XCTAssertEqual(maintained.count, expectedSources.count)
+                    for (actual, expected) in zip(maintained, expectedSources) {
+                        XCTAssertEqual(actual.id, expected["id"] as? String)
+                        XCTAssertEqual(actual.affinityScore, expected["affinity"] as? Int)
+                        XCTAssertEqual(actual.isArchived, expected["archived"] as? Bool)
+                        XCTAssertEqual(actual.isEnabled, expected["enabled"] as? Bool)
+                        XCTAssertEqual(actual.lastDecayedAt, Self.int64Value(expected["last_decayed_at"]))
+                        XCTAssertEqual(actual.lastEngagedAt, Self.int64Value(expected["last_engaged_at"]))
+                    }
+                }
                 XCTAssertEqual(maintained.count, rows.count)
                 XCTAssertFalse(maintained.contains(where: { $0.origin == .manual && $0.isArchived }))
             default:
@@ -266,6 +422,7 @@ final class SourceSchedulerTests: XCTestCase {
             affinityScore: row["affinity"] as? Int ?? 0,
             lastFetchedAt: int64Value(row["last_fetched_at"]),
             lastEngagedAt: int64Value(row["last_engaged_at"]),
+            lastDecayedAt: int64Value(row["last_decayed_at"]),
             fetchCount: row["fetch_count"] as? Int ?? 0
         )
     }

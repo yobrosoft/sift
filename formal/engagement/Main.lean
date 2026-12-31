@@ -140,6 +140,7 @@ def parseSource (j : Json) : Except String Source := do
     affinity := clampAffinity (optNat j "affinity" 0)
     lastFetchedAt := optTimestamp j "last_fetched_at"
     lastEngagedAt := optTimestamp j "last_engaged_at"
+    lastDecayedAt := optTimestamp j "last_decayed_at"
     fetchCount := optNat j "fetch_count" 0
   }
 
@@ -164,6 +165,7 @@ def sourceJson (source : Source) : Json :=
     ("affinity", toJson source.affinity),
     ("last_fetched_at", timestampJson source.lastFetchedAt),
     ("last_engaged_at", timestampJson source.lastEngagedAt),
+    ("last_decayed_at", timestampJson source.lastDecayedAt),
     ("fetch_count", toJson source.fetchCount)
   ]
 

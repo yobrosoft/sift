@@ -278,6 +278,32 @@ def check_source_scheduler_properties(oracle: Oracle) -> None:
     expect(by_id["manual"]["archived"] is False, f"manual archived by cap: {maintained}")
     expect(by_id["gen-low"]["archived"] is True, f"lowest generated should archive under cap: {maintained}")
 
+    once = oracle.call({
+        "op": "maintain_sources",
+        "now": 1_000_000,
+        "active_cap": 100,
+        "sources": [{
+            "id": "g",
+            "enabled": True,
+            "archived": False,
+            "origin": "generated",
+            "affinity": 200_000,
+            "last_fetched_at": 999_999,
+            "last_engaged_at": 308_800,
+            "last_decayed_at": 308_800,
+            "fetch_count": 3,
+        }],
+    })
+    twice = oracle.call({
+        "op": "maintain_sources",
+        "now": 1_000_000,
+        "active_cap": 100,
+        "sources": once["sources"],
+    })
+    expect(once["sources"] == twice["sources"], f"maintain must be idempotent at the same now: {once} vs {twice}")
+    expect(once["sources"][0]["affinity"] == 120_000, f"8 decay windows should drop 80_000: {once}")
+    expect(once["sources"][0]["last_fetched_at"] == 999_999, f"fetch timestamp must not reset decay: {once}")
+
 
 def main() -> int:
     if not ORACLE.is_file() or not os.access(ORACLE, os.X_OK):

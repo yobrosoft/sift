@@ -90,6 +90,8 @@ struct SourcesView: View {
                         }
                     } header: {
                         Text("Archived")
+                    } footer: {
+                        Text("Low-engagement generated sources are archived automatically. Turn a source back on to restore it to Saved.")
                     }
                 }
             }
@@ -192,12 +194,30 @@ struct SourcesView: View {
             if source.isGenerated {
                 generatedBadge
             }
+            if source.isArchived {
+                archivedBadge
+            }
             Spacer(minLength: 8)
             Toggle("Enabled", isOn: enabledBinding(for: source))
                 .labelsHidden()
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(sourceAccessibilityLabel(source))
+    }
+
+    private var archivedBadge: some View {
+        Text("Archived")
+            .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.secondary.opacity(0.16))
+            )
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
     }
 
     private var generatedBadge: some View {
@@ -223,6 +243,9 @@ struct SourcesView: View {
         var parts = [source.kind.displayName, source.identifier]
         if source.isGenerated {
             parts.append("Generated")
+        }
+        if source.isArchived {
+            parts.append("Archived")
         }
         parts.append(source.isEnabled ? "Enabled" : "Disabled")
         return parts.joined(separator: ", ")

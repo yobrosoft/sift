@@ -265,7 +265,7 @@ extension AppModel {
             auth: auth,
             userID: userID
         )
-        markFetchedSources(fetchableSources)
+        markFetchedSources(Self.successfullyFetchedSources(fetchableSources, result: fetchResult))
 
         var existingKeys = Set(
             (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }
@@ -373,6 +373,14 @@ extension AppModel {
 
     /// Fetches due expansion leads during a user-initiated refresh, using the same
     /// caps, cooldowns, and session guards as background lead expansion.
+    static func successfullyFetchedSources(
+        _ sources: [FeedSource],
+        result: FeedSourceFetchResult
+    ) -> [FeedSource] {
+        let failed = Set(result.errors.map(\.sourceID))
+        return sources.filter { !failed.contains($0.id) }
+    }
+
     func fetchLeadsDuringManualRefresh(session: Int) async {
         guard isSignedIn else { return }
         let auth = authGeneration
@@ -476,7 +484,7 @@ extension AppModel {
             auth: auth,
             userID: userID
         )
-        markFetchedSources(fetchableSources)
+        markFetchedSources(Self.successfullyFetchedSources(fetchableSources, result: fetchResult))
 
         var existingKeys = Set(
             (posts + pendingPosts + localPosts).map { LocalPostID.canonicalKey(for: $0.url) }

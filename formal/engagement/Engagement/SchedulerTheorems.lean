@@ -883,7 +883,9 @@ theorem decaySource_keeps_origin (now : Int) (source : Source) :
   unfold decaySource
   split
   · rfl
-  · split <;> rfl
+  · split
+    · rfl
+    · split <;> rfl
 
 theorem archiveSource_keeps_origin (now : Int) (source : Source) :
     (archiveSource now source).origin = source.origin := by
@@ -938,6 +940,11 @@ theorem maintain_manual_never_archived
   · simpa [maintain] using hkept
   · simp [archived, decayed, archiveSource, decaySource, hman, clampAffinity]
 
+theorem clampAffinity_idempotent (score : Nat) :
+    clampAffinity (clampAffinity score) = clampAffinity score := by
+  unfold clampAffinity AFFINITY_MAX AFFINITY_FLOOR
+  omega
+
 theorem maintain_decay_bounds
     (now : Int) (source : Source) :
     AFFINITY_FLOOR ≤ (decaySource now source).affinity ∧
@@ -948,11 +955,290 @@ theorem maintain_decay_bounds
     · exact clampAffinity_ge_floor _
     · split
       · exact clampAffinity_ge_floor _
-      · exact (decayAffinityDefault_bounds _ _).1
+      · split
+        · exact clampAffinity_ge_floor _
+        · exact (decayAffinityDefault_bounds _ _).1
   · split
     · exact clampAffinity_le_max _
     · split
       · exact clampAffinity_le_max _
-      · exact (decayAffinityDefault_bounds _ _).2
+      · split
+        · exact clampAffinity_le_max _
+        · exact (decayAffinityDefault_bounds _ _).2
+
+
+
+theorem clampAffinity_of_bounds (score : Nat)
+    (hlo : AFFINITY_FLOOR ≤ score) (hhi : score ≤ AFFINITY_MAX) :
+    clampAffinity score = score := by
+  unfold clampAffinity
+  have hmax : max AFFINITY_FLOOR score = score := Nat.max_eq_right hlo
+  simp [hmax, Nat.min_eq_right hhi]
+
+theorem nat_div_eq_zero_of_lt {n d : Nat} (h : n < d) : n / d = 0 :=
+  Nat.div_eq_of_lt h
+
+theorem advanced_elapsed_div_zero
+    (now anchor : Int) (elapsed windows : Nat)
+    (helapsed : elapsedSeconds now (some anchor) = elapsed)
+    (hwindows : windows = elapsed / DECAY_WINDOW_S) :
+    elapsedSeconds now (some (anchor + Int.ofNat (windows * DECAY_WINDOW_S))) / DECAY_WINDOW_S = 0 := by
+  have hwindowPos : 0 < DECAY_WINDOW_S := by decide
+  by_cases hfuture : now ≤ anchor
+  · have hel0 : elapsed = 0 := by
+      unfold elapsedSeconds at helapsed
+      simp [hfuture] at helapsed
+      exact helapsed.symm
+    have hw0 : windows = 0 := by simp [hwindows, hel0]
+    have hle' : now ≤ anchor + Int.ofNat (windows * DECAY_WINDOW_S) := by
+      simp [hw0]
+      exact hfuture
+    have hzero : elapsedSeconds now (some (anchor + Int.ofNat (windows * DECAY_WINDOW_S))) = 0 := by
+      change (if now ≤ anchor + Int.ofNat (windows * DECAY_WINDOW_S) then 0
+        else (now - (anchor + Int.ofNat (windows * DECAY_WINDOW_S))).toNat) = 0
+      rw [ite_eq_left hle']
+    rw [hzero]
+    exact Nat.zero_div _
+  · have hle : anchor ≤ now := Int.le_of_not_gt (fun hgt => hfuture (Int.le_of_lt hgt))
+    have hnonneg : 0 ≤ now - anchor := Int.sub_nonneg.mpr hle
+    have helapsedNat : (now - anchor).toNat = elapsed := by
+      unfold elapsedSeconds at helapsed
+      simp [hfuture] at helapsed
+      exact helapsed
+    have hdiff : now - anchor = Int.ofNat elapsed := by
+      calc
+        now - anchor = Int.ofNat (now - anchor).toNat := (Int.toNat_of_nonneg hnonneg).symm
+        _ = Int.ofNat elapsed := by simp [helapsedNat]
+    have hleWin : windows * DECAY_WINDOW_S ≤ elapsed := by
+      rw [hwindows]
+      exact Nat.div_mul_le_self elapsed DECAY_WINDOW_S
+    have hmod : elapsed % DECAY_WINDOW_S < DECAY_WINDOW_S := Nat.mod_lt elapsed hwindowPos
+    have hrem : elapsed - windows * DECAY_WINDOW_S = elapsed % DECAY_WINDOW_S := by
+      have hsplit : elapsed = windows * DECAY_WINDOW_S + elapsed % DECAY_WINDOW_S := by
+        rw [hwindows, Nat.mul_comm]
+        exact (Nat.div_add_mod elapsed DECAY_WINDOW_S).symm
+      omega
+    by_cases hbound : now ≤ anchor + Int.ofNat (windows * DECAY_WINDOW_S)
+    · have hzero : elapsedSeconds now (some (anchor + Int.ofNat (windows * DECAY_WINDOW_S))) = 0 := by
+        change (if now ≤ anchor + Int.ofNat (windows * DECAY_WINDOW_S) then 0
+          else (now - (anchor + Int.ofNat (windows * DECAY_WINDOW_S))).toNat) = 0
+        rw [ite_eq_left hbound]
+      rw [hzero]
+      exact Nat.zero_div _
+    · have hsub :
+          now - (anchor + Int.ofNat (windows * DECAY_WINDOW_S)) =
+            Int.ofNat (elapsed % DECAY_WINDOW_S) := by
+        calc
+          now - (anchor + Int.ofNat (windows * DECAY_WINDOW_S))
+              = (now - anchor) - Int.ofNat (windows * DECAY_WINDOW_S) := by omega
+          _ = Int.ofNat elapsed - Int.ofNat (windows * DECAY_WINDOW_S) := by simp [hdiff]
+          _ = Int.ofNat (elapsed - windows * DECAY_WINDOW_S) := (Int.ofNat_sub hleWin).symm
+          _ = Int.ofNat (elapsed % DECAY_WINDOW_S) := by simp [hrem]
+      have hel : elapsedSeconds now (some (anchor + Int.ofNat (windows * DECAY_WINDOW_S))) =
+          elapsed % DECAY_WINDOW_S := by
+        change (if now ≤ anchor + Int.ofNat (windows * DECAY_WINDOW_S) then 0
+          else (now - (anchor + Int.ofNat (windows * DECAY_WINDOW_S))).toNat) =
+            elapsed % DECAY_WINDOW_S
+        rw [ite_eq_right hbound, hsub]
+        exact Int.toNat_natCast _
+      rw [hel]
+      exact Nat.div_eq_of_lt hmod
+
+theorem advancedDecayAt_stable
+    (now : Int) (source : Source) (engaged : Int)
+    (heng : source.lastEngagedAt = some engaged)
+    (hstable :
+      elapsedSeconds now
+        (some ((source.lastDecayedAt.getD engaged) +
+          Int.ofNat ((elapsedSeconds now (some (source.lastDecayedAt.getD engaged)) / DECAY_WINDOW_S) * DECAY_WINDOW_S))) /
+        DECAY_WINDOW_S = 0) :
+    advancedDecayAt now { source with lastDecayedAt := advancedDecayAt now source } =
+      advancedDecayAt now source := by
+  cases hdec : source.lastDecayedAt with
+  | none =>
+    have hdiv :
+        elapsedSeconds now
+          (some (engaged + Int.ofNat ((elapsedSeconds now (some engaged) / DECAY_WINDOW_S) * DECAY_WINDOW_S))) /
+          DECAY_WINDOW_S = 0 := by
+      simpa [hdec] using hstable
+    simp [advancedDecayAt, decayAnchor, decayWindows, heng, hdec]
+    change engaged + Int.ofNat ((elapsedSeconds now (some engaged) / DECAY_WINDOW_S) * DECAY_WINDOW_S) +
+        Int.ofNat ((elapsedSeconds now
+          (some (engaged + Int.ofNat ((elapsedSeconds now (some engaged) / DECAY_WINDOW_S) * DECAY_WINDOW_S))) /
+          DECAY_WINDOW_S) * DECAY_WINDOW_S) =
+      engaged + Int.ofNat ((elapsedSeconds now (some engaged) / DECAY_WINDOW_S) * DECAY_WINDOW_S)
+    rw [hdiv]
+    simp
+  | some decayed =>
+    have hdiv :
+        elapsedSeconds now
+          (some (decayed + Int.ofNat ((elapsedSeconds now (some decayed) / DECAY_WINDOW_S) * DECAY_WINDOW_S))) /
+          DECAY_WINDOW_S = 0 := by
+      simpa [hdec] using hstable
+    simp [advancedDecayAt, decayAnchor, decayWindows, heng, hdec]
+    change decayed + Int.ofNat ((elapsedSeconds now (some decayed) / DECAY_WINDOW_S) * DECAY_WINDOW_S) +
+        Int.ofNat ((elapsedSeconds now
+          (some (decayed + Int.ofNat ((elapsedSeconds now (some decayed) / DECAY_WINDOW_S) * DECAY_WINDOW_S))) /
+          DECAY_WINDOW_S) * DECAY_WINDOW_S) =
+      decayed + Int.ofNat ((elapsedSeconds now (some decayed) / DECAY_WINDOW_S) * DECAY_WINDOW_S)
+    rw [hdiv]
+    simp
+
+theorem decaySource_skip
+    (now : Int) (source : Source)
+    (hskip : (source.origin != SourceOrigin.generated) = true ∨ source.archived = true) :
+    decaySource now source = { source with affinity := clampAffinity source.affinity } := by
+  unfold decaySource
+  rw [ite_eq_left hskip]
+
+theorem decaySource_idempotent (now : Int) (source : Source) :
+    decaySource now (decaySource now source) = decaySource now source := by
+  by_cases hskip : (source.origin != SourceOrigin.generated) = true ∨ source.archived = true
+  · have h1 := decaySource_skip now source hskip
+    have hskip2 :
+        ((decaySource now source).origin != SourceOrigin.generated) = true ∨
+          (decaySource now source).archived = true := by
+      simpa [h1] using hskip
+    have h2 := decaySource_skip now (decaySource now source) hskip2
+    rw [h2, h1]
+    simp [clampAffinity_idempotent]
+  · have hgen : source.origin = SourceOrigin.generated := by
+      cases h : source.origin <;> simp [h] at hskip ⊢
+    have harch : source.archived = false := by
+      cases h : source.archived <;> simp [h] at hskip ⊢
+    cases heng : source.lastEngagedAt with
+    | none =>
+      have hfirst : decaySource now source =
+          { source with
+            affinity := clampAffinity source.affinity
+            lastEngagedAt := some now
+            lastDecayedAt := some now } := by
+        simp [decaySource, hgen, harch, heng]
+      rw [hfirst]
+      simp [decaySource, hgen, harch, decayWindows, decayAnchor, advancedDecayAt, elapsedSeconds,
+        clampAffinity_idempotent]
+    | some engaged =>
+      let anchor := source.lastDecayedAt.getD engaged
+      let elapsed := elapsedSeconds now (some anchor)
+      let windows := elapsed / DECAY_WINDOW_S
+      have hstable := advanced_elapsed_div_zero now anchor elapsed windows rfl rfl
+      by_cases hwin : windows = 0
+      · have hfirst : decaySource now source =
+            { source with
+              affinity := clampAffinity source.affinity
+              lastDecayedAt := advancedDecayAt now source } := by
+          unfold decaySource
+          have hskip' : ¬ ((source.origin != SourceOrigin.generated) = true ∨ source.archived = true) := hskip
+          rw [ite_eq_right hskip']
+          simp [heng]
+          have hwinSrc : decayWindows now source = windows := by
+            cases hdec : source.lastDecayedAt <;> simp [decayWindows, decayAnchor, heng, hdec, anchor, elapsed, windows]
+          simp [hwinSrc, hwin]
+        rw [hfirst]
+        have hwin2 : decayWindows now { source with
+              affinity := clampAffinity source.affinity
+              lastDecayedAt := advancedDecayAt now source } = 0 := by
+          have hadv : advancedDecayAt now source = some (anchor + Int.ofNat (windows * DECAY_WINDOW_S)) := by
+            cases hdec : source.lastDecayedAt <;>
+              simp [advancedDecayAt, decayAnchor, decayWindows, heng, hdec, anchor, elapsed, windows]
+          simp [decayWindows, decayAnchor, hadv]
+          simpa [hwin] using hstable
+        unfold decaySource
+        have hskip2 : ¬ ((({ source with
+              affinity := clampAffinity source.affinity
+              lastDecayedAt := advancedDecayAt now source }).origin != SourceOrigin.generated) = true ∨
+            ({ source with
+              affinity := clampAffinity source.affinity
+              lastDecayedAt := advancedDecayAt now source }).archived = true) := by
+          simp [hgen, harch]
+        rw [ite_eq_right hskip2]
+        simp [heng]
+        have hwin2' : decayWindows now { source with
+              affinity := clampAffinity source.affinity
+              lastEngagedAt := some engaged
+              lastDecayedAt := advancedDecayAt now source } = 0 := by
+          simpa [heng] using hwin2
+        rw [ite_eq_left hwin2']
+        simp [clampAffinity_idempotent]
+        have hstable' :
+            elapsedSeconds now
+              (some ((source.lastDecayedAt.getD engaged) +
+                Int.ofNat ((elapsedSeconds now (some (source.lastDecayedAt.getD engaged)) / DECAY_WINDOW_S) * DECAY_WINDOW_S))) /
+              DECAY_WINDOW_S = 0 := by
+          simpa [anchor, elapsed, windows] using hstable
+        have hstableEq := advancedDecayAt_stable now source engaged heng hstable'
+        -- updated source differs only in affinity / lastEngagedAt / lastDecayedAt
+        simpa [heng, advancedDecayAt, decayAnchor, decayWindows] using hstableEq
+      · have hfirst : decaySource now source =
+            { source with
+              affinity := decayAffinityDefault (clampAffinity source.affinity) (windows * DECAY_WINDOW_S)
+              lastDecayedAt := advancedDecayAt now source } := by
+          unfold decaySource
+          have hskip' : ¬ ((source.origin != SourceOrigin.generated) = true ∨ source.archived = true) := hskip
+          rw [ite_eq_right hskip']
+          simp [heng]
+          have hwinSrc : decayWindows now source = windows := by
+            cases hdec : source.lastDecayedAt <;> simp [decayWindows, decayAnchor, heng, hdec, anchor, elapsed, windows]
+          simp [hwinSrc, hwin]
+        rw [hfirst]
+        have hwin2 : decayWindows now { source with
+              affinity := decayAffinityDefault (clampAffinity source.affinity) (windows * DECAY_WINDOW_S)
+              lastDecayedAt := advancedDecayAt now source } = 0 := by
+          have hadv : advancedDecayAt now source = some (anchor + Int.ofNat (windows * DECAY_WINDOW_S)) := by
+            cases hdec : source.lastDecayedAt <;>
+              simp [advancedDecayAt, decayAnchor, decayWindows, heng, hdec, anchor, elapsed, windows]
+          simp [decayWindows, decayAnchor, hadv, DECAY_WINDOW_S]
+          simpa [DECAY_WINDOW_S] using hstable
+        have hbounds := decayAffinityDefault_bounds (clampAffinity source.affinity) (windows * DECAY_WINDOW_S)
+        have hclamp := clampAffinity_of_bounds _ hbounds.1 hbounds.2
+        unfold decaySource
+        have hskip2 : ¬ ((({ source with
+              affinity := decayAffinityDefault (clampAffinity source.affinity) (windows * DECAY_WINDOW_S)
+              lastDecayedAt := advancedDecayAt now source }).origin != SourceOrigin.generated) = true ∨
+            ({ source with
+              affinity := decayAffinityDefault (clampAffinity source.affinity) (windows * DECAY_WINDOW_S)
+              lastDecayedAt := advancedDecayAt now source }).archived = true) := by
+          simp [hgen, harch]
+        rw [ite_eq_right hskip2]
+        simp [heng]
+        have hwin2' : decayWindows now { source with
+              affinity := decayAffinityDefault (clampAffinity source.affinity) (windows * DECAY_WINDOW_S)
+              lastEngagedAt := some engaged
+              lastDecayedAt := advancedDecayAt now source } = 0 := by
+          simpa [heng] using hwin2
+        rw [ite_eq_left hwin2']
+        simp [hclamp]
+        have hstable' :
+            elapsedSeconds now
+              (some ((source.lastDecayedAt.getD engaged) +
+                Int.ofNat ((elapsedSeconds now (some (source.lastDecayedAt.getD engaged)) / DECAY_WINDOW_S) * DECAY_WINDOW_S))) /
+              DECAY_WINDOW_S = 0 := by
+          simpa [anchor, elapsed, windows] using hstable
+        have hstableEq := advancedDecayAt_stable now source engaged heng hstable'
+        simpa [heng, advancedDecayAt, decayAnchor, decayWindows] using hstableEq
+
+theorem archiveSource_idempotent (now : Int) (source : Source) :
+    archiveSource now (archiveSource now source) = archiveSource now source := by
+  unfold archiveSource
+  split
+  · simp [archiveSource]
+  · split
+    · simp [archiveSource, shouldArchiveGenerated]
+    · rfl
+
+theorem map_decaySource_idempotent (now : Int) (sources : List Source) :
+    (sources.map (decaySource now)).map (decaySource now) = sources.map (decaySource now) := by
+  induction sources with
+  | nil => rfl
+  | cons head tail ih =>
+    simp [decaySource_idempotent, ih]
+
+theorem map_archiveSource_idempotent (now : Int) (sources : List Source) :
+    (sources.map (archiveSource now)).map (archiveSource now) = sources.map (archiveSource now) := by
+  induction sources with
+  | nil => rfl
+  | cons head tail ih =>
+    simp [archiveSource_idempotent, ih]
+
 
 end Engagement

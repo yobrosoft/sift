@@ -22,6 +22,7 @@ structure Source where
   affinity : Nat
   lastFetchedAt : Option Int
   lastEngagedAt : Option Int
+  lastDecayedAt : Option Int
   fetchCount : Nat
   deriving DecidableEq, Repr, Inhabited
 
@@ -129,12 +130,14 @@ def schedule (budget : Nat) (sources : List Source) : List Source :=
 def scheduledIds (budget : Nat) (sources : List Source) : List String :=
   (schedule budget sources).map (fun source => source.id)
 
+/-- Decay inactivity is engagement-only. Fetch timestamps never reset the clock. -/
 def lastActivity (source : Source) : Option Int :=
-  match source.lastEngagedAt, source.lastFetchedAt with
-  | some engaged, some fetched => some (max engaged fetched)
-  | some engaged, none => some engaged
-  | none, some fetched => some fetched
-  | none, none => none
+  source.lastEngagedAt
+
+def decayAnchor (source : Source) : Option Int :=
+  match source.lastDecayedAt, source.lastEngagedAt with
+  | some decayed, _ => some decayed
+  | none, engaged => engaged
 
 def elapsedSeconds (now : Int) (activity : Option Int) : Nat :=
   match activity with
@@ -160,16 +163,36 @@ def shouldArchiveGenerated (source : Source) (decayed elapsed : Nat) : Bool :=
     decide (elapsed ≥ GRACE_S) &&
     decide (decayed < ARCHIVE_THRESHOLD)
 
+def decayWindows (now : Int) (source : Source) : Nat :=
+  match decayAnchor source with
+  | none => 0
+  | some anchor => elapsedSeconds now (some anchor) / DECAY_WINDOW_S
+
+def advancedDecayAt (now : Int) (source : Source) : Option Int :=
+  match decayAnchor source with
+  | none => some now
+  | some anchor =>
+    some (anchor + Int.ofNat (decayWindows now source * DECAY_WINDOW_S))
+
 def decaySource (now : Int) (source : Source) : Source :=
   if source.origin != .generated ∨ source.archived then
     { source with affinity := clampAffinity source.affinity }
   else
-    match lastActivity source with
-    | none => { source with affinity := clampAffinity source.affinity, lastEngagedAt := some now }
+    match source.lastEngagedAt with
+    | none =>
+      { source with
+        affinity := clampAffinity source.affinity
+        lastEngagedAt := some now
+        lastDecayedAt := some now }
     | some _ =>
       { source with
-        affinity := decayAffinityDefault (clampAffinity source.affinity)
-          (elapsedSeconds now (lastActivity source)) }
+        affinity :=
+          if decayWindows now source = 0 then
+            clampAffinity source.affinity
+          else
+            decayAffinityDefault (clampAffinity source.affinity)
+              (decayWindows now source * DECAY_WINDOW_S)
+        lastDecayedAt := advancedDecayAt now source }
 
 def archiveSource (now : Int) (source : Source) : Source :=
   if source.origin != .generated then
