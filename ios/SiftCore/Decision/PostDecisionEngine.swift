@@ -368,6 +368,7 @@ extension CandidatePost {
             url: url,
             authorName: trimmedAuthor,
             authorHandle: trimmedHandle,
+            youtubeChannelID: youtubeChannelID,
             title: title,
             summary: DecisionPromptBuilder.trimmedSummary(summary, fallback: fallbackSummary),
             body: body,

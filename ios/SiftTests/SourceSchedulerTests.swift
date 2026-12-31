@@ -165,13 +165,16 @@ final class SourceSchedulerTests: XCTestCase {
             title: "First video",
             url: URL(string: "https://www.youtube.com/watch?v=abc123")!,
             author: "MKBHD",
-            authorHandle: channelID,
+            youtubeChannelID: channelID,
             publishedAt: Date(),
             sourceID: UUID()
         )
         let post = candidate.curatedPost(summary: "A useful video.")
         XCTAssertEqual(post.url.absoluteString, "https://www.youtube.com/watch?v=abc123")
-        XCTAssertEqual(post.authorHandle, channelID)
+        XCTAssertEqual(post.authorHandle, "")
+        XCTAssertEqual(post.youtubeChannelID, channelID)
+        XCTAssertEqual(post.formattedAuthorHandle, "")
+        XCTAssertEqual(post.sourceLine, "MKBHD")
         XCTAssertNil(LeadExtractor.youtubeChannel(from: post.url))
 
         let handleSource = FeedSource(kind: .youtube, identifier: "@mkbhd", origin: .generated)
@@ -240,6 +243,41 @@ final class SourceSchedulerTests: XCTestCase {
         XCTAssertThrowsError(try model.addSource(kind: .x, identifier: "@openai")) { error in
             XCTAssertEqual(error as? FeedSourceError, .duplicate)
         }
+    }
+
+    @MainActor
+    func testAppModelReaddingArchivedYouTubeAliasRevivesTheArchivedRow() async throws {
+        let channelID = "UCBJycsmduvYEL83R_U4JriQ"
+        let secrets = InMemorySecretStore()
+        let store = SettingsStore(
+            secrets: secrets,
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
+        )
+        let handleStore = InMemoryYouTubeHandleChannelIDStore()
+        handleStore.store(channelID: channelID, forHandle: "@mkbhd")
+        let model = AppModel(
+            settingsStore: store,
+            secrets: secrets,
+            session: MockURLProtocol.makeSession(),
+            youtubeHandleChannelIDStore: handleStore
+        )
+        try await model.saveSettings(baseURLString: "https://sift.test")
+        try await model.applyAuthenticatedSessionForTesting(
+            accessToken: "token-a",
+            refreshToken: "refresh-a",
+            userID: "joel"
+        )
+        model.leadLedger.linkYouTube(handle: "@mkbhd", channelID: channelID)
+        let archived = FeedSource(kind: .youtube, identifier: "@mkbhd", origin: .generated, isArchived: true)
+        try store.saveFeedSources([archived], forUserID: "joel")
+        model.feedSources = store.feedSources(forUserID: "joel")
+
+        let revived = try model.addSource(kind: .youtube, identifier: channelID)
+        XCTAssertEqual(revived.id, archived.id)
+        XCTAssertEqual(model.feedSources.filter { $0.kind == .youtube }.count, 1)
+        XCTAssertFalse(revived.isArchived)
     }
 
     func testHackerNewsTopicSourceDoesNotMatchEveryStory() {

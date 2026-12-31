@@ -300,7 +300,7 @@ private final class YouTubeAtomParser: NSObject, XMLParserDelegate {
                 title: trimmedTitle,
                 url: url,
                 author: (author?.isEmpty == false) ? author : nil,
-                authorHandle: channelID,
+                youtubeChannelID: channelID,
                 body: HTMLText.plainExcerpt(from: descriptionRaw, limit: SourceFetchLimits.excerptLength),
                 thumbnailURL: thumbnailURL,
                 publishedAt: publishedAt,

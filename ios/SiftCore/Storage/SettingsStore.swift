@@ -563,7 +563,8 @@ public final class SettingsStore: @unchecked Sendable {
         kind: SourceKind,
         identifier: String,
         forUserID userID: String,
-        origin: SourceOrigin = .manual
+        origin: SourceOrigin = .manual,
+        youtubeAliases: [String: String] = [:]
     ) throws -> FeedSource {
         let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedUserID.isEmpty else {
@@ -587,6 +588,30 @@ public final class SettingsStore: @unchecked Sendable {
                 origin: origin,
                 forUserID: trimmedUserID
             )
+        }
+        if kind == .youtube {
+            let probeKeys = LeadSourcePromotion.youtubeAliasKeys(for: display, aliases: youtubeAliases)
+            if sources.contains(where: { existing in
+                existing.kind == .youtube
+                    && !existing.isArchived
+                    && !LeadSourcePromotion.youtubeAliasKeys(for: existing.identifier, aliases: youtubeAliases)
+                        .isDisjoint(with: probeKeys)
+            }) {
+                throw FeedSourceError.duplicate
+            }
+            if let archivedIndex = sources.firstIndex(where: { existing in
+                existing.kind == .youtube
+                    && existing.isArchived
+                    && !LeadSourcePromotion.youtubeAliasKeys(for: existing.identifier, aliases: youtubeAliases)
+                        .isDisjoint(with: probeKeys)
+            }) {
+                return try reviveArchivedSource(
+                    at: archivedIndex,
+                    sources: sources,
+                    origin: origin,
+                    forUserID: trimmedUserID
+                )
+            }
         }
         if origin == .generated {
             let activeCount = sources.filter { !$0.isArchived }.count

@@ -568,6 +568,9 @@ public enum SourceAffinity: Sendable {
         if let channel = LeadExtractor.youtubeChannel(from: post.url) {
             keys.formUnion(LeadSourcePromotion.youtubeAliasKeys(for: channel, aliases: aliases))
         }
+        if let channelID = post.youtubeChannelID {
+            keys.formUnion(LeadSourcePromotion.youtubeAliasKeys(for: channelID, aliases: aliases))
+        }
         let handle = post.authorHandle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !handle.isEmpty {
             keys.formUnion(LeadSourcePromotion.youtubeAliasKeys(for: handle, aliases: aliases))
