@@ -95,10 +95,14 @@ extension AppModel {
         guard let userID = feedSourcesUserID else {
             xBearerTokenConfigured = false
             xRefreshCadence = .default
+            xSpendSettings = .default
+            xTodayPostReadCount = 0
             xSourceNotice = nil
             return
         }
         xRefreshCadence = settingsStore.xRefreshCadence(forUserID: userID)
+        xSpendSettings = settingsStore.xSpendSettings(forUserID: userID)
+        xTodayPostReadCount = xFetchStateStore.load(userID: userID).resolvedDailyPostReadCount(now: wallClockNow())
         xBearerTokenConfigured = hasStoredXBearerToken(forUserID: userID)
         refreshXSourceNoticeForCurrentConfiguration()
     }
@@ -160,6 +164,65 @@ extension AppModel {
         xRefreshCadence = cadence
     }
 
+    func setXFetchPaused(_ paused: Bool) {
+        updateXSpendSettings { $0.paused = paused }
+    }
+
+    func setXDailyPostReadCap(_ cap: Int?) {
+        updateXSpendSettings { $0.dailyPostReadCap = XSpendSettings.resolvedDailyPostReadCap(cap) }
+    }
+
+    func setXPostsPerBatch(_ value: Int) {
+        updateXSpendSettings { $0.postsPerBatch = XSpendSettings.clampedPostsPerBatch(value) }
+    }
+
+    func setXBatchesPerRefresh(_ value: Int) {
+        updateXSpendSettings { $0.batchesPerRefresh = XSpendSettings.clampedBatchesPerRefresh(value) }
+    }
+
+    func setXMaxGeneratedXSources(_ value: Int) {
+        updateXSpendSettings { $0.maxGeneratedXSources = XSpendSettings.clampedMaxGeneratedXSources(value) }
+    }
+
+    func setXIncludeReplyParents(_ enabled: Bool) {
+        updateXSpendSettings { $0.includeReplyParents = enabled }
+    }
+
+    func setXIncludeMedia(_ enabled: Bool) {
+        updateXSpendSettings { $0.includeMedia = enabled }
+    }
+
+    var xDailyPostReadSummary: String {
+        let count = xTodayPostReadCount
+        if let cap = xSpendSettings.dailyPostReadCap {
+            return "Today (UTC): \(count) / \(cap) posts read"
+        }
+        return "Today (UTC): \(count) posts read"
+    }
+
+    private func updateXSpendSettings(_ mutate: (inout XSpendSettings) -> Void) {
+        guard let userID = feedSourcesUserID else { return }
+        var next = settingsStore.xSpendSettings(forUserID: userID)
+        mutate(&next)
+        settingsStore.saveXSpendSettings(next, forUserID: userID)
+        xSpendSettings = settingsStore.xSpendSettings(forUserID: userID)
+        xTodayPostReadCount = xFetchStateStore.load(userID: userID).resolvedDailyPostReadCount(now: wallClockNow())
+        invalidateCachedOnDeviceFetcher()
+        xFetchPersistenceGate.activate(userID: userID)
+    }
+
+    func xDailyCapReached(now: Date? = nil) -> Bool {
+        guard let cap = xSpendSettings.dailyPostReadCap else { return false }
+        let resolvedNow = now ?? wallClockNow()
+        let count: Int
+        if let userID = feedSourcesUserID {
+            count = xFetchStateStore.load(userID: userID).resolvedDailyPostReadCount(now: resolvedNow)
+        } else {
+            count = xTodayPostReadCount
+        }
+        return count >= cap
+    }
+
     func sourcesForOnDeviceFetch(trigger: XRefreshTrigger) -> [FeedSource] {
         let now = wallClockNow()
         if let userID = feedSourcesUserID {
@@ -172,6 +235,8 @@ extension AppModel {
         let xSources = scheduled.filter { $0.kind == .x }
         guard !xSources.isEmpty else { return selected }
         guard xBearerTokenConfigured else { return selected }
+        guard !xSpendSettings.paused else { return selected }
+        guard !xDailyCapReached(now: now) else { return selected }
         let lastRefresh = feedSourcesUserID.flatMap { settingsStore.lastXRefreshAt(forUserID: $0) }
         guard xRefreshCadence.allowsFetch(
             manual: trigger == .manual,
@@ -241,11 +306,17 @@ extension AppModel {
             session: session,
             youtubeHandleChannelIDStore: youtubeHandleChannelIDStore
         )
+        let spend = settingsStore.xSpendSettings(forUserID: userID)
         let xFetcher = XSourceFetcher(
             session: sourceSession ?? XHTTPSession.make(),
             tokenProvider: SecretStoreXBearerTokenProvider(store: secrets, userID: userID),
             userID: userID,
             stateStore: gatedStore,
+            maxResults: spend.postsPerBatch,
+            maxBatchesPerRefresh: spend.batchesPerRefresh,
+            dailyPostReadCap: spend.dailyPostReadCap,
+            includeReplyParents: spend.includeReplyParents,
+            includeMedia: spend.includeMedia,
             now: wallClockNow
         )
         cachedOnDeviceFetcher = created
@@ -261,6 +332,9 @@ extension AppModel {
         userID: String?
     ) {
         guard auth == authGeneration, userID == feedSourcesUserID, isSignedIn else { return }
+        if let userID {
+            xTodayPostReadCount = xFetchStateStore.load(userID: userID).resolvedDailyPostReadCount(now: wallClockNow())
+        }
         let requestedXSources = requestedSources.filter { $0.kind == .x }
         if !hasEnabledXSources {
             xSourceNotice = nil
@@ -324,6 +398,8 @@ extension AppModel {
         }
         xBearerTokenConfigured = false
         xRefreshCadence = .default
+        xSpendSettings = .default
+        xTodayPostReadCount = 0
         xSourceNotice = nil
     }
 
@@ -400,9 +476,7 @@ struct XBatchingFeedSourceFetcher: FeedSourceFetching, Sendable {
             xResult = try await xFetcher.fetchCandidates(from: xSources, limit: limit)
             if let onBatch, !xSources.isEmpty {
                 var xBatch = xResult
-                xBatch.fetchedSourceIDs = xSources.compactMap { source in
-                    xResult.errors.contains(where: { $0.sourceID == source.id }) ? nil : source.id
-                }
+                xBatch.fetchedSourceIDs = xResult.fetchedSourceIDs
                 await onBatch(xBatch)
             }
         }
@@ -428,7 +502,7 @@ struct XBatchingFeedSourceFetcher: FeedSourceFetching, Sendable {
             if let grouped = candidatesBySource[source.id] {
                 candidates.append(contentsOf: grouped)
             }
-            if source.kind == .x, errorsBySource[source.id] == nil {
+            if source.kind == .x, xResult.fetchedSourceIDs.contains(source.id) {
                 fetchedIDs.append(source.id)
             }
         }

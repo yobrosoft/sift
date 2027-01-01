@@ -8,10 +8,10 @@ public enum XFetchLimits {
     public static let maxBatchesPerRefresh = 4
     /// Upper bound on packed queries retained for rotation across large source lists.
     public static let maxPackedBatchCount = 256
-    public static let defaultMaxResults = 10
+    public static let defaultMaxResults = 15
     public static let minMaxResults = 10
     /// Shared cap for every recent-search request, including multi-source OR batches.
-    public static let maxMaxResults = 15
+    public static let maxMaxResults = 100
     public static let multiSourceMaxResults = 15
     /// Cold fetches and stale-watermark retries look back at most this far.
     public static let coldLookback: TimeInterval = 24 * 60 * 60
@@ -38,6 +38,38 @@ public enum XFetchLimits {
             return defaultMaxResults
         }
         return min(max(requested, minMaxResults), maxMaxResults)
+    }
+
+    public static func clampedBatchesPerRefresh(_ requested: Int) -> Int {
+        min(max(requested, 1), maxBatchesPerRefresh)
+    }
+
+    /// Builds `tweet.fields` for the current expansion toggles. `note_tweet` stays on.
+    public static func resolvedTweetFields(includeReplyParents: Bool, includeMedia: Bool) -> String {
+        var fields = ["created_at", "author_id", "entities", "note_tweet"]
+        if includeMedia {
+            fields.append("attachments")
+        }
+        if includeReplyParents {
+            fields.append("referenced_tweets")
+        }
+        return fields.joined(separator: ",")
+    }
+
+    /// Builds `expansions`. `author_id` is always requested.
+    public static func resolvedExpansions(includeReplyParents: Bool, includeMedia: Bool) -> String {
+        var values = ["author_id"]
+        if includeMedia {
+            values.append("attachments.media_keys")
+        }
+        if includeReplyParents {
+            values.append("referenced_tweets.id")
+            if includeMedia {
+                values.append("referenced_tweets.id.attachments.media_keys")
+            }
+            values.append("referenced_tweets.id.author_id")
+        }
+        return values.joined(separator: ",")
     }
 }
 

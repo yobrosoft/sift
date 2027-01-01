@@ -83,7 +83,8 @@ public enum LeadSourcePromotion: Sendable {
         currentSourceCount: Int,
         generatedSourceCount: Int,
         kind: SourceKind? = nil,
-        generatedXSourceCount: Int = 0
+        generatedXSourceCount: Int = 0,
+        maxGeneratedXSources: Int = LeadSourcePromotion.maxGeneratedXSources
     ) -> Bool {
         guard currentSourceCount < FeedSource.maxActiveCount - reservedManualSlots,
               generatedSourceCount < maxGeneratedSources
@@ -91,7 +92,7 @@ public enum LeadSourcePromotion: Sendable {
             return false
         }
         if kind == .x {
-            return generatedXSourceCount < maxGeneratedXSources
+            return generatedXSourceCount < max(0, maxGeneratedXSources)
         }
         return true
     }

@@ -78,6 +78,8 @@ final class AppModel {
     var xSourceNotice: String?
     var xBearerTokenConfigured = false
     var xRefreshCadence: XRefreshCadence = .default
+    var xSpendSettings: XSpendSettings = .default
+    var xTodayPostReadCount = 0
     var isRefreshing = false
     var showSettings = false
     var safariURL: URL?
@@ -306,6 +308,8 @@ final class AppModel {
         xSourceNotice = nil
         xBearerTokenConfigured = false
         xRefreshCadence = .default
+        xSpendSettings = .default
+        xTodayPostReadCount = 0
         instructionsStatus = nil
         feedState = .idle
         isLoadingMore = false

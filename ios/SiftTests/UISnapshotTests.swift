@@ -183,6 +183,70 @@ final class UISnapshotTests: XCTestCase {
             .environment(archivedModel)
         )
 
+        let xControlsSecrets = InMemorySecretStore()
+        try xControlsSecrets.setXBearerToken("snapshot-token-must-not-appear", forUserID: "joel")
+        let xControlsPersistence = InMemorySettingsPersistence(baseURLString: "https://sift.test")
+        let xControlsStore = SettingsStore(
+            secrets: xControlsSecrets,
+            persistence: xControlsPersistence,
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
+        )
+        xControlsStore.saveXSpendSettings(
+            XSpendSettings(
+                paused: true,
+                dailyPostReadCap: 100,
+                postsPerBatch: 25,
+                batchesPerRefresh: 2,
+                maxGeneratedXSources: 3,
+                includeReplyParents: true,
+                includeMedia: false
+            ),
+            forUserID: "joel"
+        )
+        let xControlsState = InMemoryXFetchStateStore()
+        xControlsState.save(
+            XFetchPersistedState(
+                dailyPostReadCount: 12,
+                dailyPostReadDay: XDailyPostReads.utcDayKey(for: Date())
+            ),
+            userID: "joel"
+        )
+        let xControlsModel = AppModel(
+            settingsStore: xControlsStore,
+            secrets: xControlsSecrets,
+            xFetchStateStore: xControlsState
+        )
+        xControlsModel.settings = AppSettings(baseURLString: "https://sift.test")
+        xControlsModel.isSignedIn = true
+        xControlsModel.feedSourcesUserID = "joel"
+        xControlsModel.feedSources = [
+            FeedSource(kind: .x, identifier: "@openai", isEnabled: true),
+            FeedSource(kind: .hackernews, identifier: "Top", isEnabled: true),
+        ]
+        xControlsModel.reloadXCredentialState()
+        xControlsModel.xRefreshCadence = .eightHours
+        let xControlsSize = CGSize(width: 393, height: 1_720)
+        try writeSnapshot(
+            named: "settings-sources-x-controls.png",
+            directory: directory,
+            size: xControlsSize,
+            root: NavigationStack {
+                SourcesView()
+            }
+            .environment(xControlsModel)
+        )
+        try writeSnapshot(
+            named: "settings-sources-x-controls-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            size: xControlsSize,
+            root: NavigationStack {
+                SourcesView()
+            }
+            .environment(xControlsModel)
+        )
+
         let noticeModel = makePreviewModel()
         noticeModel.xSourceNotice = XSourceNotice.unauthorized
         noticeModel.bannerError = XSourceNotice.unauthorized
