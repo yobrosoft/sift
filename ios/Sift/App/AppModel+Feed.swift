@@ -7,9 +7,12 @@ import FoundationNetworking
 @MainActor
 extension AppModel {
     /// Rebuilds `visiblePosts` from the current posts, source filter, and dismissals.
+    /// Display order is interleaved by source after filtering so `posts` stays in
+    /// canonical `curatedAt` / `publishedAt` / `id` order for storage and merge.
     func recomputeVisiblePosts() {
         refreshDismissalCanonicalKeyCache()
-        visiblePosts = FeedFiltering.posts(posts, matching: feedFilter).filter { !isPostDismissed($0) }
+        let filtered = FeedFiltering.posts(posts, matching: feedFilter).filter { !isPostDismissed($0) }
+        visiblePosts = FeedInterleaver.interleave(filtered)
     }
 
     /// Pending posts that would appear under the active source filter.

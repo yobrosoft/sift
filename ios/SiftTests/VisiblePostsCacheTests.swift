@@ -222,9 +222,11 @@ final class VisiblePostsCacheTests: XCTestCase {
     }
 
     private func expectedVisibleIDs(_ model: AppModel) -> [String] {
-        FeedFiltering.posts(model.posts, matching: model.feedFilter)
-            .filter { !model.isPostDismissed($0) }
-            .map(\.id)
+        FeedInterleaver.interleave(
+            FeedFiltering.posts(model.posts, matching: model.feedFilter)
+                .filter { !model.isPostDismissed($0) }
+        )
+        .map(\.id)
     }
 
     private static func makePost(

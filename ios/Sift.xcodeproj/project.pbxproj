@@ -113,6 +113,8 @@
 		A10900000000000000000005 /* ProgressiveRefreshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressiveRefreshTests.swift; sourceTree = "<group>"; };
 		A11500000000000000000001 /* XSpendControlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XSpendControlTests.swift; sourceTree = "<group>"; };
 		A11600000000000000000001 /* XPauseSpendSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPauseSpendSettingsTests.swift; sourceTree = "<group>"; };
+		A11900000000000000000001 /* FeedInterleaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedInterleaver.swift; sourceTree = "<group>"; };
+		A11900000000000000000003 /* FeedInterleaverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedInterleaverTests.swift; sourceTree = "<group>"; };
 		E41B00000000000000000006 /* DeterministicDecisionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeterministicDecisionEngine.swift; sourceTree = "<group>"; };
 		E41B00000000000000000007 /* EngagementTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngagementTimelineTests.swift; sourceTree = "<group>"; };
 		A55E00000000000000000001 /* XBearerTokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XBearerTokenStore.swift; sourceTree = "<group>"; };
@@ -203,6 +205,8 @@
 		A10900000000000000000015 /* ProgressiveRefreshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10900000000000000000005 /* ProgressiveRefreshTests.swift */; };
 		A11500000000000000000002 /* XSpendControlTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11500000000000000000001 /* XSpendControlTests.swift */; };
 		A11600000000000000000002 /* XPauseSpendSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11600000000000000000001 /* XPauseSpendSettingsTests.swift */; };
+		A11900000000000000000002 /* FeedInterleaver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11900000000000000000001 /* FeedInterleaver.swift */; };
+		A11900000000000000000004 /* FeedInterleaverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11900000000000000000003 /* FeedInterleaverTests.swift */; };
 		E41B00000000000000000016 /* DeterministicDecisionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000006 /* DeterministicDecisionEngine.swift */; };
 		E41B00000000000000000017 /* EngagementTimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41B00000000000000000007 /* EngagementTimelineTests.swift */; };
 		A55E00000000000000000011 /* XBearerTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A55E00000000000000000001 /* XBearerTokenStore.swift */; };
@@ -333,6 +337,7 @@
 				E41B00000000000000000008 /* EngagementScheduler.swift */,
 				BEEF00000000000000000001 /* MediaClassifier.swift */,
 				A10900000000000000000002 /* FeedCandidateRanker.swift */,
+				A11900000000000000000001 /* FeedInterleaver.swift */,
 			);
 			path = Support;
 			sourceTree = "<group>";
@@ -490,6 +495,7 @@
 				A10900000000000000000005 /* ProgressiveRefreshTests.swift */,
 				A11500000000000000000001 /* XSpendControlTests.swift */,
 				A11600000000000000000001 /* XPauseSpendSettingsTests.swift */,
+				A11900000000000000000003 /* FeedInterleaverTests.swift */,
 			);
 			path = SiftTests;
 			sourceTree = "<group>";
@@ -545,6 +551,7 @@
 				A40FEED00000000000000002 /* PendingFeedQueue.swift in Sources */,
 				BEEF00000000000000000011 /* MediaClassifier.swift in Sources */,
 				A10900000000000000000012 /* FeedCandidateRanker.swift in Sources */,
+				A11900000000000000000002 /* FeedInterleaver.swift in Sources */,
 				F1E7C4000000000000000014 /* SourceFetching.swift in Sources */,
 				F1E7C4000000000000000015 /* SourceHTTPClient.swift in Sources */,
 				A10900000000000000000011 /* ConditionalHTTP.swift in Sources */,
@@ -649,6 +656,7 @@
 				A10900000000000000000015 /* ProgressiveRefreshTests.swift in Sources */,
 				A11500000000000000000002 /* XSpendControlTests.swift in Sources */,
 				A11600000000000000000002 /* XPauseSpendSettingsTests.swift in Sources */,
+				A11900000000000000000004 /* FeedInterleaverTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

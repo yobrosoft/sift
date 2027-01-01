@@ -6,6 +6,9 @@ import FoundationNetworking
 
 @MainActor
 extension AppModel {
+    /// Maximum kept posts merged from any single expansion-lead fetch pass.
+    static let maxKeptPostsPerLeadFetch = 3
+
     func openPost(_ post: Post) {
         guard let url = WebURL.safariURL(from: post.url) else {
             bannerError = "This post does not have a valid web link."
@@ -658,11 +661,14 @@ extension AppModel {
             guard resetToken == feedResetGeneration, isSignedIn else { return }
             guard !leadLedger.isDismissed(lead.id) else { continue }
             guard !kept.isEmpty else { continue }
+            let incoming = kept.filter { post in
+                !isPostDismissed(post)
+                    && post.leadID.map { !leadLedger.isDismissed($0) } ?? true
+            }
+            let capped = Array(incoming.prefix(Self.maxKeptPostsPerLeadFetch))
+            guard !capped.isEmpty else { continue }
             pendingPosts = PendingFeedQueue.enqueue(
-                incoming: kept.filter { post in
-                    !isPostDismissed(post)
-                        && post.leadID.map { !leadLedger.isDismissed($0) } ?? true
-                },
+                incoming: capped,
                 visible: posts,
                 existingPending: pendingPosts
             )
