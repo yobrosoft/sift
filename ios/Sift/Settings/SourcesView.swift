@@ -3,6 +3,7 @@ import SiftCore
 
 struct SourcesView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var kind: SourceKind = .x
     @State private var identifier = ""
@@ -115,6 +116,8 @@ struct SourcesView: View {
                 Spacer()
                 Text(model.xBearerTokenConfigured ? "Configured" : "Not configured")
                     .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(
@@ -123,6 +126,13 @@ struct SourcesView: View {
                     )
                     .foregroundStyle(model.xBearerTokenConfigured ? Color.green : Color.orange)
                     .accessibilityLabel(model.xBearerTokenConfigured ? "Configured" : "Not configured")
+            }
+
+            HStack {
+                Toggle("Pause X", isOn: pauseBinding)
+                if model.xSpendSettings.paused {
+                    pausedBadge
+                }
             }
 
             SecureField("Bearer Token", text: $xBearerTokenDraft)
@@ -165,6 +175,41 @@ struct SourcesView: View {
                 }
             }
 
+            Picker("Daily post-read cap", selection: dailyCapBinding) {
+                Text("Off").tag(Optional<Int>.none)
+                ForEach(XSpendSettings.allowedDailyPostReadCaps, id: \.self) { cap in
+                    Text("\(cap) posts/day").tag(Optional(cap))
+                }
+            }
+
+            Text(model.xDailyPostReadSummary)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(model.xDailyPostReadSummary)
+
+            Picker("Posts per batch", selection: postsPerBatchBinding) {
+                ForEach(XSpendSettings.allowedPostsPerBatch, id: \.self) { value in
+                    Text("\(value)").tag(value)
+                }
+            }
+
+            Picker("Batches per refresh", selection: batchesPerRefreshBinding) {
+                ForEach(XSpendSettings.allowedBatchesPerRefresh, id: \.self) { value in
+                    Text("\(value)").tag(value)
+                }
+            }
+
+            Picker("Max auto-promoted X sources", selection: maxGeneratedXBinding) {
+                Text("Off").tag(0)
+                ForEach(XSpendSettings.allowedMaxGeneratedXSources.filter { $0 > 0 }, id: \.self) { value in
+                    Text("\(value)").tag(value)
+                }
+            }
+
+            Toggle("Include reply parents", isOn: includeReplyParentsBinding)
+            Toggle("Include media", isOn: includeMediaBinding)
+
             if let notice = model.xSourceNotice {
                 Text(notice)
                     .font(.footnote)
@@ -174,7 +219,7 @@ struct SourcesView: View {
         } header: {
             Text("X API")
         } footer: {
-            Text("X runs on its own conservative cadence, separate from the 7-minute feed poll, to keep pay-per-read spend predictable. The Bearer Token stays in the Keychain on this device and is never shown again.")
+            Text("X runs on its own conservative cadence, separate from the 7-minute feed poll, to keep pay-per-read spend predictable. Pause X stops every X API call, including manual refresh. Daily caps reset at UTC midnight. The Bearer Token stays in the Keychain on this device and is never shown again.")
         }
     }
 
@@ -183,6 +228,86 @@ struct SourcesView: View {
             get: { model.xRefreshCadence },
             set: { model.setXRefreshCadence($0) }
         )
+    }
+
+    private var pauseBinding: Binding<Bool> {
+        Binding(
+            get: { model.xSpendSettings.paused },
+            set: { model.setXFetchPaused($0) }
+        )
+    }
+
+    private var dailyCapBinding: Binding<Int?> {
+        Binding(
+            get: { model.xSpendSettings.dailyPostReadCap },
+            set: { model.setXDailyPostReadCap($0) }
+        )
+    }
+
+    private var postsPerBatchBinding: Binding<Int> {
+        Binding(
+            get: { model.xSpendSettings.postsPerBatch },
+            set: { model.setXPostsPerBatch($0) }
+        )
+    }
+
+    private var batchesPerRefreshBinding: Binding<Int> {
+        Binding(
+            get: { model.xSpendSettings.batchesPerRefresh },
+            set: { model.setXBatchesPerRefresh($0) }
+        )
+    }
+
+    private var maxGeneratedXBinding: Binding<Int> {
+        Binding(
+            get: { model.xSpendSettings.maxGeneratedXSources },
+            set: { model.setXMaxGeneratedXSources($0) }
+        )
+    }
+
+    private var includeReplyParentsBinding: Binding<Bool> {
+        Binding(
+            get: { model.xSpendSettings.includeReplyParents },
+            set: { model.setXIncludeReplyParents($0) }
+        )
+    }
+
+    private var includeMediaBinding: Binding<Bool> {
+        Binding(
+            get: { model.xSpendSettings.includeMedia },
+            set: { model.setXIncludeMedia($0) }
+        )
+    }
+
+    private var pausedBadge: some View {
+        Text("Paused")
+            .font(.caption.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(pausedBadgeFill)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(pausedBadgeForeground.opacity(0.55), lineWidth: 1)
+            )
+            .foregroundStyle(pausedBadgeForeground)
+            .accessibilityLabel("Paused")
+    }
+
+    private var pausedBadgeFill: Color {
+        colorScheme == .dark
+            ? Color.orange.opacity(0.32)
+            : Color.orange.opacity(0.22)
+    }
+
+    private var pausedBadgeForeground: Color {
+        colorScheme == .dark
+            ? Color(red: 1.0, green: 0.78, blue: 0.38)
+            : Color(red: 0.62, green: 0.28, blue: 0.0)
     }
 
     private func sourceRow(_ source: FeedSource) -> some View {

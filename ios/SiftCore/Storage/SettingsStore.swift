@@ -28,6 +28,94 @@ public protocol SettingsPersisting: AnyObject {
     func setXRefreshCadenceRawValue(_ rawValue: String?, forUserID userID: String)
     func lastXRefreshAt(forUserID userID: String) -> Date?
     func setLastXRefreshAt(_ date: Date?, forUserID userID: String)
+    func xSpendSettingsData(forUserID userID: String) -> Data?
+    func setXSpendSettingsData(_ data: Data?, forUserID userID: String)
+}
+
+/// Per-user X fetch and spend controls. Missing keys decode to the current defaults.
+public struct XSpendSettings: Codable, Equatable, Sendable {
+    public static let allowedDailyPostReadCaps = [50, 100, 200, 500]
+    public static let allowedPostsPerBatch = [10, 15, 25, 50]
+    public static let allowedBatchesPerRefresh = [1, 2, 3, 4]
+    public static let allowedMaxGeneratedXSources = [0, 3, 5, 10]
+    public static let defaultPostsPerBatch = 15
+    public static let defaultBatchesPerRefresh = 4
+    public static let defaultMaxGeneratedXSources = 5
+
+    public var paused: Bool
+    /// `nil` means the daily cap is Off.
+    public var dailyPostReadCap: Int?
+    public var postsPerBatch: Int
+    public var batchesPerRefresh: Int
+    public var maxGeneratedXSources: Int
+    public var includeReplyParents: Bool
+    public var includeMedia: Bool
+
+    public static let `default` = XSpendSettings()
+
+    public init(
+        paused: Bool = false,
+        dailyPostReadCap: Int? = nil,
+        postsPerBatch: Int = XSpendSettings.defaultPostsPerBatch,
+        batchesPerRefresh: Int = XSpendSettings.defaultBatchesPerRefresh,
+        maxGeneratedXSources: Int = XSpendSettings.defaultMaxGeneratedXSources,
+        includeReplyParents: Bool = true,
+        includeMedia: Bool = true
+    ) {
+        self.paused = paused
+        self.dailyPostReadCap = Self.resolvedDailyPostReadCap(dailyPostReadCap)
+        self.postsPerBatch = Self.clampedPostsPerBatch(postsPerBatch)
+        self.batchesPerRefresh = Self.clampedBatchesPerRefresh(batchesPerRefresh)
+        self.maxGeneratedXSources = Self.clampedMaxGeneratedXSources(maxGeneratedXSources)
+        self.includeReplyParents = includeReplyParents
+        self.includeMedia = includeMedia
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case paused
+        case dailyPostReadCap
+        case postsPerBatch
+        case batchesPerRefresh
+        case maxGeneratedXSources
+        case includeReplyParents
+        case includeMedia
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        dailyPostReadCap = Self.resolvedDailyPostReadCap(
+            try container.decodeIfPresent(Int.self, forKey: .dailyPostReadCap)
+        )
+        postsPerBatch = Self.clampedPostsPerBatch(
+            try container.decodeIfPresent(Int.self, forKey: .postsPerBatch) ?? Self.defaultPostsPerBatch
+        )
+        batchesPerRefresh = Self.clampedBatchesPerRefresh(
+            try container.decodeIfPresent(Int.self, forKey: .batchesPerRefresh) ?? Self.defaultBatchesPerRefresh
+        )
+        maxGeneratedXSources = Self.clampedMaxGeneratedXSources(
+            try container.decodeIfPresent(Int.self, forKey: .maxGeneratedXSources) ?? Self.defaultMaxGeneratedXSources
+        )
+        includeReplyParents = try container.decodeIfPresent(Bool.self, forKey: .includeReplyParents) ?? true
+        includeMedia = try container.decodeIfPresent(Bool.self, forKey: .includeMedia) ?? true
+    }
+
+    public static func resolvedDailyPostReadCap(_ raw: Int?) -> Int? {
+        guard let raw, allowedDailyPostReadCaps.contains(raw) else { return nil }
+        return raw
+    }
+
+    public static func clampedPostsPerBatch(_ raw: Int) -> Int {
+        XFetchLimits.clampedMaxResults(raw)
+    }
+
+    public static func clampedBatchesPerRefresh(_ raw: Int) -> Int {
+        min(max(raw, 1), XFetchLimits.maxBatchesPerRefresh)
+    }
+
+    public static func clampedMaxGeneratedXSources(_ raw: Int) -> Int {
+        min(max(raw, 0), 10)
+    }
 }
 
 public final class UserDefaultsSettingsPersistence: SettingsPersisting {
@@ -38,6 +126,7 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
     public static let engagementKeyPrefix = "sift.engagement."
     public static let xRefreshCadenceKeyPrefix = "sift.xRefreshCadence."
     public static let lastXRefreshAtKeyPrefix = "sift.xLastRefreshAt."
+    public static let xSpendSettingsKeyPrefix = "sift.xSpendSettings."
 
     private let defaults: UserDefaults
     private let lock = NSLock()
@@ -94,6 +183,10 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
 
     public static func lastXRefreshAtKey(forUserID userID: String) -> String {
         lastXRefreshAtKeyPrefix + userID
+    }
+
+    public static func xSpendSettingsKey(forUserID userID: String) -> String {
+        xSpendSettingsKeyPrefix + userID
     }
 
     public func feedSourcesData(forUserID userID: String) -> Data? {
@@ -187,6 +280,24 @@ public final class UserDefaultsSettingsPersistence: SettingsPersisting {
         }
     }
 
+    public func xSpendSettingsData(forUserID userID: String) -> Data? {
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.xSpendSettingsKeyPrefix) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return defaults.data(forKey: key)
+    }
+
+    public func setXSpendSettingsData(_ data: Data?, forUserID userID: String) {
+        guard let key = Self.storageKey(forUserID: userID, prefix: Self.xSpendSettingsKeyPrefix) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if let data {
+            defaults.set(data, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     private static func storageKey(forUserID userID: String, prefix: String) -> String? {
         let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -203,6 +314,7 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
     private var engagementByUserID: [String: Data]
     private var xRefreshCadenceByUserID: [String: String]
     private var lastXRefreshAtByUserID: [String: Date]
+    private var xSpendSettingsByUserID: [String: Data]
 
     public var baseURLString: String {
         get {
@@ -237,7 +349,8 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
         localPostsByUserID: [String: Data] = [:],
         engagementByUserID: [String: Data] = [:],
         xRefreshCadenceByUserID: [String: String] = [:],
-        lastXRefreshAtByUserID: [String: Date] = [:]
+        lastXRefreshAtByUserID: [String: Date] = [:],
+        xSpendSettingsByUserID: [String: Data] = [:]
     ) {
         self.storedBaseURLString = baseURLString
         self.storedDecisionModelModeRawValue = decisionModelModeRawValue
@@ -246,6 +359,7 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
         self.engagementByUserID = engagementByUserID
         self.xRefreshCadenceByUserID = xRefreshCadenceByUserID
         self.lastXRefreshAtByUserID = lastXRefreshAtByUserID
+        self.xSpendSettingsByUserID = xSpendSettingsByUserID
     }
 
     public func feedSourcesData(forUserID userID: String) -> Data? {
@@ -345,6 +459,26 @@ public final class InMemorySettingsPersistence: SettingsPersisting {
             lastXRefreshAtByUserID[trimmed] = date
         } else {
             lastXRefreshAtByUserID.removeValue(forKey: trimmed)
+        }
+    }
+
+    public func xSpendSettingsData(forUserID userID: String) -> Data? {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return xSpendSettingsByUserID[trimmed]
+    }
+
+    public func setXSpendSettingsData(_ data: Data?, forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if let data {
+            xSpendSettingsByUserID[trimmed] = data
+        } else {
+            xSpendSettingsByUserID.removeValue(forKey: trimmed)
         }
     }
 }
@@ -511,6 +645,32 @@ public final class SettingsStore: @unchecked Sendable {
         persistence.setLastXRefreshAt(date, forUserID: trimmed)
     }
 
+    public func xSpendSettings(forUserID userID: String) -> XSpendSettings {
+        guard let data = persistence.xSpendSettingsData(forUserID: userID), !data.isEmpty else {
+            return .default
+        }
+        return (try? decoder.decode(XSpendSettings.self, from: data)) ?? .default
+    }
+
+    public func saveXSpendSettings(_ settings: XSpendSettings, forUserID userID: String) {
+        let trimmed = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let resolved = XSpendSettings(
+            paused: settings.paused,
+            dailyPostReadCap: settings.dailyPostReadCap,
+            postsPerBatch: settings.postsPerBatch,
+            batchesPerRefresh: settings.batchesPerRefresh,
+            maxGeneratedXSources: settings.maxGeneratedXSources,
+            includeReplyParents: settings.includeReplyParents,
+            includeMedia: settings.includeMedia
+        )
+        persistence.setXSpendSettingsData(try? encoder.encode(resolved), forUserID: trimmed)
+    }
+
+    public func maxGeneratedXSources(forUserID userID: String) -> Int {
+        xSpendSettings(forUserID: userID).maxGeneratedXSources
+    }
+
     public static func bounded(_ snapshot: EngagementSnapshot) -> EngagementSnapshot {
         let events = Array(snapshot.events.suffix(EngagementLimits.maxEvents))
         let persistedDismissedIDs = Set(
@@ -602,7 +762,8 @@ public final class SettingsStore: @unchecked Sendable {
                 currentSourceCount: activeCount,
                 generatedSourceCount: generatedActive,
                 kind: kind,
-                generatedXSourceCount: LeadSourcePromotion.generatedXSourceCount(in: sources)
+                generatedXSourceCount: LeadSourcePromotion.generatedXSourceCount(in: sources),
+                maxGeneratedXSources: maxGeneratedXSources(forUserID: trimmedUserID)
             ) else {
                 throw FeedSourceError.limitReached
             }
@@ -719,7 +880,8 @@ public final class SettingsStore: @unchecked Sendable {
                         currentSourceCount: activeCount,
                         generatedSourceCount: generatedActive,
                         kind: sources[index].kind,
-                        generatedXSourceCount: LeadSourcePromotion.generatedXSourceCount(in: sources)
+                        generatedXSourceCount: LeadSourcePromotion.generatedXSourceCount(in: sources),
+                        maxGeneratedXSources: maxGeneratedXSources(forUserID: trimmedUserID)
                     ) {
                         sources[index].isArchived = false
                         sources[index].isEnabled = true
@@ -755,7 +917,8 @@ public final class SettingsStore: @unchecked Sendable {
                 currentSourceCount: activeCount,
                 generatedSourceCount: generatedActive,
                 kind: next[index].kind,
-                generatedXSourceCount: LeadSourcePromotion.generatedXSourceCount(in: next)
+                generatedXSourceCount: LeadSourcePromotion.generatedXSourceCount(in: next),
+                maxGeneratedXSources: maxGeneratedXSources(forUserID: userID)
             ) else {
                 throw FeedSourceError.limitReached
             }
@@ -790,7 +953,7 @@ public final class SettingsStore: @unchecked Sendable {
             let generatedXCount = LeadSourcePromotion.generatedXSourceCount(in: sources)
             let generatedXBlocked = sources[index].origin == .generated
                 && sources[index].kind == .x
-                && generatedXCount >= LeadSourcePromotion.maxGeneratedXSources
+                && generatedXCount >= maxGeneratedXSources(forUserID: trimmedUserID)
             if generatedXBlocked {
                 sources[index].isEnabled = false
                 try saveFeedSources(sources, forUserID: trimmedUserID)

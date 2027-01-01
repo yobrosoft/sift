@@ -41,10 +41,15 @@ public actor XSourceFetcher: SourceFetching {
     private let stateStore: any XFetchStateStoring
     private let defaultMaxResults: Int
     private let maxBatchesPerRefresh: Int
+    private let dailyPostReadCap: Int?
+    private let includeReplyParents: Bool
+    private let includeMedia: Bool
     private let now: @Sendable () -> Date
 
     private var sinceIDs: [String: String]
     private var lastCheckedAt: [String: String]
+    private var dailyPostReadCount: Int
+    private var dailyPostReadDay: String?
     private var rotationCursor: Int
     private var exclusiveBusy = false
     private var exclusiveWaiters: [CheckedContinuation<Void, Never>] = []
@@ -56,6 +61,9 @@ public actor XSourceFetcher: SourceFetching {
         stateStore: any XFetchStateStoring = UserDefaultsXFetchStateStore(),
         maxResults: Int = XFetchLimits.defaultMaxResults,
         maxBatchesPerRefresh: Int = XFetchLimits.maxBatchesPerRefresh,
+        dailyPostReadCap: Int? = nil,
+        includeReplyParents: Bool = true,
+        includeMedia: Bool = true,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.session = session
@@ -63,13 +71,22 @@ public actor XSourceFetcher: SourceFetching {
         self.userID = userID
         self.stateStore = stateStore
         self.defaultMaxResults = XFetchLimits.clampedMaxResults(maxResults)
-        self.maxBatchesPerRefresh = max(1, maxBatchesPerRefresh)
+        self.maxBatchesPerRefresh = XFetchLimits.clampedBatchesPerRefresh(maxBatchesPerRefresh)
+        if let dailyPostReadCap, dailyPostReadCap > 0 {
+            self.dailyPostReadCap = dailyPostReadCap
+        } else {
+            self.dailyPostReadCap = nil
+        }
+        self.includeReplyParents = includeReplyParents
+        self.includeMedia = includeMedia
         self.now = now
         let loaded = stateStore.load(userID: userID).bounded()
         var loadedSinceIDs = loaded.sinceIDs
         let storedCursor = loadedSinceIDs.removeValue(forKey: Self.rotationCursorKey)
         self.sinceIDs = loadedSinceIDs
         self.lastCheckedAt = loaded.lastCheckedAt
+        self.dailyPostReadCount = loaded.dailyPostReadCount
+        self.dailyPostReadDay = loaded.dailyPostReadDay
         self.rotationCursor = Int(storedCursor ?? "") ?? 0
         if self.rotationCursor < 0 {
             self.rotationCursor = 0
@@ -150,7 +167,11 @@ public actor XSourceFetcher: SourceFetching {
             let posts = outcome.posts[source.id] ?? []
             candidates.append(contentsOf: posts.map { Self.candidate(from: $0, sourceID: source.id) })
         }
-        return FeedSourceFetchResult(candidates: candidates, errors: errors)
+        return FeedSourceFetchResult(
+            candidates: candidates,
+            errors: errors,
+            fetchedSourceIDs: outcome.fetchedSourceIDs
+        )
     }
 
     public func sinceID(for identifier: String) throws -> String? {
@@ -210,6 +231,10 @@ public actor XSourceFetcher: SourceFetching {
             return outcome
         }
 
+        if dailyCapReached() {
+            return outcome
+        }
+
         let token = try resolvedToken()
         let packed = try packColdAndWarm(prepared)
         let selected: [XPreparedBatch]
@@ -226,6 +251,9 @@ public actor XSourceFetcher: SourceFetching {
         var remainingFatal: XSourceFetchError?
         var attemptedBatches = 0
         for batch in selected {
+            if dailyCapReached() {
+                break
+            }
             if let remainingFatal {
                 for item in batch.sources {
                     outcome.failures[item.source.id] = remainingFatal
@@ -234,7 +262,11 @@ public actor XSourceFetcher: SourceFetching {
             }
             do {
                 let fetched = try await fetchPreparedBatch(batch, limit: limit, token: token)
+                recordDailyPostReads(from: fetched.payload)
                 attribute(fetched, batch: batch, into: &outcome)
+                for item in batch.sources {
+                    outcome.fetchedSourceIDs.append(item.source.id)
+                }
                 attemptedBatches += 1
                 if applyRefreshCap {
                     advanceRotationCursor(start: rotationStart, attempted: attemptedBatches, batchCount: packed.count)
@@ -394,12 +426,8 @@ public actor XSourceFetcher: SourceFetching {
             throw XSourceFetchError.oversizedQuery
         }
 
-        let maxResults: Int
-        if batch.sources.count == 1 {
-            maxResults = min(XFetchLimits.clampedMaxResults(limit), XFetchLimits.maxMaxResults)
-        } else {
-            maxResults = XFetchLimits.multiSourceMaxResults
-        }
+        _ = limit
+        let maxResults = defaultMaxResults
         // The single stale-`since_id` retry omits `since_id` so a second stale watermark cannot 400 again.
         let sinceID = allowSinceIDRetry ? lowestSinceID(in: batch) : nil
         let startTime = sinceID == nil
@@ -705,7 +733,9 @@ public actor XSourceFetcher: SourceFetching {
             query: query,
             maxResults: maxResults,
             sinceID: sinceID,
-            startTime: startTime
+            startTime: startTime,
+            includeReplyParents: includeReplyParents,
+            includeMedia: includeMedia
         )
 
         let data: Data
@@ -754,20 +784,49 @@ public actor XSourceFetcher: SourceFetching {
         let watermarkCap = max(XFetchLimits.maxPersistedSinceIDs - 1, 0)
         var state = XFetchPersistedState(
             sinceIDs: persisted,
-            lastCheckedAt: lastCheckedAt
+            lastCheckedAt: lastCheckedAt,
+            dailyPostReadCount: dailyPostReadCount,
+            dailyPostReadDay: dailyPostReadDay
         ).bounded(maxSinceIDs: watermarkCap)
         state.sinceIDs[Self.rotationCursorKey] = String(max(rotationCursor, 0))
         sinceIDs = state.sinceIDs
         sinceIDs.removeValue(forKey: Self.rotationCursorKey)
         lastCheckedAt = state.lastCheckedAt
+        dailyPostReadCount = state.dailyPostReadCount
+        dailyPostReadDay = state.dailyPostReadDay
         stateStore.save(state, userID: userID)
+    }
+
+    public func todayPostReadCount() -> Int {
+        let state = XFetchPersistedState(
+            dailyPostReadCount: dailyPostReadCount,
+            dailyPostReadDay: dailyPostReadDay
+        )
+        return state.resolvedDailyPostReadCount(now: now())
+    }
+
+    private func dailyCapReached() -> Bool {
+        guard let cap = dailyPostReadCap else { return false }
+        return todayPostReadCount() >= cap
+    }
+
+    private func recordDailyPostReads(from payload: XRecentSearchResponse) {
+        var state = XFetchPersistedState(
+            dailyPostReadCount: dailyPostReadCount,
+            dailyPostReadDay: dailyPostReadDay
+        )
+        state.addDailyPostReads(payload.data?.count ?? 0, now: now())
+        dailyPostReadCount = state.dailyPostReadCount
+        dailyPostReadDay = state.dailyPostReadDay
     }
 
     static func searchURL(
         query: String,
         maxResults: Int,
         sinceID: String?,
-        startTime: String? = nil
+        startTime: String? = nil,
+        includeReplyParents: Bool = true,
+        includeMedia: Bool = true
     ) throws -> URL {
         var components = URLComponents()
         components.scheme = "https"
@@ -776,11 +835,25 @@ public actor XSourceFetcher: SourceFetching {
         var items = [
             URLQueryItem(name: "query", value: query),
             URLQueryItem(name: "max_results", value: String(maxResults)),
-            URLQueryItem(name: "tweet.fields", value: XFetchLimits.tweetFields),
-            URLQueryItem(name: "expansions", value: XFetchLimits.expansions),
+            URLQueryItem(
+                name: "tweet.fields",
+                value: XFetchLimits.resolvedTweetFields(
+                    includeReplyParents: includeReplyParents,
+                    includeMedia: includeMedia
+                )
+            ),
+            URLQueryItem(
+                name: "expansions",
+                value: XFetchLimits.resolvedExpansions(
+                    includeReplyParents: includeReplyParents,
+                    includeMedia: includeMedia
+                )
+            ),
             URLQueryItem(name: "user.fields", value: XFetchLimits.userFields),
-            URLQueryItem(name: "media.fields", value: XFetchLimits.mediaFields),
         ]
+        if includeMedia {
+            items.append(URLQueryItem(name: "media.fields", value: XFetchLimits.mediaFields))
+        }
         if let sinceID, isNumericID(sinceID) {
             items.append(URLQueryItem(name: "since_id", value: sinceID))
         } else if let startTime, !startTime.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1286,6 +1359,7 @@ private struct XFetchedBatch: Sendable {
 private struct XRefreshOutcome: Sendable {
     var posts: [UUID: [Post]] = [:]
     var failures: [UUID: XSourceFetchError] = [:]
+    var fetchedSourceIDs: [UUID] = []
 }
 
 struct XRecentSearchResponse: Decodable, Sendable {

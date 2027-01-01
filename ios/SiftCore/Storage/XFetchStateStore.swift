@@ -1,35 +1,85 @@
 import Foundation
 
+/// UTC calendar day helpers for the X daily post-read cap.
+public enum XDailyPostReads: Sendable {
+    public static func utcDayKey(for date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? TimeZone(identifier: "UTC") ?? .gmt
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        let year = parts.year ?? 1970
+        let month = parts.month ?? 1
+        let day = parts.day ?? 1
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+}
+
 /// Non-secret X fetch cursor state. Bearer tokens are never stored here.
 /// Decoding ignores leftover keys from older persisted payloads.
 public struct XFetchPersistedState: Codable, Equatable, Sendable {
     public var sinceIDs: [String: String]
     /// Per-source RFC3339 UTC timestamps recorded after a completed fetch.
     public var lastCheckedAt: [String: String]
+    /// Posts returned by X recent-search on `dailyPostReadDay`.
+    public var dailyPostReadCount: Int
+    /// UTC `yyyy-MM-dd` day that `dailyPostReadCount` belongs to.
+    public var dailyPostReadDay: String?
 
-    public init(sinceIDs: [String: String] = [:], lastCheckedAt: [String: String] = [:]) {
+    public init(
+        sinceIDs: [String: String] = [:],
+        lastCheckedAt: [String: String] = [:],
+        dailyPostReadCount: Int = 0,
+        dailyPostReadDay: String? = nil
+    ) {
         self.sinceIDs = sinceIDs
         self.lastCheckedAt = lastCheckedAt
+        self.dailyPostReadCount = max(dailyPostReadCount, 0)
+        self.dailyPostReadDay = dailyPostReadDay
     }
 
     enum CodingKeys: String, CodingKey {
         case sinceIDs
         case lastCheckedAt
+        case dailyPostReadCount
+        case dailyPostReadDay
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         sinceIDs = try container.decodeIfPresent([String: String].self, forKey: .sinceIDs) ?? [:]
         lastCheckedAt = try container.decodeIfPresent([String: String].self, forKey: .lastCheckedAt) ?? [:]
+        dailyPostReadCount = max(try container.decodeIfPresent(Int.self, forKey: .dailyPostReadCount) ?? 0, 0)
+        dailyPostReadDay = try container.decodeIfPresent(String.self, forKey: .dailyPostReadDay)
     }
 
     public static let empty = XFetchPersistedState()
+
+    /// Count for `now`'s UTC day. A stored day that does not match is treated as zero.
+    public func resolvedDailyPostReadCount(now: Date) -> Int {
+        let today = XDailyPostReads.utcDayKey(for: now)
+        guard dailyPostReadDay == today else { return 0 }
+        return max(dailyPostReadCount, 0)
+    }
+
+    public mutating func resetDailyPostReadsIfNeeded(now: Date) {
+        let today = XDailyPostReads.utcDayKey(for: now)
+        if dailyPostReadDay != today {
+            dailyPostReadCount = 0
+            dailyPostReadDay = today
+        }
+    }
+
+    public mutating func addDailyPostReads(_ count: Int, now: Date) {
+        resetDailyPostReadsIfNeeded(now: now)
+        guard count > 0 else { return }
+        dailyPostReadCount += count
+    }
 
     /// Drops alphabetically first overflow keys so persisted maps cannot grow without bound.
     public func bounded(maxSinceIDs: Int = XFetchLimits.maxPersistedSinceIDs) -> XFetchPersistedState {
         var copy = self
         copy.sinceIDs = Self.trimmed(sinceIDs, maxCount: maxSinceIDs)
         copy.lastCheckedAt = Self.trimmed(lastCheckedAt, maxCount: maxSinceIDs)
+        copy.dailyPostReadCount = max(dailyPostReadCount, 0)
         return copy
     }
 

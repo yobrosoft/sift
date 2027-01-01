@@ -44,13 +44,13 @@ final class XSpendControlTests: XCTestCase {
         ]
         _ = try await makeFetcher().fetchCandidates(from: batch, limit: 20)
 
-        XCTAssertEqual(seen.map(\.maxResults), ["10", "12", "15", "15"])
+        XCTAssertEqual(seen.map(\.maxResults), ["15", "15", "15", "15"])
         XCTAssertTrue(seen[3].query.contains(" OR "))
         XCTAssertEqual(XFetchLimits.minMaxResults, 10)
-        XCTAssertEqual(XFetchLimits.maxMaxResults, 15)
+        XCTAssertEqual(XFetchLimits.maxMaxResults, 100)
         XCTAssertEqual(XFetchLimits.multiSourceMaxResults, 15)
         XCTAssertEqual(XFetchLimits.clampedMaxResults(12), 12)
-        XCTAssertEqual(XFetchLimits.clampedMaxResults(250), 15)
+        XCTAssertEqual(XFetchLimits.clampedMaxResults(250), 100)
     }
 
     func testUnsetCadenceDefaultsToEightHoursAndPreservesSavedPreference() {

@@ -26,7 +26,7 @@ final class XSourceFetcherTests: XCTestCase {
             try Self.assertSearchRequest(request, token: self.secretToken)
             let items = Self.queryItems(request)
             XCTAssertEqual(items["query"], "from:OpenAI -is:retweet")
-            XCTAssertEqual(items["max_results"], "10")
+            XCTAssertEqual(items["max_results"], "15")
             XCTAssertEqual(items["tweet.fields"], "created_at,author_id,entities,note_tweet,attachments,referenced_tweets")
             XCTAssertEqual(items["expansions"], "author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.attachments.media_keys,referenced_tweets.id.author_id")
             XCTAssertEqual(items["user.fields"], "username,name")
@@ -139,7 +139,7 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertEqual(storedAfter, "200")
     }
 
-    func testMaxResultsDefaultsToTenAndCapsToAPIBounds() async throws {
+    func testMaxResultsDefaultsToFifteenAndCapsToAPIBounds() async throws {
         var seen: [String] = []
         MockURLProtocol.setHandler { request in
             seen.append(Self.queryItems(request)["max_results"] ?? "")
@@ -150,10 +150,10 @@ final class XSourceFetcherTests: XCTestCase {
         _ = try await makeFetcher().fetchCandidates(for: source, limit: 0)
         _ = try await makeFetcher().fetchCandidates(for: source, limit: 3)
         _ = try await makeFetcher().fetchCandidates(for: source, limit: 250)
-        XCTAssertEqual(seen, ["10", "10", "15"])
-        XCTAssertEqual(XFetchLimits.clampedMaxResults(0), 10)
+        XCTAssertEqual(seen, ["15", "15", "15"])
+        XCTAssertEqual(XFetchLimits.clampedMaxResults(0), 15)
         XCTAssertEqual(XFetchLimits.clampedMaxResults(3), 10)
-        XCTAssertEqual(XFetchLimits.clampedMaxResults(250), 15)
+        XCTAssertEqual(XFetchLimits.clampedMaxResults(250), 100)
     }
 
     func testRepeatedFetchesContinueAfterTenPosts() async throws {
@@ -180,7 +180,7 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertEqual(XFetchLimits.maxBatchCount, 8)
         XCTAssertEqual(XFetchLimits.maxBatchesPerRefresh, 4)
         XCTAssertEqual(XFetchLimits.minMaxResults, 10)
-        XCTAssertEqual(XFetchLimits.maxMaxResults, 15)
+        XCTAssertEqual(XFetchLimits.maxMaxResults, 100)
         XCTAssertEqual(XFetchLimits.multiSourceMaxResults, 15)
     }
 

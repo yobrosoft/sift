@@ -236,6 +236,8 @@ extension AppModel {
         localPosts = []
         xBearerTokenConfigured = false
         xRefreshCadence = .default
+        xSpendSettings = .default
+        xTodayPostReadCount = 0
         xSourceNotice = nil
         clearEngagement()
     }
