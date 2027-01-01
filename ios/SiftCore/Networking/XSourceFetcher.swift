@@ -44,6 +44,7 @@ public actor XSourceFetcher: SourceFetching {
     private let now: @Sendable () -> Date
 
     private var sinceIDs: [String: String]
+    private var lastCheckedAt: [String: String]
     private var rotationCursor: Int
     private var exclusiveBusy = false
     private var exclusiveWaiters: [CheckedContinuation<Void, Never>] = []
@@ -68,6 +69,7 @@ public actor XSourceFetcher: SourceFetching {
         var loadedSinceIDs = loaded.sinceIDs
         let storedCursor = loadedSinceIDs.removeValue(forKey: Self.rotationCursorKey)
         self.sinceIDs = loadedSinceIDs
+        self.lastCheckedAt = loaded.lastCheckedAt
         self.rotationCursor = Int(storedCursor ?? "") ?? 0
         if self.rotationCursor < 0 {
             self.rotationCursor = 0
@@ -290,7 +292,47 @@ public actor XSourceFetcher: SourceFetching {
     private func packColdAndWarm(_ sources: [XPreparedSource]) throws -> [XPreparedBatch] {
         let cold = sources.filter { watermark(for: $0.source.identifier) == nil }
         let warm = sources.filter { watermark(for: $0.source.identifier) != nil }
-        return try pack(cold) + pack(warm)
+        let split = splitLaggingWarm(warm)
+        return try pack(cold) + pack(split.current) + pack(split.lagging)
+    }
+
+    /// Keeps a warm source whose snowflake watermark is more than 24h behind the
+    /// freshest warm peer out of that peer's OR-batch so `since_id` stays current.
+    private func splitLaggingWarm(
+        _ sources: [XPreparedSource]
+    ) -> (current: [XPreparedSource], lagging: [XPreparedSource]) {
+        var freshest: String?
+        for source in sources {
+            guard let value = watermark(for: source.source.identifier) else { continue }
+            if let current = freshest {
+                if Self.isNewerID(value, than: current) {
+                    freshest = value
+                }
+            } else {
+                freshest = value
+            }
+        }
+        guard let freshest, let freshestMs = Self.snowflakeTimestampMilliseconds(freshest) else {
+            return (sources, [])
+        }
+        let lagLimitMs = Int64(XFetchLimits.laggingWatermarkInterval * 1_000)
+        var current: [XPreparedSource] = []
+        var lagging: [XPreparedSource] = []
+        current.reserveCapacity(sources.count)
+        for source in sources {
+            guard let value = watermark(for: source.source.identifier),
+                  let timestampMs = Self.snowflakeTimestampMilliseconds(value)
+            else {
+                current.append(source)
+                continue
+            }
+            if freshestMs - timestampMs > lagLimitMs {
+                lagging.append(source)
+            } else {
+                current.append(source)
+            }
+        }
+        return (current, lagging)
     }
 
     private func pack(_ sources: [XPreparedSource]) throws -> [XPreparedBatch] {
@@ -354,18 +396,22 @@ public actor XSourceFetcher: SourceFetching {
 
         let maxResults: Int
         if batch.sources.count == 1 {
-            maxResults = XFetchLimits.clampedMaxResults(limit)
+            maxResults = min(XFetchLimits.clampedMaxResults(limit), XFetchLimits.maxMaxResults)
         } else {
-            maxResults = XFetchLimits.maxMaxResults
+            maxResults = XFetchLimits.multiSourceMaxResults
         }
         // The single stale-`since_id` retry omits `since_id` so a second stale watermark cannot 400 again.
         let sinceID = allowSinceIDRetry ? lowestSinceID(in: batch) : nil
+        let startTime = sinceID == nil
+            ? coldStartTime(for: batch, forceLookback: !allowSinceIDRetry)
+            : nil
 
         do {
             let payload = try await performSearch(
                 query: batch.query,
                 maxResults: maxResults,
                 sinceID: sinceID,
+                startTime: startTime,
                 token: token
             )
             let curatedAt = now()
@@ -436,6 +482,13 @@ public actor XSourceFetcher: SourceFetching {
                 batchCount: batch.sources.count,
                 maxResults: fetched.maxResults
             )
+            recordLastCheckedAt(for: item)
+        }
+
+        if fetched.sinceIDSent != nil, let newest = Self.advancedSinceID(from: fetched.payload) {
+            for item in batch.sources {
+                advanceQuietWarmMember(item, to: newest)
+            }
         }
     }
 
@@ -552,6 +605,72 @@ public actor XSourceFetcher: SourceFetching {
         }
     }
 
+    private func advanceQuietWarmMember(_ item: XPreparedSource, to newest: String) {
+        guard Self.isNumericID(newest) else { return }
+        if let existing = watermark(for: item.source.identifier) {
+            if Self.isNewerID(newest, than: existing) {
+                sinceIDs[item.key] = newest
+            }
+        } else {
+            sinceIDs[item.key] = newest
+        }
+    }
+
+    private func recordLastCheckedAt(for item: XPreparedSource) {
+        lastCheckedAt[item.key] = RFC3339.string(from: now())
+    }
+
+    private func lastCheckedDate(for item: XPreparedSource) -> Date? {
+        if let raw = lastCheckedAt[item.key], let date = RFC3339.parse(raw) {
+            return date
+        }
+        if let query = try? XQueryBuilder.query(from: item.source.identifier) {
+            if let raw = lastCheckedAt[query], let date = RFC3339.parse(raw) {
+                return date
+            }
+            if let raw = lastCheckedAt[query.lowercased()], let date = RFC3339.parse(raw) {
+                return date
+            }
+        }
+        return nil
+    }
+
+    /// RFC3339 UTC `start_time` for cold fetches. 400 retries always use `now - 24h`.
+    private func coldStartTime(for batch: XPreparedBatch, forceLookback: Bool) -> String {
+        let current = now()
+        let floor = current.addingTimeInterval(-XFetchLimits.coldLookback)
+        var start = floor
+        if !forceLookback {
+            var oldestChecked: Date?
+            var missingCheckedAt = false
+            for item in batch.sources {
+                if let checked = lastCheckedDate(for: item) {
+                    if let existing = oldestChecked {
+                        if checked < existing {
+                            oldestChecked = checked
+                        }
+                    } else {
+                        oldestChecked = checked
+                    }
+                } else {
+                    missingCheckedAt = true
+                    break
+                }
+            }
+            if !missingCheckedAt, let oldestChecked {
+                start = max(floor, oldestChecked)
+            }
+        }
+        let latestAllowed = current.addingTimeInterval(-XFetchLimits.startTimeSkewGuard)
+        if start > latestAllowed {
+            start = latestAllowed
+        }
+        if start >= current {
+            start = latestAllowed
+        }
+        return RFC3339.string(from: start)
+    }
+
     private func beginExclusive() async {
         if !exclusiveBusy {
             exclusiveBusy = true
@@ -575,12 +694,14 @@ public actor XSourceFetcher: SourceFetching {
         query: String,
         maxResults: Int,
         sinceID: String?,
+        startTime: String?,
         token: String
     ) async throws -> XRecentSearchResponse {
         let url = try Self.searchURL(
             query: query,
             maxResults: maxResults,
-            sinceID: sinceID
+            sinceID: sinceID,
+            startTime: startTime
         )
 
         let data: Data
@@ -627,14 +748,23 @@ public actor XSourceFetcher: SourceFetching {
         var persisted = sinceIDs
         persisted.removeValue(forKey: Self.rotationCursorKey)
         let watermarkCap = max(XFetchLimits.maxPersistedSinceIDs - 1, 0)
-        var state = XFetchPersistedState(sinceIDs: persisted).bounded(maxSinceIDs: watermarkCap)
+        var state = XFetchPersistedState(
+            sinceIDs: persisted,
+            lastCheckedAt: lastCheckedAt
+        ).bounded(maxSinceIDs: watermarkCap)
         state.sinceIDs[Self.rotationCursorKey] = String(max(rotationCursor, 0))
         sinceIDs = state.sinceIDs
         sinceIDs.removeValue(forKey: Self.rotationCursorKey)
+        lastCheckedAt = state.lastCheckedAt
         stateStore.save(state, userID: userID)
     }
 
-    static func searchURL(query: String, maxResults: Int, sinceID: String?) throws -> URL {
+    static func searchURL(
+        query: String,
+        maxResults: Int,
+        sinceID: String?,
+        startTime: String? = nil
+    ) throws -> URL {
         var components = URLComponents()
         components.scheme = "https"
         components.host = XFetchLimits.searchHost
@@ -649,6 +779,8 @@ public actor XSourceFetcher: SourceFetching {
         ]
         if let sinceID, isNumericID(sinceID) {
             items.append(URLQueryItem(name: "since_id", value: sinceID))
+        } else if let startTime, !startTime.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "start_time", value: startTime))
         }
         components.queryItems = items
         guard let url = components.url, WebURL.httpURL(from: url) != nil else {
@@ -1103,6 +1235,17 @@ public actor XSourceFetcher: SourceFetching {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let stripped = String(trimmed.drop(while: { $0 == "0" }))
         return stripped.isEmpty ? "0" : stripped
+    }
+
+    /// Milliseconds since Unix epoch encoded in a Twitter snowflake ID.
+    static func snowflakeTimestampMilliseconds(_ raw: String) -> Int64? {
+        let normalized = normalizedNumericID(raw)
+        guard let value = UInt64(normalized) else { return nil }
+        let shifted = value >> 22
+        guard shifted <= UInt64(Int64.max) else { return nil }
+        let (sum, overflow) = Int64(shifted).addingReportingOverflow(XFetchLimits.snowflakeEpochMilliseconds)
+        guard !overflow else { return nil }
+        return sum
     }
 }
 

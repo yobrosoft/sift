@@ -600,7 +600,9 @@ public final class SettingsStore: @unchecked Sendable {
             let generatedActive = sources.filter { $0.origin == .generated && !$0.isArchived }.count
             guard LeadSourcePromotion.canPromote(
                 currentSourceCount: activeCount,
-                generatedSourceCount: generatedActive
+                generatedSourceCount: generatedActive,
+                kind: kind,
+                generatedXSourceCount: LeadSourcePromotion.generatedXSourceCount(in: sources)
             ) else {
                 throw FeedSourceError.limitReached
             }
@@ -715,7 +717,9 @@ public final class SettingsStore: @unchecked Sendable {
                     let generatedActive = sources.filter { $0.origin == .generated && !$0.isArchived }.count
                     if LeadSourcePromotion.canPromote(
                         currentSourceCount: activeCount,
-                        generatedSourceCount: generatedActive
+                        generatedSourceCount: generatedActive,
+                        kind: sources[index].kind,
+                        generatedXSourceCount: LeadSourcePromotion.generatedXSourceCount(in: sources)
                     ) {
                         sources[index].isArchived = false
                         sources[index].isEnabled = true
@@ -744,7 +748,9 @@ public final class SettingsStore: @unchecked Sendable {
             let generatedActive = next.filter { $0.origin == .generated && !$0.isArchived }.count
             guard LeadSourcePromotion.canPromote(
                 currentSourceCount: activeCount,
-                generatedSourceCount: generatedActive
+                generatedSourceCount: generatedActive,
+                kind: next[index].kind,
+                generatedXSourceCount: LeadSourcePromotion.generatedXSourceCount(in: next)
             ) else {
                 throw FeedSourceError.limitReached
             }
@@ -780,8 +786,13 @@ public final class SettingsStore: @unchecked Sendable {
             guard let refreshed = sources.firstIndex(where: { $0.id == id }) else {
                 throw FeedSourceError.notFound
             }
-            if sources.filter({ !$0.isArchived }).count >= FeedSource.maxActiveCount,
-               sources[refreshed].origin == .generated {
+            let generatedXCount = LeadSourcePromotion.generatedXSourceCount(in: sources)
+            let generatedXBlocked = sources[refreshed].origin == .generated
+                && sources[refreshed].kind == .x
+                && generatedXCount >= LeadSourcePromotion.maxGeneratedXSources
+            if (sources.filter({ !$0.isArchived }).count >= FeedSource.maxActiveCount
+                && sources[refreshed].origin == .generated)
+                || generatedXBlocked {
                 sources[refreshed].isEnabled = false
                 try saveFeedSources(sources, forUserID: trimmedUserID)
                 throw FeedSourceError.limitReached

@@ -150,10 +150,10 @@ final class XSourceFetcherTests: XCTestCase {
         _ = try await makeFetcher().fetchCandidates(for: source, limit: 0)
         _ = try await makeFetcher().fetchCandidates(for: source, limit: 3)
         _ = try await makeFetcher().fetchCandidates(for: source, limit: 250)
-        XCTAssertEqual(seen, ["10", "10", "100"])
+        XCTAssertEqual(seen, ["10", "10", "15"])
         XCTAssertEqual(XFetchLimits.clampedMaxResults(0), 10)
         XCTAssertEqual(XFetchLimits.clampedMaxResults(3), 10)
-        XCTAssertEqual(XFetchLimits.clampedMaxResults(250), 100)
+        XCTAssertEqual(XFetchLimits.clampedMaxResults(250), 15)
     }
 
     func testRepeatedFetchesContinueAfterTenPosts() async throws {
@@ -180,7 +180,8 @@ final class XSourceFetcherTests: XCTestCase {
         XCTAssertEqual(XFetchLimits.maxBatchCount, 8)
         XCTAssertEqual(XFetchLimits.maxBatchesPerRefresh, 4)
         XCTAssertEqual(XFetchLimits.minMaxResults, 10)
-        XCTAssertEqual(XFetchLimits.maxMaxResults, 100)
+        XCTAssertEqual(XFetchLimits.maxMaxResults, 15)
+        XCTAssertEqual(XFetchLimits.multiSourceMaxResults, 15)
     }
 
     func testTypedErrorsForMissingTokenAuthAndRateLimit() async {
@@ -900,7 +901,7 @@ final class XSourceFetcherTests: XCTestCase {
             let query = Self.queryItems(request)["query"] ?? ""
             XCTAssertLessThanOrEqual(query.count, XFetchLimits.maxQueryLength)
             XCTAssertTrue(query.contains(" OR "))
-            XCTAssertEqual(Self.queryItems(request)["max_results"], "100")
+            XCTAssertEqual(Self.queryItems(request)["max_results"], "15")
             return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"meta":{"result_count":0}}"#.utf8))
         }
 

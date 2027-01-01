@@ -37,11 +37,12 @@ final class XSourceWiringTests: XCTestCase {
         super.tearDown()
     }
 
-    func testCadencePresetsDefaultToFourHoursAndManualOnlySkipsBackground() {
-        XCTAssertEqual(XRefreshCadence.default, .fourHours)
+    func testCadencePresetsDefaultToEightHoursAndManualOnlySkipsBackground() {
+        XCTAssertEqual(XRefreshCadence.default, .eightHours)
         XCTAssertEqual(XRefreshCadence.fourHours.backgroundInterval, 4 * 60 * 60)
+        XCTAssertEqual(XRefreshCadence.eightHours.backgroundInterval, 8 * 60 * 60)
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        XCTAssertTrue(XRefreshCadence.fourHours.allowsFetch(manual: true, lastRefreshAt: now, now: now))
+        XCTAssertFalse(XRefreshCadence.fourHours.allowsFetch(manual: true, lastRefreshAt: now, now: now))
         XCTAssertFalse(
             XRefreshCadence.fourHours.allowsFetch(
                 manual: false,
@@ -56,8 +57,22 @@ final class XSourceWiringTests: XCTestCase {
                 now: now
             )
         )
+        XCTAssertTrue(
+            XRefreshCadence.fourHours.allowsFetch(
+                manual: true,
+                lastRefreshAt: now.addingTimeInterval(-4 * 60 * 60),
+                now: now
+            )
+        )
         XCTAssertFalse(XRefreshCadence.manualOnly.allowsFetch(manual: false, lastRefreshAt: nil, now: now))
         XCTAssertTrue(XRefreshCadence.manualOnly.allowsFetch(manual: true, lastRefreshAt: nil, now: now))
+        XCTAssertTrue(
+            XRefreshCadence.manualOnly.allowsFetch(
+                manual: true,
+                lastRefreshAt: now,
+                now: now
+            )
+        )
         XCTAssertTrue(
             XRefreshCadence.fourHours.allowsFetch(
                 manual: false,
@@ -105,7 +120,7 @@ final class XSourceWiringTests: XCTestCase {
         try saveToken(on: model)
 
         await model.requestRefresh()
-        clock.now = clock.now.addingTimeInterval(4 * 60 * 60)
+        clock.now = clock.now.addingTimeInterval(8 * 60 * 60)
         await model.checkForNewPostsInBackground()
 
         let kinds = await fetcher.lastKinds
@@ -182,6 +197,7 @@ final class XSourceWiringTests: XCTestCase {
     }
 
     func testSuccessfulXRefreshClearsNotice() async throws {
+        let clock = XWiringWallClock(now: Date(timeIntervalSince1970: 1_800_000_000))
         let hn = Self.candidate(title: "HN story", url: "https://example.com/hn", platform: .hackernews)
         let fetcher = XWiringFeedSourceFetcher(
             result: FeedSourceFetchResult(
@@ -192,13 +208,14 @@ final class XSourceWiringTests: XCTestCase {
         let engine = XWiringDecisionEngine(
             decisions: [CandidateDecision(candidate: hn, keep: true, summary: "Kept.")]
         )
-        let model = try await makeReadyModel(fetcher: fetcher, engine: engine)
+        let model = try await makeReadyModel(fetcher: fetcher, engine: engine, clock: clock)
         try saveToken(on: model)
 
         await model.requestRefresh()
         XCTAssertEqual(model.xSourceNotice, XSourceNotice.unauthorized)
 
         await fetcher.setResult(FeedSourceFetchResult(candidates: [hn], errors: []))
+        clock.now = clock.now.addingTimeInterval(8 * 60 * 60)
         await model.requestRefresh()
         XCTAssertNil(model.xSourceNotice)
     }
@@ -371,7 +388,7 @@ final class XSourceWiringTests: XCTestCase {
         for request in xRequests {
             let items = URLComponents(url: request.request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let maxResults = items.first(where: { $0.name == "max_results" })?.value
-            XCTAssertEqual(maxResults, "20")
+            XCTAssertEqual(maxResults, "15")
         }
     }
 
@@ -573,7 +590,9 @@ final class XSourceWiringTests: XCTestCase {
         store.saveXRefreshCadence(.manualOnly, forUserID: "user-b")
         XCTAssertEqual(store.xRefreshCadence(forUserID: "user-a"), .eightHours)
         XCTAssertEqual(store.xRefreshCadence(forUserID: "user-b"), .manualOnly)
-        XCTAssertEqual(store.xRefreshCadence(forUserID: "user-c"), .fourHours)
+        XCTAssertEqual(store.xRefreshCadence(forUserID: "user-c"), .eightHours)
+        store.saveXRefreshCadence(.fourHours, forUserID: "user-d")
+        XCTAssertEqual(store.xRefreshCadence(forUserID: "user-d"), .fourHours)
     }
 
     private func assertXErrorSurfaces(_ error: SourceFetchError, expected: String) async throws {

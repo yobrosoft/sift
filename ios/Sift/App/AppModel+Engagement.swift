@@ -463,6 +463,7 @@ extension AppModel {
             currentSourceCount: activeSources.count,
             generatedSourceCount: generatedCount
         ) else { return }
+        let generatedXCount = LeadSourcePromotion.generatedXSourceCount(in: feedSources)
 
         let aliases = youtubeAliasMap()
         let preferredIDs = Set(
@@ -485,6 +486,9 @@ extension AppModel {
             else { continue }
             guard !LeadSourcePromotion.isAlreadySaved(lead, in: feedSources, youtubeAliases: aliases) else { continue }
             guard let draft = LeadSourcePromotion.feedSourceDraft(from: lead, youtubeAliases: aliases) else { continue }
+            if draft.kind == .x, generatedXCount >= LeadSourcePromotion.maxGeneratedXSources {
+                continue
+            }
             do {
                 _ = try settingsStore.addSource(
                     kind: draft.kind,
