@@ -743,7 +743,12 @@ public final class SettingsStore: @unchecked Sendable {
         forUserID userID: String
     ) throws -> FeedSource {
         var next = sources
-        if origin == .generated || next[index].origin == .generated {
+        if origin == .manual {
+            next = SourceArchiver.makeRoomForActive(next)
+            if next.filter({ !$0.isArchived }).count >= FeedSource.maxActiveCount {
+                throw FeedSourceError.limitReached
+            }
+        } else if origin == .generated || next[index].origin == .generated {
             let activeCount = next.filter { !$0.isArchived }.count
             let generatedActive = next.filter { $0.origin == .generated && !$0.isArchived }.count
             guard LeadSourcePromotion.canPromote(
@@ -782,17 +787,21 @@ public final class SettingsStore: @unchecked Sendable {
         }
         sources[index].isEnabled.toggle()
         if sources[index].isEnabled, sources[index].isArchived {
+            let generatedXCount = LeadSourcePromotion.generatedXSourceCount(in: sources)
+            let generatedXBlocked = sources[index].origin == .generated
+                && sources[index].kind == .x
+                && generatedXCount >= LeadSourcePromotion.maxGeneratedXSources
+            if generatedXBlocked {
+                sources[index].isEnabled = false
+                try saveFeedSources(sources, forUserID: trimmedUserID)
+                throw FeedSourceError.limitReached
+            }
             sources = SourceArchiver.makeRoomForActive(sources)
             guard let refreshed = sources.firstIndex(where: { $0.id == id }) else {
                 throw FeedSourceError.notFound
             }
-            let generatedXCount = LeadSourcePromotion.generatedXSourceCount(in: sources)
-            let generatedXBlocked = sources[refreshed].origin == .generated
-                && sources[refreshed].kind == .x
-                && generatedXCount >= LeadSourcePromotion.maxGeneratedXSources
-            if (sources.filter({ !$0.isArchived }).count >= FeedSource.maxActiveCount
-                && sources[refreshed].origin == .generated)
-                || generatedXBlocked {
+            if sources.filter({ !$0.isArchived }).count >= FeedSource.maxActiveCount,
+               sources[refreshed].origin == .generated {
                 sources[refreshed].isEnabled = false
                 try saveFeedSources(sources, forUserID: trimmedUserID)
                 throw FeedSourceError.limitReached

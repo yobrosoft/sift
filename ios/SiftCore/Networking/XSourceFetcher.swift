@@ -482,10 +482,15 @@ public actor XSourceFetcher: SourceFetching {
                 batchCount: batch.sources.count,
                 maxResults: fetched.maxResults
             )
-            recordLastCheckedAt(for: item)
+            let truncated = Self.isTruncated(fetched.payload, maxResults: fetched.maxResults)
+            if !fresh.isEmpty || !truncated {
+                recordLastCheckedAt(for: item)
+            }
         }
 
-        if fetched.sinceIDSent != nil, let newest = Self.advancedSinceID(from: fetched.payload) {
+        if fetched.sinceIDSent != nil,
+           !Self.isTruncated(fetched.payload, maxResults: fetched.maxResults),
+           let newest = Self.advancedSinceID(from: fetched.payload) {
             for item in batch.sources {
                 advanceQuietWarmMember(item, to: newest)
             }
@@ -570,8 +575,7 @@ public actor XSourceFetcher: SourceFetching {
                 newest = post.id
             }
         }
-        let resultCount = payload.meta?.resultCount ?? payload.data?.count ?? 0
-        let truncated = resultCount >= maxResults
+        let truncated = Self.isTruncated(payload, maxResults: maxResults)
         if (!truncated || batchCount == 1), let advanced = Self.advancedSinceID(from: payload) {
             if let current = newest {
                 if Self.isNewerID(advanced, than: current) {
@@ -1238,6 +1242,16 @@ public actor XSourceFetcher: SourceFetching {
     }
 
     /// Milliseconds since Unix epoch encoded in a Twitter snowflake ID.
+    /// Recent search is truncated when the page is full or X returned a continuation token.
+    static func isTruncated(_ payload: XRecentSearchResponse, maxResults: Int) -> Bool {
+        let resultCount = payload.meta?.resultCount ?? payload.data?.count ?? 0
+        if resultCount >= maxResults {
+            return true
+        }
+        let nextToken = payload.meta?.nextToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !nextToken.isEmpty
+    }
+
     static func snowflakeTimestampMilliseconds(_ raw: String) -> Int64? {
         let normalized = normalizedNumericID(raw)
         guard let value = UInt64(normalized) else { return nil }
@@ -1382,10 +1396,12 @@ struct XSearchMeta: Decodable, Sendable {
     var newestID: String?
     var oldestID: String?
     var resultCount: Int?
+    var nextToken: String?
 
     enum CodingKeys: String, CodingKey {
         case newestID = "newest_id"
         case oldestID = "oldest_id"
         case resultCount = "result_count"
+        case nextToken = "next_token"
     }
 }

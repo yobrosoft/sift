@@ -198,7 +198,7 @@ final class XSpendControlTests: XCTestCase {
                         {"id": "20", "text": "aaa 20", "created_at": "2026-12-25T12:00:00.000Z", "author_id": "1"}
                       ],
                       "includes": {"users": [{"id": "1", "username": "aaa", "name": "A"}]},
-                      "meta": {"newest_id": "20", "result_count": 15}
+                      "meta": {"newest_id": "20", "result_count": 1}
                     }
                     """.utf8
                 )
@@ -216,6 +216,79 @@ final class XSpendControlTests: XCTestCase {
         let bbb = try await fetcher.sinceID(for: "@bbb")
         XCTAssertEqual(aaa, "20")
         XCTAssertEqual(bbb, "20")
+    }
+
+    func testTruncatedWarmBatchDoesNotAdvanceQuietMemberToNewestID() async throws {
+        let store = InMemoryXFetchStateStore()
+        store.save(
+            XFetchPersistedState(sinceIDs: ["@aaa": "10", "@bbb": "12"]),
+            userID: "user-a"
+        )
+        MockURLProtocol.setHandler { _ in
+            .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(
+                    """
+                    {
+                      "data": [
+                        {"id": "20", "text": "aaa 20", "created_at": "2026-12-25T12:00:00.000Z", "author_id": "1"}
+                      ],
+                      "includes": {"users": [{"id": "1", "username": "aaa", "name": "A"}]},
+                      "meta": {"newest_id": "20", "result_count": 15}
+                    }
+                    """.utf8
+                )
+            )
+        }
+
+        let fetcher = makeFetcher(stateStore: store)
+        let sources = [
+            FeedSource(kind: .x, identifier: "@aaa"),
+            FeedSource(kind: .x, identifier: "@bbb"),
+        ]
+        let result = try await fetcher.fetchCandidates(from: sources, limit: 20)
+        XCTAssertEqual(result.candidates.map(\.title), ["aaa 20"])
+        let aaa = try await fetcher.sinceID(for: "@aaa")
+        let bbb = try await fetcher.sinceID(for: "@bbb")
+        XCTAssertEqual(aaa, "20")
+        XCTAssertEqual(bbb, "12")
+    }
+
+    func testTruncatedColdBatchDoesNotStampLastCheckedAtForQuietMember() async throws {
+        let store = InMemoryXFetchStateStore()
+        let tweets = (1...15).map { index in
+            """
+            {"id":"\(100 + index)","text":"aaa \(index)","created_at":"2026-12-25T12:00:00.000Z","author_id":"1"}
+            """
+        }.joined(separator: ",")
+        MockURLProtocol.setHandler { _ in
+            .init(
+                status: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(
+                    """
+                    {
+                      "data": [\(tweets)],
+                      "includes": {"users": [{"id": "1", "username": "aaa", "name": "A"}]},
+                      "meta": {"newest_id": "115", "result_count": 15}
+                    }
+                    """.utf8
+                )
+            )
+        }
+
+        let fetcher = makeFetcher(stateStore: store)
+        let sources = [
+            FeedSource(kind: .x, identifier: "@aaa"),
+            FeedSource(kind: .x, identifier: "@bbb"),
+        ]
+        _ = try await fetcher.fetchCandidates(from: sources, limit: 20)
+        let loaded = store.load(userID: "user-a")
+        XCTAssertEqual(loaded.lastCheckedAt["@aaa"], RFC3339.string(from: clock))
+        XCTAssertNil(loaded.lastCheckedAt["@bbb"])
+        let bbbSince = try await fetcher.sinceID(for: "@bbb")
+        XCTAssertNil(bbbSince)
     }
 
     func testGeneratedXPromotionCapLeavesManualAndFreeSourcesUnaffected() throws {
@@ -282,6 +355,74 @@ final class XSpendControlTests: XCTestCase {
                 generatedXSourceCount: 5
             )
         )
+    }
+
+    func testManualReaddOfArchivedGeneratedXSucceedsWhenGeneratedXCapIsFull() throws {
+        let store = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
+        )
+        for index in 1...LeadSourcePromotion.maxGeneratedXSources {
+            _ = try store.addSource(
+                kind: .x,
+                identifier: "@gen\(index)",
+                forUserID: "joel",
+                origin: .generated
+            )
+        }
+        let archived = FeedSource(kind: .x, identifier: "@oldgen", origin: .generated, isArchived: true)
+        try store.saveFeedSources(store.feedSources(forUserID: "joel") + [archived], forUserID: "joel")
+
+        let revived = try store.addSource(kind: .x, identifier: "@oldgen", forUserID: "joel", origin: .manual)
+        XCTAssertEqual(revived.id, archived.id)
+        XCTAssertEqual(revived.origin, .manual)
+        XCTAssertFalse(revived.isArchived)
+        XCTAssertTrue(revived.isEnabled)
+        XCTAssertEqual(
+            store.feedSources(forUserID: "joel").filter { $0.kind == .x && $0.origin == .generated && !$0.isArchived }.count,
+            5
+        )
+    }
+
+    func testBlockedGeneratedXRestoreDoesNotEvictAnotherActiveSource() throws {
+        let store = SettingsStore(
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
+        )
+        var sources: [FeedSource] = []
+        for index in 1...LeadSourcePromotion.maxGeneratedXSources {
+            sources.append(FeedSource(kind: .x, identifier: "@gen\(index)", origin: .generated))
+        }
+        let fillerCount = FeedSource.maxActiveCount - LeadSourcePromotion.maxGeneratedXSources
+        for index in 0..<fillerCount {
+            sources.append(FeedSource(kind: .hackernews, identifier: "topic-\(index)", origin: .manual))
+        }
+        let archived = FeedSource(
+            kind: .x,
+            identifier: "@restore",
+            isEnabled: false,
+            origin: .generated,
+            isArchived: true
+        )
+        sources.append(archived)
+        try store.saveFeedSources(sources, forUserID: "joel")
+        XCTAssertEqual(store.feedSources(forUserID: "joel").filter { !$0.isArchived }.count, FeedSource.maxActiveCount)
+
+        XCTAssertThrowsError(try store.toggleSource(id: archived.id, forUserID: "joel")) { error in
+            XCTAssertEqual(error as? FeedSourceError, .limitReached)
+        }
+
+        let loaded = store.feedSources(forUserID: "joel")
+        XCTAssertEqual(loaded.filter { !$0.isArchived }.count, FeedSource.maxActiveCount)
+        XCTAssertTrue(loaded.contains(where: { $0.id == archived.id && $0.isArchived && !$0.isEnabled }))
+        for source in sources where !source.isArchived {
+            XCTAssertTrue(
+                loaded.contains(where: { $0.id == source.id && !$0.isArchived }),
+                "blocked restore must not archive \(source.identifier)"
+            )
+        }
     }
 
     func testReplyParentAndMediaExpansionsStayOnSearchRequests() throws {
