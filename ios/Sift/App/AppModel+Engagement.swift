@@ -632,14 +632,6 @@ extension AppModel {
             guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
             guard resetToken == feedResetGeneration, isSignedIn else { return }
             guard !leadLedger.isDismissed(lead.id) else { continue }
-            if lead.kind == .rssFeed || lead.kind == .youtubeChannel {
-                leadLedger.applyHTTPValidators(id: lead.id, validators: leadFetch.validators)
-                let canonicalID = leadLedger.canonicalLeadID(for: lead)
-                if canonicalID != lead.id {
-                    leadLedger.applyHTTPValidators(id: canonicalID, validators: leadFetch.validators)
-                }
-                persistEngagement()
-            }
             let candidates = leadFetch.candidates
             if leadFetch.notModified { continue }
 
@@ -660,6 +652,18 @@ extension AppModel {
             guard isCurrentBackgroundSession(settings: session, auth: auth, userID: userID) else { return }
             guard resetToken == feedResetGeneration, isSignedIn else { return }
             guard !leadLedger.isDismissed(lead.id) else { continue }
+            // Persist validators only after curation, and only when this pass kept
+            // every survivor. Truncating to `maxKeptPostsPerLeadFetch` must leave
+            // the feed eligible for a later unconditional fetch of the overflow.
+            if kept.count <= Self.maxKeptPostsPerLeadFetch,
+               lead.kind == .rssFeed || lead.kind == .youtubeChannel {
+                leadLedger.applyHTTPValidators(id: lead.id, validators: leadFetch.validators)
+                let canonicalID = leadLedger.canonicalLeadID(for: lead)
+                if canonicalID != lead.id {
+                    leadLedger.applyHTTPValidators(id: canonicalID, validators: leadFetch.validators)
+                }
+                persistEngagement()
+            }
             guard !kept.isEmpty else { continue }
             let incoming = kept.filter { post in
                 !isPostDismissed(post)

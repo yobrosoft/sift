@@ -12,7 +12,10 @@ extension AppModel {
     func recomputeVisiblePosts() {
         refreshDismissalCanonicalKeyCache()
         let filtered = FeedFiltering.posts(posts, matching: feedFilter).filter { !isPostDismissed($0) }
-        visiblePosts = FeedInterleaver.interleave(filtered)
+        visiblePosts = FeedInterleaver.interleave(
+            filtered,
+            youtubeHandleChannelIDs: youtubeAliasMap()
+        )
     }
 
     /// Pending posts that would appear under the active source filter.

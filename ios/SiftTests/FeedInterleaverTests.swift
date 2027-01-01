@@ -75,7 +75,7 @@ final class FeedInterleaverTests: XCTestCase {
         XCTAssertEqual(interleaved.map(\.id).count, Set(interleaved.map(\.id)).count)
         XCTAssertEqual(interleaved.first?.id, posts.first?.id)
 
-        for key in Set(posts.map(FeedInterleaver.sourceKey(for:))) {
+        for key in Set(posts.map { FeedInterleaver.sourceKey(for: $0) }) {
             XCTAssertEqual(
                 interleaved.filter { FeedInterleaver.sourceKey(for: $0) == key }.map(\.id),
                 posts.filter { FeedInterleaver.sourceKey(for: $0) == key }.map(\.id)
@@ -135,6 +135,13 @@ final class FeedInterleaverTests: XCTestCase {
         XCTAssertEqual(FeedInterleaver.sourceKey(for: youtubeChannel), "ucabcdefghijklmnopqrstuv")
         XCTAssertEqual(FeedInterleaver.sourceKey(for: youtubeHandle), "siftlab")
         XCTAssertEqual(FeedInterleaver.sourceKey(for: youtubeAuthor), "channel name")
+        XCTAssertEqual(
+            FeedInterleaver.sourceKey(
+                for: youtubeHandle,
+                youtubeHandleChannelIDs: ["@siftlab": "UCabcdefghijklmnopqrstuv"]
+            ),
+            "ucabcdefghijklmnopqrstuv"
+        )
 
         let rss = Self.post(
             id: "rss-1",
@@ -208,6 +215,55 @@ final class FeedInterleaverTests: XCTestCase {
         XCTAssertEqual(FeedInterleaver.sourceKey(for: jackB), "jack")
     }
 
+    func testYouTubeHandleAndChannelIDAliasShareOneSourceKeyAndInterleaveApart() {
+        let aliases = ["@siftlab": "UCabcdefghijklmnopqrstuv"]
+        let channelPost = Self.post(
+            id: "yt-uc",
+            platform: .youtube,
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            authorName: "Sift Lab",
+            authorHandle: "@siftlab",
+            youtubeChannelID: "UCabcdefghijklmnopqrstuv"
+        )
+        let handlePost = Self.post(
+            id: "yt-handle",
+            platform: .youtube,
+            url: "https://www.youtube.com/watch?v=abcdefghijk",
+            authorName: "Sift Lab",
+            authorHandle: "@SiftLab"
+        )
+        let other = Self.post(
+            id: "web-1",
+            platform: .web,
+            url: "https://example.com/story",
+            authorName: "Ada",
+            authorHandle: "ada"
+        )
+
+        XCTAssertEqual(
+            FeedInterleaver.sourceKey(for: channelPost, youtubeHandleChannelIDs: aliases),
+            FeedInterleaver.sourceKey(for: handlePost, youtubeHandleChannelIDs: aliases)
+        )
+        XCTAssertEqual(
+            FeedInterleaver.sourceKey(for: handlePost, youtubeHandleChannelIDs: aliases),
+            "ucabcdefghijklmnopqrstuv"
+        )
+
+        let interleaved = FeedInterleaver.interleave(
+            [channelPost, handlePost, other],
+            youtubeHandleChannelIDs: aliases
+        )
+        XCTAssertEqual(interleaved.map(\.id), ["yt-uc", "web-1", "yt-handle"])
+        XCTAssertEqual(
+            FeedInterleaver.sourceKey(for: interleaved[0], youtubeHandleChannelIDs: aliases),
+            "ucabcdefghijklmnopqrstuv"
+        )
+        XCTAssertNotEqual(
+            FeedInterleaver.sourceKey(for: interleaved[0], youtubeHandleChannelIDs: aliases),
+            FeedInterleaver.sourceKey(for: interleaved[1], youtubeHandleChannelIDs: aliases)
+        )
+    }
+
     func testEmptyAndSinglePostInputsAreUnchanged() {
         XCTAssertTrue(FeedInterleaver.interleave([]).isEmpty)
         let only = Self.post(id: "only", platform: .web, url: "https://example.com/only", authorName: "Ada", authorHandle: "ada")
@@ -221,7 +277,7 @@ final class FeedInterleaverTests: XCTestCase {
             let current = FeedInterleaver.sourceKey(for: posts[index])
             if previous == current {
                 if untilRemainderIsSingleSource {
-                    let remainingKeys = Set(posts[index...].map(FeedInterleaver.sourceKey(for:)))
+                    let remainingKeys = Set(posts[index...].map { FeedInterleaver.sourceKey(for: $0) })
                     XCTAssertEqual(remainingKeys, [previous])
                 } else {
                     XCTFail("consecutive same-source posts at \(index - 1) and \(index)")
@@ -342,6 +398,109 @@ final class FeedInterleaverAppModelTests: XCTestCase {
             ["Lead story 1", "Lead story 2", "Lead story 3"]
         )
         XCTAssertTrue(model.posts.isEmpty)
+    }
+
+    func testTruncatedLeadFetchSkipsValidatorsThenSecondFetchSurfacesOverflow() async throws {
+        let leadID = "rss:https://blog.example.com/feed.xml"
+        let candidates = (1...5).map { index in
+            CandidatePost(
+                platform: .rss,
+                title: "Lead story \(index)",
+                url: URL(string: "https://blog.example.com/overflow-\(index)")!,
+                author: "Lead Blog",
+                publishedAt: Date(timeIntervalSince1970: TimeInterval(1_798_200_000 + (5 - index)))
+            )
+        }
+        let validators = SourceHTTPValidators(
+            etag: "\"lead-overflow\"",
+            lastModified: "Wed, 21 Oct 2015 07:28:00 GMT"
+        )
+        let leadFetcher = FixedExpansionLeadFetcher(
+            result: ExpansionLeadFetchResult(candidates: candidates, validators: validators)
+        )
+        let engine = KeepAllLeadEngine()
+        let secrets = InMemorySecretStore()
+        let store = SettingsStore(
+            secrets: secrets,
+            persistence: InMemorySettingsPersistence(),
+            storageDirectory: makeTestSnapshotDirectory(),
+            debounceInterval: 0
+        )
+        let model = AppModel(
+            settingsStore: store,
+            secrets: secrets,
+            session: MockURLProtocol.makeSession(),
+            decisionEngine: engine,
+            leadFetcher: leadFetcher,
+            leadRelevanceFilter: engine
+        )
+        try await signIn(model)
+        model.leadLedger.upsert(
+            ExpansionLead(
+                id: leadID,
+                kind: .rssFeed,
+                value: "https://blog.example.com/feed.xml",
+                provenancePostID: "p1",
+                provenanceLabel: "example.com",
+                weight: 1.0,
+                lastEngagedAt: Date()
+            )
+        )
+
+        await model.fetchLeadsDuringManualRefresh(session: model.settingsGeneration)
+
+        XCTAssertEqual(model.pendingPosts.map(\.title), ["Lead story 1", "Lead story 2", "Lead story 3"])
+        XCTAssertNil(model.leadLedger.lead(id: leadID)?.etag)
+        XCTAssertNil(model.leadLedger.lead(id: leadID)?.lastModified)
+
+        model.leadLedger.markFetched(
+            id: leadID,
+            at: Date().addingTimeInterval(-(EngagementLimits.leadFetchCooldown + 1))
+        )
+        await model.fetchLeadsDuringManualRefresh(session: model.settingsGeneration)
+
+        XCTAssertEqual(model.pendingPosts.count, 5)
+        XCTAssertEqual(
+            Set(model.pendingPosts.map(\.title)),
+            Set(["Lead story 1", "Lead story 2", "Lead story 3", "Lead story 4", "Lead story 5"])
+        )
+        XCTAssertEqual(Set(model.pendingPosts.map(\.id)).count, 5)
+        XCTAssertTrue(model.pendingPosts.map(\.title).contains("Lead story 4"))
+        XCTAssertTrue(model.pendingPosts.map(\.title).contains("Lead story 5"))
+        XCTAssertEqual(model.leadLedger.lead(id: leadID)?.etag, "\"lead-overflow\"")
+        XCTAssertEqual(model.leadLedger.lead(id: leadID)?.lastModified, "Wed, 21 Oct 2015 07:28:00 GMT")
+    }
+
+    func testAppModelInterleavesAliasedYouTubeHandleAndChannelIDPosts() {
+        let model = makeModel()
+        model.leadLedger.linkYouTube(handle: "@siftlab", channelID: "UCabcdefghijklmnopqrstuv")
+        model.posts = [
+            FeedInterleaverTests.post(
+                id: "yt-uc",
+                platform: .youtube,
+                url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                authorName: "Sift Lab",
+                authorHandle: "@siftlab",
+                youtubeChannelID: "UCabcdefghijklmnopqrstuv"
+            ),
+            FeedInterleaverTests.post(
+                id: "yt-handle",
+                platform: .youtube,
+                url: "https://www.youtube.com/watch?v=abcdefghijk",
+                authorName: "Sift Lab",
+                authorHandle: "@siftlab"
+            ),
+            FeedInterleaverTests.post(
+                id: "web-1",
+                platform: .web,
+                url: "https://example.com/story",
+                authorName: "Ada",
+                authorHandle: "ada"
+            ),
+        ]
+
+        XCTAssertEqual(model.visiblePosts.map(\.id), ["yt-uc", "web-1", "yt-handle"])
+        XCTAssertEqual(model.posts.map(\.id), ["yt-uc", "yt-handle", "web-1"])
     }
 }
 

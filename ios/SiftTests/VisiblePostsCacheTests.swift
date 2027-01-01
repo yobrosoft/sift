@@ -224,7 +224,8 @@ final class VisiblePostsCacheTests: XCTestCase {
     private func expectedVisibleIDs(_ model: AppModel) -> [String] {
         FeedInterleaver.interleave(
             FeedFiltering.posts(model.posts, matching: model.feedFilter)
-                .filter { !model.isPostDismissed($0) }
+                .filter { !model.isPostDismissed($0) },
+            youtubeHandleChannelIDs: model.youtubeAliasMap()
         )
         .map(\.id)
     }
