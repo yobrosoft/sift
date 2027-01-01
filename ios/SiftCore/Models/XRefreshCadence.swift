@@ -8,7 +8,7 @@ public enum XRefreshCadence: String, Codable, CaseIterable, Equatable, Hashable,
     case twelveHours = "12h"
     case manualOnly = "manual"
 
-    public static let `default`: XRefreshCadence = .fourHours
+    public static let `default`: XRefreshCadence = .eightHours
 
     public var title: String {
         switch self {
@@ -47,10 +47,11 @@ public enum XRefreshCadence: String, Codable, CaseIterable, Equatable, Hashable,
         return XRefreshCadence(rawValue: trimmed) ?? .default
     }
 
-    /// Manual refresh always includes enabled X sources. Background polls wait for the cadence.
+    /// Timed cadences wait for `lastRefreshAt` on background polls and manual refresh.
+    /// `.manualOnly` fetches X only on an explicit user refresh.
     public func allowsFetch(manual: Bool, lastRefreshAt: Date?, now: Date) -> Bool {
-        if manual {
-            return true
+        if self == .manualOnly {
+            return manual
         }
         guard let interval = backgroundInterval else {
             return false
@@ -59,7 +60,7 @@ public enum XRefreshCadence: String, Codable, CaseIterable, Equatable, Hashable,
             return true
         }
         // Clock skew can leave a future timestamp; treat that as elapsed so
-        // background X fetches are not stalled until the clock catches up.
+        // X fetches are not stalled until the clock catches up.
         if lastRefreshAt > now {
             return true
         }

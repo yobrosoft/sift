@@ -4,33 +4,43 @@ import Foundation
 /// Decoding ignores leftover keys from older persisted payloads.
 public struct XFetchPersistedState: Codable, Equatable, Sendable {
     public var sinceIDs: [String: String]
+    /// Per-source RFC3339 UTC timestamps recorded after a completed fetch.
+    public var lastCheckedAt: [String: String]
 
-    public init(sinceIDs: [String: String] = [:]) {
+    public init(sinceIDs: [String: String] = [:], lastCheckedAt: [String: String] = [:]) {
         self.sinceIDs = sinceIDs
+        self.lastCheckedAt = lastCheckedAt
     }
 
     enum CodingKeys: String, CodingKey {
         case sinceIDs
+        case lastCheckedAt
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         sinceIDs = try container.decodeIfPresent([String: String].self, forKey: .sinceIDs) ?? [:]
+        lastCheckedAt = try container.decodeIfPresent([String: String].self, forKey: .lastCheckedAt) ?? [:]
     }
 
     public static let empty = XFetchPersistedState()
 
-    /// Drops alphabetically first overflow keys so persisted `since_id` maps cannot grow without bound.
+    /// Drops alphabetically first overflow keys so persisted maps cannot grow without bound.
     public func bounded(maxSinceIDs: Int = XFetchLimits.maxPersistedSinceIDs) -> XFetchPersistedState {
-        guard sinceIDs.count > maxSinceIDs else { return self }
-        let overflow = sinceIDs.count - maxSinceIDs
-        var trimmed = sinceIDs
-        for key in sinceIDs.keys.sorted().prefix(overflow) {
+        var copy = self
+        copy.sinceIDs = Self.trimmed(sinceIDs, maxCount: maxSinceIDs)
+        copy.lastCheckedAt = Self.trimmed(lastCheckedAt, maxCount: maxSinceIDs)
+        return copy
+    }
+
+    private static func trimmed(_ values: [String: String], maxCount: Int) -> [String: String] {
+        guard values.count > maxCount else { return values }
+        let overflow = values.count - maxCount
+        var trimmed = values
+        for key in values.keys.sorted().prefix(overflow) {
             trimmed.removeValue(forKey: key)
         }
-        var copy = self
-        copy.sinceIDs = trimmed
-        return copy
+        return trimmed
     }
 }
 

@@ -10,7 +10,17 @@ public enum XFetchLimits {
     public static let maxPackedBatchCount = 256
     public static let defaultMaxResults = 10
     public static let minMaxResults = 10
-    public static let maxMaxResults = 100
+    /// Shared cap for every recent-search request, including multi-source OR batches.
+    public static let maxMaxResults = 15
+    public static let multiSourceMaxResults = 15
+    /// Cold fetches and stale-watermark retries look back at most this far.
+    public static let coldLookback: TimeInterval = 24 * 60 * 60
+    /// Keep `start_time` safely behind `now` so X does not reject it for clock skew.
+    public static let startTimeSkewGuard: TimeInterval = 30
+    /// Twitter snowflake epoch in milliseconds.
+    public static let snowflakeEpochMilliseconds: Int64 = 1_288_834_974_657
+    /// Isolate a warm source whose snowflake watermark lags the freshest warm peer by more than this.
+    public static let laggingWatermarkInterval: TimeInterval = 24 * 60 * 60
     public static let maxPersistedSinceIDs = 200
     public static let retweetFilter = "-is:retweet"
     public static let searchHost = "api.x.com"

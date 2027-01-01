@@ -7,9 +7,15 @@ public enum LeadSourcePromotion: Sendable {
     public static let maxPromotionsPerPass = 1
     /// Keep a few slots free so auto-generated sources cannot fill the saved-source cap.
     public static let reservedManualSlots = 5
+    /// Active auto-promoted `.x` sources. Manual X sources are excluded from this cap.
+    public static let maxGeneratedXSources = 5
 
     public static var maxGeneratedSources: Int {
         max(0, FeedSource.maxActiveCount - reservedManualSlots)
+    }
+
+    public static func generatedXSourceCount(in sources: [FeedSource]) -> Int {
+        sources.filter { $0.kind == .x && $0.origin == .generated && !$0.isArchived }.count
     }
 
     public static func feedSourceDraft(
@@ -75,10 +81,19 @@ public enum LeadSourcePromotion: Sendable {
 
     public static func canPromote(
         currentSourceCount: Int,
-        generatedSourceCount: Int
+        generatedSourceCount: Int,
+        kind: SourceKind? = nil,
+        generatedXSourceCount: Int = 0
     ) -> Bool {
-        currentSourceCount < FeedSource.maxActiveCount - reservedManualSlots
-            && generatedSourceCount < maxGeneratedSources
+        guard currentSourceCount < FeedSource.maxActiveCount - reservedManualSlots,
+              generatedSourceCount < maxGeneratedSources
+        else {
+            return false
+        }
+        if kind == .x {
+            return generatedXSourceCount < maxGeneratedXSources
+        }
+        return true
     }
 
     /// Positive engagement across at least two distinct posts, with bounded provenance.
